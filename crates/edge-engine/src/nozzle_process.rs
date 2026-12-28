@@ -39,15 +39,15 @@
 //! model (FilamentMapDecision.cpp `decide_filament_map`, #1684), by layer and
 //! by object.
 //!
-//! Here, on an automatic map without a rack, the plate is sliced twice for it:
+//! Here, on an automatic map, the plate is sliced twice for it:
 //! first with the plate's process for every nozzle ([`unsettle`]), which
 //! shares the filaments out, and then with each filament on its nozzle as
 //! if by hand (`crate::slice`), so that no nozzle prints with the other's
-//! process.
+//! process. With a rack the pins to its nozzles limit that sharing out, by
+//! the sizes the nozzles really have ([`true_sizes`]); where the pins leave
+//! nothing to it (`settled_by_pins`) once is enough.
 //!
-//! Refused here (an error, no G-code): an automatic filament map with a rack
-//! (which nozzle a filament prints from is only settled after the walls are
-//! laid), except where rack pins settle it (`settled_by_pins`),
+//! Refused here (an error, no G-code):
 //! a nozzle no process is made for, and without the vendor profiles
 //! to pick from. A size set in the project (`nozzle_diameter_override`) is
 //! the printer's by the time this looks (`crate::nozzle_set`).
@@ -459,11 +459,26 @@ fn width_table(process: &Settings) -> Option<&str> {
 /// nozzles ([`unsettle`]).
 const UNSETTLED: &str = "filament_nozzles_unsettled";
 
+/// The sizes the extruders of a printer with a rack have, while the settings
+/// are only there to share the filaments out ([`unsettle`]): the pins to its
+/// nozzles go by them.
+const TRUE_SIZES: &str = "filament_nozzles_true_sizes";
+
 /// Whether an automatic map can be worked out before the nozzles' processes
-/// are known: on two extruders without a rack of nozzles, whose sizes the
-/// grouping goes by itself.
-fn shared_out_first(settings: &Settings, extruders: usize) -> bool {
-    extruders == 2 && crate::rack::racks(settings).iter().all(Vec::is_empty)
+/// are known: on two extruders (PrintConfig.cpp `automatic_map_before_cut`).
+fn shared_out_first(extruders: usize) -> bool {
+    extruders == 2
+}
+
+/// Puts the extruders' own sizes back in settings that are only there to
+/// share the filaments out over a rack's nozzles, for the grouping, which
+/// goes by the pins; whether they are such settings.
+pub(crate) fn true_sizes(settings: &mut Settings) -> bool {
+    let Some(sizes) = settings.remove(TRUE_SIZES) else {
+        return false;
+    };
+    settings.insert("nozzle_diameter", sizes);
+    true
 }
 
 /// Makes the settings those of the plate's process for every nozzle, all of
@@ -478,6 +493,11 @@ fn unsettle(settings: &mut Settings, nozzles: usize) {
         .flatten()
         .collect();
     let size = size_text(reference_diameter(settings, &sizes));
+    if !crate::rack::racks(settings).iter().all(Vec::is_empty)
+        && let Some(own) = settings.get("nozzle_diameter").cloned()
+    {
+        settings.insert(TRUE_SIZES, own);
+    }
     settings.insert("nozzle_diameter", Value::Many(vec![size; nozzles]));
     for key in [
         "nozzle_process_presets",
@@ -534,7 +554,7 @@ fn settled_by_pins(settings: &Settings, tools: &Tools) -> Result<bool, Failure> 
 
 /// Whether which nozzle a filament prints from, and so its process, is
 /// only settled after the walls are laid: shared out first then
-/// ([`unsettle`]), and refused with a rack.
+/// ([`unsettle`]).
 fn waits_for_grouping(settings: &Settings, tools: &Tools) -> Result<bool, Failure> {
     let mode = settings
         .text("filament_map_mode")
@@ -1605,7 +1625,7 @@ impl NozzleProcesses {
             }
         }
         Ok(Some(Self {
-            by_hand_only: waits && !shared_out_first(&settings, sizes.len()),
+            by_hand_only: waits && !shared_out_first(sizes.len()),
             mixed: tools.is_some(),
             sizes,
             rack,
@@ -1925,7 +1945,7 @@ pub(crate) fn fill(
                 .transpose()?
                 .flatten(),
         );
-        if own_processes(settings, nozzles) && shared_out_first(settings, nozzles) {
+        if own_processes(settings, nozzles) && shared_out_first(nozzles) {
             unsettle(settings, nozzles);
         } else if own_processes(settings, nozzles) {
             notes.push(format!(
@@ -1967,7 +1987,7 @@ pub(crate) fn fill(
     // The filaments of a toolchanger are on tools of their own.
     let sides = crate::pipeline::groups_onto_nozzles(settings);
     if waits_for_grouping(settings, &tools)? {
-        if shared_out_first(settings, tools.extruder_sizes.len()) {
+        if shared_out_first(tools.extruder_sizes.len()) {
             unsettle(settings, tools.extruder_sizes.len());
             return Ok(Vec::new());
         }

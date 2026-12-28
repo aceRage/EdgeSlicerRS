@@ -419,3 +419,40 @@ fn an_h2c_is_warned_of_two_sizes_on_its_rack() {
     assert!(sides.contains(&Warning::LeftAndRight) && sides.contains(&Warning::MixedRack));
     assert!(!sides.contains(&Warning::TwoSizesOnOneRack), "{sides:?}");
 }
+
+/// Nozzles of two sizes on the two sides of an H2C, the filaments shared out
+/// by the slice (FilamentMapDecision.cpp): each prints with the process of
+/// the side it landed on, a pin to the rack's size puts its filament there,
+/// and one to a size the rack holds beside its own does not leave two sizes
+/// on it.
+#[test]
+fn an_automatic_map_is_shared_out_over_a_rack_of_another_size() {
+    let on = |rack: &str, pins: &str| {
+        let set = format!(
+            r#"{{ "filament_map_mode": "Auto For Flush", "nozzle_diameter": ["0.4", "0.6"],
+                 "extruder_rack_nozzle_override": ["", "{rack}"],
+                 "filament_rack_nozzle_diameter": [{pins}] }}"#
+        );
+        let (sliced, gcode) = sliced("H2C", 1, &set);
+        let warnings = &sliced.warnings;
+        assert!(!warnings.contains(&Warning::TwoSizesOnOneRack), "{pins}");
+        let ((.., maps), ..) = file(&sliced, &gcode);
+        let (mut tool, mut wide) = (0, [false; 2]);
+        for line in String::from_utf8_lossy(&gcode).lines() {
+            if let Some(number) = (line.strip_prefix('T')).and_then(|n| n[..1].parse().ok()) {
+                tool = if line.contains(" H") { number } else { tool };
+            } else if line == "; LINE_WIDTH: 0.62" {
+                wide[tool] = true;
+            }
+        }
+        assert_eq!(wide, [maps[0] == 2, maps[1] == 2], "{pins}: {maps:?}");
+        maps
+    };
+    let six = "0.6,0.6,0.6,0.6";
+    let mut free = on(six, r#""0", "0""#);
+    free.sort_unstable();
+    assert_eq!(free, [1, 2]);
+    assert_eq!(on(six, r#""0.6", "0""#), [2, 1]);
+    assert_eq!(on(six, r#""0", "0.6""#), [1, 2]);
+    assert_eq!(on("0.6,0.6,0.4,0.4", r#""0", "0.4""#), [2, 1]);
+}
