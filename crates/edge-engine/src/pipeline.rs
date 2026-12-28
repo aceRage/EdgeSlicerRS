@@ -7676,6 +7676,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .chain(without)
             .collect();
     }
+    // What the first copy starts with where nothing of it ends with the first
+    // layer (`crate::by_object::turns_of`), from 0.
+    let copy_begins = match sequence.is_some() && !layers.is_empty() && tools.len() > 1 {
+        true => ranking(&tools)?.first().map(|filament| filament - 1),
+        false => None,
+    };
     if on_bed.is_empty()
         && let Some(tool) = first_of_all.and_then(|filament| tools.binary_search(&filament).ok())
     {
@@ -9674,7 +9680,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     None => tower_settings.change_cost(old, new),
                 },
             };
-            crate::by_object::turns_of(&copies, &fixed, &washes, &costs)
+            crate::by_object::turns_of(&copies, &fixed, copy_begins, &washes, &costs)
         }
     };
     // The filament each object begins with there: its brim is cut for it.
@@ -10313,7 +10319,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         // The turn it begins with goes first.
         if let (Some(layer), Some(first)) = (
-            beside.first_mut(),
+            (beside.iter_mut()).find(|layer| !layer.filaments.is_empty()),
             begun.and_then(|copy| begin_with.get(&copy)),
         ) && let Some(at) = layer.filaments.iter().position(|own| own == first)
         {
