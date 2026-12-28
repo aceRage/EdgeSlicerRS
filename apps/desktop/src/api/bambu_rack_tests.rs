@@ -479,6 +479,32 @@ fn an_h2c_with_other_or_untold_nozzles_is_asked_about() {
             .map(|r| r["print"]["nozzle_info"].as_array().unwrap().len());
         assert_eq!(count, listed, "{request}");
     }
+
+    // From the left extruder alone the rack is no matter, and that
+    // extruder's own nozzle is still held to the plate's size.
+    for (size, refused) in [(0.4, false), (0.6, true)] {
+        let mut report = samples::h2d();
+        report["fun"] = json!("1000000000000000");
+        for nozzle in report["device"]["nozzle"]["info"].as_array_mut().unwrap() {
+            if nozzle["id"] == 1 {
+                nozzle["diameter"] = json!(size);
+            }
+        }
+        let (_mock, probe) = with("O1C2", report);
+        let project = for_h2c(&probe, 1, 0);
+        let asked = probe.ask(
+            "bambu_send",
+            json!({ "project": project, "mapping": [512] }),
+        );
+        let lines = asked["confirm"]["lines"].to_string();
+        assert!(!lines.contains(untold), "{asked}");
+        assert_eq!(asked["confirm"]["blocking"], refused, "{asked}");
+        assert_eq!(
+            lines.contains("T1 0.4 mm (printer: 0.6 mm)"),
+            refused,
+            "{asked}"
+        );
+    }
 }
 
 /// Two extruders fed by their spool holders alone: the filament goes to its

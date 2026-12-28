@@ -399,9 +399,10 @@ fn rack_untold(plate: &PlateInfo, machine: &Machine) -> bool {
 }
 
 /// What a printer with two extruders and a nozzle rack lacks for a plate: what
-/// refuses the send, and what is only asked about. The sizes refuse it (SelectMachine.cpp l.2385, NozzleOverride.cpp
-/// `rack_nozzle_size_mismatches`, ToolSlots.cpp `rack_slot_send_problems`).
-/// Gone by is the nozzle the slice has each filament on; the reference takes
+/// refuses the send, and what is only asked about. The sizes refuse it
+/// (SelectMachine.cpp l.2385, NozzleOverride.cpp `rack_nozzle_size_mismatches`,
+/// ToolSlots.cpp `rack_slot_send_problems`), on the rack's side only when the
+/// printer has named its nozzles. Gone by is the nozzle the slice has each filament on; the reference takes
 /// the filaments' numbers for extruders' in the first of the two.
 fn rack_problems(
     plate: &PlateInfo,
@@ -415,7 +416,8 @@ fn rack_problems(
     let mut places: Vec<(f64, Vec<(usize, bool)>)> = Vec::new();
     let mut kinds: Vec<(f64, &str)> = Vec::new();
     let there = [0, 1].map(|side| rack_request::on_side(machine, sides, side));
-    for nozzle in &plate.printed {
+    let untold = rack_untold(plate, machine);
+    for nozzle in (plate.printed.iter()).filter(|n| n.extruder == 0 || !untold) {
         let side = nozzle.extruder.min(1);
         let has = |size: f64| there[side].iter().any(|n| same(n.diameter, size));
         let own = (plate.diameters.get(side)).is_none_or(|own| same(*own, nozzle.diameter));
@@ -1616,14 +1618,17 @@ impl Session {
             // One extruder has a rack beside it: any of its nozzles will do,
             // and a size it lacks altogether refuses the send.
             let racked = plate.rack;
-            if rack_untold(&plate, machine) {
+            let untold = rack_untold(&plate, machine);
+            if untold && plate.printed.iter().any(|nozzle| nozzle.extruder == 1) {
                 lines.push(tr("The printer has not said which nozzles are in its rack. Check that it has those this plate was sliced for."));
-            } else if racked {
+            }
+            if racked {
                 let (lacks, other) = rack_problems(&plate, sides, machine);
                 blocking |= !lacks.is_empty();
                 lines.extend(lacks);
                 lines.extend(other);
-                if let Some((material, kind)) = too_hard(&plate, sides, machine) {
+                if let Some((material, kind)) = too_hard(&plate, sides, machine).filter(|_| !untold)
+                {
                     blocking = true;
                     lines.push(
                         tr("Printing high temperature material (%s material) with %s may cause nozzle damage")
