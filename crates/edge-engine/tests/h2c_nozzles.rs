@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
 use edge_engine::{
-    Chosen, Model, Overrides, Unwatched,
+    Chosen, Model, Overrides, Unwatched, Warning,
     sliced_file::{PlateSlice, PrintedNozzle, filament_order, sliced_plate},
 };
 use edge_mesh::{Mesh, primitives::cuboid};
@@ -19,6 +19,16 @@ fn profiles() -> PathBuf {
 
 /// Two blocks side by side in filaments 1 and 2, or both in 2, on `printer`.
 fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, Vec<u8>) {
+    sliced_to(1.0, printer, [Some(first), Some(2)], settings)
+}
+
+/// The same of blocks `top` mm high in `filaments`, none for the plate's.
+fn sliced_to(
+    top: f64,
+    printer: &str,
+    filaments: [Option<usize>; 2],
+    settings: &str,
+) -> (edge_engine::Sliced, Vec<u8>) {
     let toolheads = printer == "U1";
     let vendor = match toolheads {
         true => "Snapmaker",
@@ -48,7 +58,7 @@ fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, 
     let dir = tempfile::tempdir().unwrap();
     let soup = [140.0, 170.0]
         .into_iter()
-        .flat_map(|left| cuboid([left, 140.0, 0.0], [left + 12.0, 152.0, 1.0]));
+        .flat_map(|left| cuboid([left, 140.0, 0.0], [left + 12.0, 152.0, top as f32]));
     let path = dir.path().join("blocks.stl");
     std::fs::write(
         &path,
@@ -59,9 +69,9 @@ fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, 
     let object = model.objects()[0].id();
     model.split_to_parts(None, object).unwrap();
     let parts = model.objects()[0].shape().part_ids().to_vec();
-    for (part, filament) in parts.iter().zip([first, 2]) {
+    for (part, filament) in parts.iter().zip(filaments) {
         model
-            .set_part_filament(None, object, &[*part], Some(filament))
+            .set_part_filament(None, object, &[*part], filament)
             .unwrap();
     }
     let overrides = Overrides {
@@ -280,4 +290,132 @@ fn toolheads_alike_have_kinds_of_their_own() {
     let ((filaments, nozzles, _), ..) = file(&sliced, &gcode);
     assert_eq!(filaments, [four(1, 0, "Standard"), four(2, 1, "High Flow")]);
     assert_eq!(nozzles, [four(0, 1, "Standard"), four(1, 2, "High Flow")]);
+}
+
+/// How wide the lines of each kind are laid, by the tool in hand: the widths
+/// said after `; FEATURE: <kind>`.
+fn widths(gcode: &[u8], kind: &str) -> std::collections::BTreeSet<(usize, String)> {
+    let (mut tool, mut on, mut found) = (0, false, std::collections::BTreeSet::new());
+    for line in String::from_utf8_lossy(gcode).lines() {
+        if let Some(number) = (line.strip_prefix('T')).and_then(|n| n.parse::<usize>().ok()) {
+            tool = if number < 1000 { number } else { tool };
+        } else if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            on = feature == kind;
+        } else if let Some(width) = line.strip_prefix("; LINE_WIDTH: ").filter(|_| on) {
+            found.insert((tool, width.to_owned()));
+        }
+    }
+    found
+}
+
+/// Two sizes from one rack, on an H3C and a P3C: each block is laid as wide
+/// as the process of its nozzle says, the prime tower in lines of 0.8 mm
+/// whichever nozzle lays them, with the reference's word that nobody knows
+/// what the printer makes of it (Print.cpp `validate`).
+#[test]
+fn a_rack_on_one_extruder_prints_from_two_sizes() {
+    for (printer, tpu) in [("H3C", ",0.4:tpu285"), ("P3C", "")] {
+        let rack = format!(
+            r#"{{ "filament_map_mode": "Manual", "filament_map": ["1", "1"],
+                 "extruder_rack_nozzle_override": ["0.4,0.4,0.6,0.6{tpu}"],
+                 "filament_rack_nozzle_diameter": ["0", "0.6"] }}"#
+        );
+        let (sliced, gcode) = sliced(printer, 1, &rack);
+        assert_eq!(sliced.warnings, [Warning::MixedRack], "{printer}");
+        let sizes: Vec<f64> = (sliced.printed_nozzles().iter())
+            .map(|nozzle| nozzle.diameter)
+            .collect();
+        assert_eq!(sizes, [0.4, 0.6]);
+        let walls = widths(&gcode, "Outer wall");
+        let of = |tool: usize| -> Vec<&str> {
+            (walls.iter().filter(|(own, _)| *own == tool))
+                .map(|(_, width)| width.as_str())
+                .collect()
+        };
+        assert!(
+            of(0).contains(&"0.42") && !of(0).contains(&"0.62"),
+            "{walls:?}"
+        );
+        assert!(
+            of(1).contains(&"0.62") && !of(1).contains(&"0.42"),
+            "{walls:?}"
+        );
+        let tower = widths(&gcode, "Prime tower");
+        for tool in [0, 1] {
+            assert!(tower.contains(&(tool, "0.800000".to_owned())), "{tower:?}");
+        }
+    }
+}
+
+/// The prime tower's slabs of a 0.8 mm nozzle say their height, and what the
+/// nozzle prints after one says its own again (GCode.cpp `_extrude`,
+/// `last_was_wipe_tower`): each line's plastic is that of the width and
+/// height last said.
+#[test]
+fn lines_after_a_slab_of_the_tower_say_their_height() {
+    let (_, gcode) = sliced_to(
+        4.0,
+        "H3C",
+        [None, None],
+        r#"{ "filament_map_mode": "Manual", "filament_map": ["1", "1"],
+             "extruder_rack_nozzle_override": ["0.4,0.4,0.8,0.8"],
+             "filament_rack_nozzle_diameter": ["0", "0.8"],
+             "sparse_infill_filament": "2", "top_shell_layers": "1",
+             "bottom_shell_layers": "1", "top_shell_thickness": "0",
+             "bottom_shell_thickness": "0" }"#,
+    );
+    let word = |line: &str, letter: char| {
+        (line.split_whitespace()).find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+    };
+    let (mut feature, mut width, mut height) = (String::new(), 0.0, 0.0);
+    let (mut at, mut slabs, mut lines) = ([0.0, 0.0], 0, 0);
+    for line in String::from_utf8_lossy(&gcode).lines() {
+        if let Some(own) = line.strip_prefix("; FEATURE: ") {
+            feature = own.to_owned();
+        } else if let Some(own) = line.strip_prefix("; LINE_WIDTH: ") {
+            width = own.parse::<f64>().unwrap();
+        } else if let Some(own) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = own.parse::<f64>().unwrap();
+            slabs += usize::from(feature == "Prime tower" && height > 0.3);
+        } else if line.starts_with("G1 ") {
+            let to = [
+                word(line, 'X').unwrap_or(at[0]),
+                word(line, 'Y').unwrap_or(at[1]),
+            ];
+            let long = (to[0] - at[0]).hypot(to[1] - at[1]);
+            at = to;
+            let e = word(line, 'E').unwrap_or(0.0);
+            if e > 0.0 && long > 3.0 && matches!(feature.as_str(), "Inner wall" | "Sparse infill") {
+                let laid = e * 1.75_f64.powi(2) * std::f64::consts::FRAC_PI_4 / long;
+                let said = height * (width - height * (1.0 - std::f64::consts::FRAC_PI_4));
+                assert!(
+                    (laid / said - 1.0).abs() < 0.1,
+                    "{feature} {width} x {height}: {line}"
+                );
+                lines += 1;
+            }
+        }
+    }
+    assert!(slabs > 0 && lines > 0, "{slabs} {lines}");
+}
+
+/// On an H2C two sizes of the rack come with the word that its firmware does
+/// not change between them, one size and another on the left with the word
+/// for left and right (GCode.cpp, Print.cpp `validate`).
+#[test]
+fn an_h2c_is_warned_of_two_sizes_on_its_rack() {
+    let on = |map: &str| {
+        let set = format!(
+            r#"{{ "filament_map_mode": "Manual", "filament_map": [{map}, "2"],
+                 "extruder_rack_nozzle_override": ["", "0.4,0.4,0.4,0.6,0.6,0.6"],
+                 "filament_rack_nozzle_diameter": ["0", "0.6"] }}"#
+        );
+        sliced("H2C", 1, &set).0.warnings
+    };
+    let two = on(r#""2""#);
+    assert!(two.contains(&Warning::TwoSizesOnOneRack) && two.contains(&Warning::MixedRack));
+    assert!(!two.contains(&Warning::LeftAndRight), "{two:?}");
+    let sides = on(r#""1""#);
+    assert!(sides.contains(&Warning::LeftAndRight) && sides.contains(&Warning::MixedRack));
+    assert!(!sides.contains(&Warning::TwoSizesOnOneRack), "{sides:?}");
 }

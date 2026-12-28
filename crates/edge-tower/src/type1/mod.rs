@@ -39,6 +39,7 @@ pub use plan::{
     estimate_tower_blocks_depth, limit_depth, plan, rib_footprint_side,
 };
 pub use scrape::{ScrapeHeight, SideScrape};
+pub(crate) use settings::rack_line_width;
 pub use settings::{
     Filament, PrimeVolumeMode, Settings, Wall, adhesiveness_category, interface_features_supported,
     scrape_reach,

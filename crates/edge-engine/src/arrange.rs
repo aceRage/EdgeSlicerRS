@@ -345,6 +345,7 @@ fn tower_ground(
         &edge_tower::Ground {
             bed: [bed.min[0], bed.min[1], bed.max[0], bed.max[1]],
             filaments: tower.filaments.clone(),
+            nozzles: crate::nozzle_process::rack_sizes(settings, &tower.filaments)?,
             layer_height: layer.max(0.01),
             first_layer_height: first,
             height: tower.height,
