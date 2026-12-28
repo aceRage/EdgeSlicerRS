@@ -1360,7 +1360,7 @@ pub(crate) fn tower_before_slicing(
     // put right with the tower in sight.
     job.trial = true;
     match run(job, &crate::Unwatched, true)? {
-        Ran::Tower(tower) => Ok(tower),
+        Ran::Tower(tower) => Ok(tower.map(|tower| *tower)),
         Ran::Sliced(_) => unreachable!("stopped before it slices"),
     }
 }
@@ -1368,7 +1368,7 @@ pub(crate) fn tower_before_slicing(
 /// What [`run`] came to.
 enum Ran {
     Sliced(Box<Sliced>),
-    Tower(Option<crate::plate_tower::PlateTower>),
+    Tower(Option<Box<crate::plate_tower::PlateTower>>),
 }
 
 /// Slices the plate of `job`, or with `only_tower` stops where everything
@@ -2081,7 +2081,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
             own: &own,
             labels: &instance_labels,
         };
-        return Ok(Ran::Tower(plate_of.tower(plate)?));
+        return Ok(Ran::Tower(plate_of.tower(plate)?.map(Box::new)));
     }
     // An object's own supports are refused in vase mode as the plate's.
     if vase {
