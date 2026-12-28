@@ -71,10 +71,13 @@ fn slot(name: String, active: bool, tray: &Tray) -> Slot {
 
 /// `rack_heaters` (BambuRackTemps.hpp): one entry for each place of a rack
 /// that says how warm its nozzles are, in order; none for any other. The
-/// nozzle in the extruder has no reading of its own there.
+/// nozzle in the extruder has no reading of its own there. The H2C's rack,
+/// beside two extruders, tells no temperature: the reference shows nothing
+/// of it there, here its places are listed with the nozzle each holds.
 fn rack(m: &Machine) -> Vec<RackNozzle> {
     let on_rack = |n: &Nozzle| (n.id >> 4) & 0xF == 1;
-    if !m.nozzles.iter().any(|n| on_rack(n) && n.temp.is_some()) {
+    let beside_two = m.is_two() && m.rack_named();
+    if !beside_two && !m.nozzles.iter().any(|n| on_rack(n) && n.temp.is_some()) {
         return Vec::new();
     }
     let mut places = BTreeMap::new();
@@ -98,7 +101,15 @@ fn rack(m: &Machine) -> Vec<RackNozzle> {
             place,
             RackNozzle {
                 name: (place + 1).to_string(),
-                size: if n.diameter > 0.0 {
+                size: if n.diameter > 0.0 && beside_two {
+                    let kind = match n.flow {
+                        'H' => "High Flow",
+                        'U' => "TPU High Flow",
+                        'E' => "E3D High Flow",
+                        _ => "Standard",
+                    };
+                    format!("{} mm {}", n.diameter, tr(kind))
+                } else if n.diameter > 0.0 {
                     format!("{} mm", n.diameter)
                 } else {
                     String::new()

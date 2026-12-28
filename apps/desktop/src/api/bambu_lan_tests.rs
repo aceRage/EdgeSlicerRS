@@ -170,6 +170,12 @@ impl Probe {
                 "bed_type": bed,
             }),
         );
+        self.sliced_again(id);
+        id
+    }
+
+    /// The project sliced with the settings it has now.
+    pub(super) fn sliced_again(&self, id: u64) {
         self.ask("slice", json!({ "project": id }));
         loop {
             let status = self.ask("status", json!({ "project": id }));
@@ -179,7 +185,6 @@ impl Probe {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        id
     }
 
     fn add_printer(&self, code: &str) -> Value {
