@@ -1074,7 +1074,7 @@ impl Job<'_> {
     /// `generate_toolpaths`, `ts_layer->height`): lines side by side are
     /// further apart in a thin layer than in a thick one. All others go by
     /// `layer_height`, and only the plastic by the layer (SupportCommon.cpp,
-    /// `with_height`).
+    /// `with_height`), but for solid dense layers ([`Job::lay_dense`]).
     pub fn laid_by(&self, index: usize) -> f64 {
         let usual = self.height_of(index);
         match self.settings.style {
@@ -2052,14 +2052,8 @@ fn normal(
                 let from = paths.len();
                 let line = job.line(Kind::Dense, index, 0, level, Some(own))?;
                 let gap = own.bottom_interface_spacing;
-                dense::lay(
-                    &joined(foot)?,
-                    own,
-                    gap,
-                    turns[index],
-                    &line.flow,
-                    &mut paths,
-                )?;
+                let how = (gap, turns[index]);
+                job.lay_dense(&joined(foot)?, own, how, index, &line, &mut paths)?;
                 own.asks_for(&mut paths[from..]);
                 line.ask(&mut paths[from..]);
             }
@@ -2132,15 +2126,17 @@ fn normal(
                 let from = paths.len();
                 let line = job.line(Kind::Dense, index, down, level, Some(own))?;
                 let gap = own.top_gap();
-                // On the bed they are apart as above it.
-                let apart = match index {
-                    0 => job.nominal(&line.flow)?,
-                    _ => line.flow,
-                };
                 let interface = joined(&interface)?;
-                dense::lay(&interface, own, gap, turns[index], &apart, &mut paths)?;
-                for path in &mut paths[from..] {
-                    path.flow = line.flow;
+                if index == 0 {
+                    // On the bed they are apart as above it.
+                    let apart = job.nominal(&line.flow)?;
+                    dense::lay(&interface, own, gap, turns[index], &apart, &mut paths)?;
+                    for path in &mut paths[from..] {
+                        path.flow = line.flow;
+                    }
+                } else {
+                    let how = (gap, turns[index]);
+                    job.lay_dense(&interface, own, how, index, &line, &mut paths)?;
                 }
                 own.asks_for(&mut paths[from..]);
                 line.ask(&mut paths[from..]);

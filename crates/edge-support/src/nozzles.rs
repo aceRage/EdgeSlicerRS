@@ -497,6 +497,44 @@ impl Job<'_> {
         })
     }
 
+    /// Lays `areas` of layer `index` dense in `line`, `gap` mm between lines.
+    ///
+    /// Solid ones lie as near to one another as the layer they are in asks
+    /// for, where the part has layers of several heights. The reference has
+    /// them apart as in a layer of `layer_height` and only their plastic by
+    /// the layer (SupportCommon.cpp `generate_support_toolpaths`,
+    /// `filler->spacing` against `with_height`): 7 % too much in 0.08 mm
+    /// layers of a 0.2 mm object, 9 % too little in 0.28 mm ones of a 0.12
+    /// mm one. On purpose not here. Those with a gap between them stay as
+    /// they are there: each lies on the one under it, as all run one way,
+    /// and would drift over the gaps otherwise.
+    pub(crate) fn lay_dense(
+        &self,
+        areas: &[ExPolygon],
+        own: &SupportSettings,
+        (gap, turn): (f64, usize),
+        index: usize,
+        line: &Line,
+        paths: &mut Vec<ExtrusionPath>,
+    ) -> Result<(), SupportError> {
+        let from = paths.len();
+        let mut apart = line.flow;
+        let height = self.thickness_of(index);
+        // Another nozzle's line is as high as its layer already.
+        if index > 0
+            && line.filament.is_none()
+            && apart.spacing / (apart.spacing + gap) > 0.95
+            && (height - self.height_of(index)).abs() > 1e-9
+        {
+            apart = Flow::new(apart.width, height, apart.nozzle_diameter)?;
+        }
+        crate::dense::lay(areas, own, gap, turn, &apart, paths)?;
+        for path in &mut paths[from..] {
+            path.flow = line.flow;
+        }
+        Ok(())
+    }
+
     /// How far apart the lines of an object's stripes are: as the widest of
     /// those that lay them has them, so that both kinds are on one grid
     /// (SupportParameters.hpp `interlock_line_spacing`).

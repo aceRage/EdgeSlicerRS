@@ -1501,7 +1501,13 @@ Working:
   reference's by kind and layer and are 0.08 and 0.42 %; with that share and
   the reference's rounding of the gap below copied in a trial all but the
   four on a raft and one more are its own to 0.05 %. The lines of normal
-  supports and organic trees go by `layer_height`, as there.
+  supports and organic trees go by `layer_height`, as there, but for solid
+  dense layers (`support_interface_spacing` 0 or ironed ones; since
+  2026-12-27): they are as near to one another as their own layer asks for.
+  The reference spaces those by `layer_height` too, and so lays up to 7 %
+  too much plastic in thinner layers and 8 % too little in thicker ones
+  (measured on 21 U1 plates; here within 0.2 % of solid), on purpose not
+  here. Lines with a gap between them lie each on the one below, as there.
   By the layer goes too what is measured in lines, as the shells under and
   over a slope, the reach of top and bottom surfaces and internal bridges
   (`LayerRegion::flow`; since 2026-12-26: under a height range of 0.12 mm

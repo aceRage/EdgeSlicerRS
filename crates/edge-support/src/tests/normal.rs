@@ -610,15 +610,18 @@ fn between_lines(style: Style, role: Role, gap: f64, height: f64) -> Vec<f64> {
 /// Slim, strong and hybrid trees lay their dense lines by the layer they are
 /// in (TreeSupport.cpp `generate_toolpaths`, `ts_layer->height`): what is
 /// asked for lies between them in a thin and in a thick layer, and nothing
-/// where they are to be solid. Normal supports go by `layer_height` in all.
+/// where they are to be solid. So do normal and organic supports where they
+/// are solid, on purpose unlike SupportCommon.cpp; with a gap between them
+/// their lines go by `layer_height` in all, each over the one below it.
 #[test]
-fn older_trees_space_their_dense_lines_by_the_layer_they_are_in() {
+fn dense_lines_are_spaced_by_the_layer_they_are_in() {
     let styles = [OlderTree::Slim, OlderTree::Strong, OlderTree::Hybrid].map(Style::OlderTree);
     for gap in [0.0, 0.5] {
         for height in [0.08, 0.2, 0.28] {
             let by = |height: f64| on().flow(height, false).unwrap().spacing + gap;
-            for (style, apart) in
-                (styles.iter().map(|style| (*style, by(height)))).chain([(Style::Normal, by(0.2))])
+            let others = if gap == 0.0 { by(height) } else { by(0.2) };
+            for (style, apart) in (styles.iter().map(|style| (*style, by(height))))
+                .chain([(Style::Normal, others), (Style::Tree, others)])
             {
                 let found = between_lines(style, Role::SupportInterface, gap, height);
                 assert!(!found.is_empty(), "{style:?} {gap} {height}");

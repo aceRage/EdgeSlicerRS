@@ -634,12 +634,12 @@ fn toolpaths(
                     interfaces = intersection(&interfaces, std::slice::from_ref(bed))?;
                 }
                 let foot = job.line(Kind::Dense, layer, 0, level, Some(own))?;
-                crate::dense::lay(
+                job.lay_dense(
                     &dense.bottom_interfaces[layer],
                     own,
-                    own.bottom_interface_spacing,
-                    turns[layer],
-                    &foot.flow,
+                    (own.bottom_interface_spacing, turns[layer]),
+                    layer,
+                    &foot,
                     &mut paths,
                 )?;
                 // On slabs the layers that are woven are set beforehand.
@@ -683,8 +683,8 @@ fn toolpaths(
                 for (dense, down) in pieces {
                     let from = paths.len();
                     let line = job.line(Kind::Dense, layer, down, level, Some(own))?;
-                    let gap = own.top_gap();
-                    crate::dense::lay(&dense, own, gap, turns[layer], &line.flow, &mut paths)?;
+                    let how = (own.top_gap(), turns[layer]);
+                    job.lay_dense(&dense, own, how, layer, &line, &mut paths)?;
                     own.asks_for(&mut paths[from..]);
                     line.ask(&mut paths[from..]);
                 }
