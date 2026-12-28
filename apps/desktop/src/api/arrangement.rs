@@ -31,6 +31,7 @@ use super::{Choices, File, Session, i18n::tr, lock, needed, settings, slot};
 use crate::ultranet::{
     client::Session as Link,
     machine::{Machine, holder_extruder},
+    mapping::{self, Filament, Mapped, Sides},
     printers::matches,
 };
 
@@ -227,6 +228,20 @@ impl Printer {
         found
     }
 
+    /// A unit's name in the state an arrangement goes by, before its side.
+    fn unit_key(id: i64, external: bool) -> String {
+        format!("{}{id}@", if external { 'e' } else { 'a' })
+    }
+
+    /// A slot's words in there.
+    fn tray_key(tray: &Tray) -> String {
+        let own = format!("{}:{}", plain(&tray.colour), tray.kind.to_ascii_uppercase());
+        match tray.external {
+            true => own,
+            false => format!("{}:{own}", tray.at.1),
+        }
+    }
+
     fn tray(&self, at: Place) -> Option<&Tray> {
         self.trays.iter().find(|tray| tray.at == at)
     }
@@ -258,20 +273,14 @@ impl Printer {
         for unit in &self.units {
             let mut trays: Vec<String> = (self.trays.iter())
                 .filter(|tray| tray.at.0 == unit.id)
-                .map(|tray| {
-                    let own = format!("{}:{}", plain(&tray.colour), tray.kind.to_ascii_uppercase());
-                    match unit.external {
-                        true => own,
-                        false => format!("{}:{own}", tray.at.1),
-                    }
-                })
+                .map(Self::tray_key)
                 .collect();
             trays.sort();
             let trays: String = trays.iter().map(|tray| format!("{tray},")).collect();
-            let side = number(unit.side);
+            let (key, side) = (Self::unit_key(unit.id, unit.external), number(unit.side));
             units.push(match unit.external {
-                true => format!("e{}@{side}[{trays}]", unit.id),
-                false => format!("a{}@{side}x{}[{trays}]", unit.id, unit.slots),
+                true => format!("{key}{side}[{trays}]"),
+                false => format!("{key}{side}x{}[{trays}]", unit.slots),
             });
         }
         units.sort();
@@ -448,6 +457,17 @@ impl Confirmed {
         .to_string()
     }
 
+    /// Whether a slot holds what it did when the plate was confirmed.
+    fn held(&self, tray: &Tray) -> bool {
+        let (unit, own) = (
+            Printer::unit_key(tray.at.0, tray.external),
+            Printer::tray_key(tray),
+        );
+        (self.state.split(';'))
+            .find_map(|part| part.strip_prefix(&unit)?.split_once('['))
+            .is_some_and(|(_, trays)| trays.trim_end_matches(']').split(',').any(|was| was == own))
+    }
+
     /// Whether and why the plate is asked about again (`needs_confirmation`).
     fn stale(&self, map: &[usize], used: &[Used], printer: Option<&Printer>) -> Option<Reason> {
         let on = |map: &[usize], filament: usize| map.get(filament - 1).copied().unwrap_or(1);
@@ -475,10 +495,17 @@ impl Confirmed {
 fn fingerprint(used: &[Used]) -> String {
     (used.iter())
         .map(|own| {
-            let kind = own.kind.to_ascii_uppercase();
-            format!("{}:{}:{kind};", own.filament - 1, plain(&own.colour))
+            format!(
+                "{};",
+                filament_key(own.filament - 1, &own.colour, &own.kind)
+            )
         })
         .collect()
+}
+
+/// A filament in it, counted from 0.
+fn filament_key(at: usize, colour: &str, kind: &str) -> String {
+    format!("{at}:{}:{}", plain(colour), kind.to_ascii_uppercase())
 }
 
 /// `[unit, slot]`.
@@ -831,6 +858,81 @@ impl Session {
             }
         }
         Ok(Value::Null)
+    }
+
+    /// The slots a plate was confirmed with, put in what the send dialog
+    /// matched by itself (`apply_confirmed_trays`); answers what is to be
+    /// said of those that were not taken.
+    ///
+    /// **Differs** from the reference, which takes a slot whenever there is
+    /// any spool in it, on any printer: here it has to be the printer the
+    /// plate was confirmed for, the slot has to hold what it held then, and
+    /// the filament has to be the one it was picked for.
+    pub(super) fn confirmed_slots(
+        &self,
+        args: &Value,
+        plate: u32,
+        dev_id: &str,
+        machine: &Machine,
+        (filaments, sides): (&[Filament], &Sides),
+        mapped: &mut [Mapped],
+    ) -> Vec<String> {
+        let Ok(stage) = self.stage_of(args) else {
+            return Vec::new();
+        };
+        let plates = stage.file.iter().flat_map(|file| file.model.plates());
+        let Some(was) = (plates.filter(|held| held.id() == plate))
+            .find_map(|held| Confirmed::read(held.confirmation()?))
+            .filter(|was| machine.ready() && !was.trays.is_empty())
+        else {
+            return Vec::new();
+        };
+        let mut said = Vec::new();
+        if !was.synced || was.dev_id != dev_id {
+            said.push(Reason::said(Some(match was.synced {
+                true => Reason::Printer,
+                false => Reason::NowSynced,
+            })));
+        } else {
+            let printer = Printer::of(dev_id, machine, [0, 1].map(|side| sides.physical(side)));
+            for filament in filaments {
+                let Some(at) = was.trays.get(&(filament.id + 1)) else {
+                    continue;
+                };
+                let number = machine.number(&at.0.to_string(), &at.1.to_string());
+                let tray = printer.tray(*at);
+                let key = filament_key(filament.id, &filament.color, &filament.kind);
+                let why = match tray {
+                    None => tr("Filament %d: slot %s is not loaded any more."),
+                    Some(tray) if tray.side != Some(sides.side(filament.id)) => {
+                        tr("Filament %d: slot %s feeds the other extruder.")
+                    }
+                    Some(tray) if !was.held(tray) => tr(
+                        "Filament %d: slot %s holds another spool than when its arrangement was confirmed.",
+                    ),
+                    Some(_) if !was.filaments.split(';').any(|own| own == key) => {
+                        tr("Filament %d is another one than when slot %s was confirmed for it.")
+                    }
+                    Some(_) => {
+                        if let Some(own) = mapped.iter_mut().find(|own| own.id == filament.id) {
+                            *own = mapping::picked(machine, filament.id, number);
+                        }
+                        continue;
+                    }
+                };
+                let name = tray.map_or_else(|| machine.tray_name(number), |tray| tray.name.clone());
+                said.push(
+                    why.replacen("%d", &(filament.id + 1).to_string(), 1)
+                        .replacen("%s", &name, 1),
+                );
+            }
+        }
+        if !said.is_empty() {
+            said.push(tr(
+                "The slots are matched by colour and type instead. Check them, or change the filament arrangement.",
+            ));
+        }
+        said
     }
 
     /// The edit `plate_arrange`: keeps `{ plate, map, trays }` with what it

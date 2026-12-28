@@ -406,6 +406,9 @@ The printer has not said which nozzles are in its rack. Check that it has those 
 Slot %s feeds a nozzle for 1.75 mm filament, and its filament is 2.85 mm thick. Choose a slot that feeds a TPU285 nozzle.
 Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another slot.
 Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
+Filament %d: slot %s holds another spool than when its arrangement was confirmed.
+Filament %d is another one than when slot %s was confirmed for it.
+The slots are matched by colour and type instead. Check them, or change the filament arrangement.
 Slot %s feeds another kind of nozzle than the %s one its filament was sliced for.
 Nozzle rack
 In the extruder

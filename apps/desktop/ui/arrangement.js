@@ -170,7 +170,17 @@ const Arrangement = (() => {
     return Boolean(await window.EdgeGL.editor.commit({ op: 'plate_arrange', plate: first.plate, ...(free ? { map: null } : { map: now.map, trays: now.trays }) }));
   }
 
+  // The window of the plate shown, then its slice.
+  async function again() {
+    const project = state.project;
+    if (!await open(project, project.plate ?? undefined)) return;
+    await refreshProject();
+    if (!state.project.sliced && !slicingNow()) await slice(false);
+  }
+
   return {
+    again,
+
     // Before a slice the person asked for: every plate of it that was
     // arranged and is not as it was confirmed any more is shown. Whether to
     // go on.
@@ -187,11 +197,7 @@ const Arrangement = (() => {
     entry() {
       const project = state.project;
       if (!project || project.empty || project.preview_only || !((state.settled || {}).nozzles || {}).sides) return [];
-      return [[t('Filament arrangement...'), () => attempt(async () => {
-        if (!await open(project, project.plate ?? undefined)) return;
-        await refreshProject();
-        if (!state.project.sliced && !slicingNow()) await slice(false);
-      })]];
+      return [[t('Filament arrangement...'), () => attempt(again)]];
     },
   };
 })();
