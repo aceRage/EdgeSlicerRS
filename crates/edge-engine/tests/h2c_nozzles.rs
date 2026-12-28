@@ -19,19 +19,30 @@ fn profiles() -> PathBuf {
 
 /// Two blocks side by side in filaments 1 and 2, or both in 2, on `printer`.
 fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, Vec<u8>) {
-    let vendor = Vendor::open(&profiles(), "BBL").unwrap();
+    let toolheads = printer == "U1";
+    let vendor = match toolheads {
+        true => "Snapmaker",
+        false => "BBL",
+    };
+    let vendor = Vendor::open(&profiles(), vendor).unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
-    let filament = preset(Kind::Filament, &format!("Bambu PLA Basic @BBL {printer}"));
     let model = printer.replace("X1C", "X1 Carbon");
+    let names = match toolheads {
+        true => [
+            "Snapmaker U1 (0.4 nozzle)".to_owned(),
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)".to_owned(),
+            "Generic PLA @U1 0.4 nozzle".to_owned(),
+        ],
+        false => [
+            format!("Bambu Lab {model} 0.4 nozzle"),
+            format!("0.20mm Standard @BBL {printer}"),
+            format!("Bambu PLA Basic @BBL {printer}"),
+        ],
+    };
+    let filament = preset(Kind::Filament, &names[2]);
     let chosen = Chosen {
-        machine: Some(preset(
-            Kind::Machine,
-            &format!("Bambu Lab {model} 0.4 nozzle"),
-        )),
-        process: Some(preset(
-            Kind::Process,
-            &format!("0.20mm Standard @BBL {printer}"),
-        )),
+        machine: Some(preset(Kind::Machine, &names[0])),
+        process: Some(preset(Kind::Process, &names[1])),
         filaments: vec![filament.clone(), filament],
     };
     let dir = tempfile::tempdir().unwrap();
@@ -254,4 +265,19 @@ fn one_nozzle_is_named_by_its_kind() {
     assert_eq!(x1c.printed_nozzles(), []);
     let named = (filaments, Vec::new(), vec![1, 1]);
     assert_eq!(file(&x1c, &gcode), (named, vec![2], Vec::new()));
+}
+
+/// On toolheads alike each filament has the kind of its own toolhead, as the
+/// `<nozzle>` lines have it (the reference gives them all the first's).
+#[test]
+fn toolheads_alike_have_kinds_of_their_own() {
+    let (sliced, gcode) = sliced(
+        "U1",
+        1,
+        r#"{ "nozzle_volume_type": ["Standard", "High Flow", "Standard", "Standard"] }"#,
+    );
+    assert_eq!(sliced.printed_nozzles(), []);
+    let ((filaments, nozzles, _), ..) = file(&sliced, &gcode);
+    assert_eq!(filaments, [four(1, 0, "Standard"), four(2, 1, "High Flow")]);
+    assert_eq!(nozzles, [four(0, 1, "Standard"), four(1, 2, "High Flow")]);
 }
