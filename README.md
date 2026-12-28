@@ -4588,7 +4588,14 @@ filament takes such a piece where it is beside it already; it is not brought
 to a layer for one, unless no colour there can lay it and its line is the
 finer: a Benchy painted all over with a gradient changes filament 441 times,
 as in the reference. A mix is taken as one there, whichever filament has the
-layer.
+layer. A piece goes whole, to its very point, so the walls beside it run
+straight on, where the reference's go round a slit or leave a hole: up to 4 mm
+wide in the middle of a ball painted in patches. Where a border crosses the
+facets of a round part, two wedges of paint lie side by side: the lines the
+reference lays at the outside stay, and behind them one filament takes both,
+so its walls step across there (1.6 mm in, on a cylinder of 16 mm). What is
+left at a line's end inside the part, no longer than some lines are wide, stays
+empty, as there.
 And paint carried through the shell leaves the part's own
 outer wall room to stand in: the reference leaves that of the colour's
 nozzle, and a part from the 0.8 mm nozzle with its top painted in a filament
