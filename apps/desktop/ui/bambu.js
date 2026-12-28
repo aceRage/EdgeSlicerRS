@@ -373,6 +373,7 @@ async function openBambuSend() {
   $('bambu-send-status').textContent = t('Synchronizing device information');
   $('bambu-send-status').className = 'quiet';
   $('bambu-send-filaments').replaceChildren();
+  for (const id of ['slots', 'note', 'arrange']) $(`bambu-send-${id}`).hidden = true;
   $('bambu-send-go').disabled = true;
   $('bambu-send-cancel').textContent = t('Cancel');
   $('bambu-send-dialog').showModal();
@@ -431,6 +432,11 @@ async function refreshBambuSend(connect = false, devId = null) {
   $('bambu-send-note').hidden = !note;
   $('bambu-send-note').textContent = note ? note.message : '';
   $('bambu-send-note').className = note && note.warning ? 'warn' : 'quiet';
+  // The slots confirmed under "Filament arrangement..." that no longer fit.
+  const unslotted = answer.unslotted || [];
+  if ($('bambu-send-slots').textContent !== unslotted.join('\n')) $('bambu-send-slots').textContent = unslotted.join('\n');
+  $('bambu-send-slots').hidden = !unslotted.length;
+  $('bambu-send-arrange').hidden = !answer.arrange;
   bambuState.sendTimer = setTimeout(() => refreshBambuSend(false), 2000);
 }
 
@@ -485,6 +491,12 @@ $('bambu-send-code').addEventListener('click', () => attempt(async () => {
   if (await askBambuCode($('bambu-send-printer').value)) await refreshBambuSend(false);
 }));
 
+// "Change filament arrangement..." (`on_change_arrangement`): this dialog
+// gives way to the window, and the plate is sliced again by it.
+$('bambu-send-arrange').addEventListener('click', () => attempt(async () => {
+  $('bambu-send-dialog').close();
+  await Arrangement.again();
+}));
 $('bambu-send-cancel').addEventListener('click', () => attempt(async () => {
   if (bambuState.task && !bambuState.task.done) {
     await call('bambu_task_cancel', { task: bambuState.task.id });
@@ -538,6 +550,7 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
   clearTimeout(bambuState.sendTimer);
   bambuState.task = { id: answer.task, done: false };
   $('bambu-send-go').disabled = true;
+  $('bambu-send-arrange').hidden = true;
   $('bambu-send-progress').hidden = false;
   $('bambu-send-detail').textContent = '';
   followBambuSend();

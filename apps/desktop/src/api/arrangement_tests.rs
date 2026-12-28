@@ -289,3 +289,146 @@ fn a_filament_is_kept_off_the_nozzle_that_does_not_reach() {
     });
     assert!(said.to_string().contains(&wrong), "{said}");
 }
+
+/// Each filament's slot in the send dialog, and what is said of those
+/// confirmed that it does not have.
+fn offered(probe: &Probe, id: u64) -> (Vec<i64>, Vec<String>) {
+    let dialog = probe.ask("bambu_send_prepare", json!({ "project": id }));
+    assert_eq!(dialog["status"]["key"], "ams_mapping_success", "{dialog}");
+    assert_eq!(dialog["arrange"], true);
+    let slots = dialog["filaments"].as_array().unwrap().iter();
+    let said = dialog["unslotted"].as_array().unwrap().iter();
+    (
+        slots.map(|own| own["tray"].as_i64().unwrap()).collect(),
+        said.map(|own| own.as_str().unwrap().to_owned()).collect(),
+    )
+}
+
+const INSTEAD: &str = "Each is matched to a slot by colour and type instead. Check it, or change the filament arrangement.";
+
+#[test]
+fn a_plate_is_sent_from_the_slots_confirmed() {
+    let (mock, probe) = with("O1D", samples::h2d());
+    let id = two_colours(&probe);
+    // The yellow PLA from the green spool in A2, not from the yellow in A4.
+    let picked = act(&probe, &look(&probe), json!({ "slot": 2, "at": [0, 1] }));
+    // Never arranged: each side's by colour and type.
+    probe.sliced_again(id);
+    assert_eq!(offered(&probe, id), (vec![3, 512], vec![]));
+    confirm(&probe, &picked);
+    probe.sliced_again(id);
+    assert_eq!(offered(&probe, id), (vec![512, 1], vec![]));
+
+    // Another spool elsewhere does not matter to it.
+    let mut report = samples::h2d();
+    report["ams"]["ams"][0]["tray"][2]["tray_color"] = json!("112233FF");
+    push(&mock, &probe, report);
+    assert_eq!(offered(&probe, id), (vec![512, 1], vec![]));
+
+    // Another spool in it does: said in the dialog, and asked at the send.
+    let mut report = samples::h2d();
+    report["ams"]["ams"][0]["tray"][1]["tray_color"] = json!("112233FF");
+    push(&mock, &probe, report);
+    let other = "Filament 2: slot A2 holds another spool than when its arrangement was confirmed.";
+    assert_eq!(
+        offered(&probe, id),
+        (vec![512, 3], vec![other.into(), INSTEAD.into()])
+    );
+    let asked = probe.ask("bambu_send", json!({ "project": id }));
+    let lines = asked["confirm"]["lines"].to_string();
+    assert!(lines.contains(other) && lines.contains(INSTEAD), "{asked}");
+    assert_eq!(asked["confirm"]["answer"], "warning", "{asked}");
+    assert!(mock.requests("start_local_print").is_empty());
+
+    // Empty.
+    let mut report = samples::h2d();
+    report["ams"]["tray_exist_bits"] = json!("100FC");
+    push(&mock, &probe, report);
+    let (slots, said) = offered(&probe, id);
+    assert_eq!(slots, [512, 3]);
+    assert_eq!(said[0], "Filament 2: slot A2 is not loaded any more.");
+
+    // Another filament than it was picked for.
+    push(&mock, &probe, samples::h2d());
+    let colour = |colour: &str| {
+        let edit = json!({ "op": "colour", "filament": 2, "colour": colour });
+        probe.ask("filament_edit", edit);
+        probe.sliced_again(id);
+    };
+    colour("#56B7E6");
+    let (slots, said) = offered(&probe, id);
+    assert_eq!(slots, [512, 2]);
+    assert_eq!(
+        said[0],
+        "Filament 2 is another one than when slot A2 was confirmed for it."
+    );
+
+    // As it was: sent from there.
+    colour("#F4EE2A");
+    assert_eq!(offered(&probe, id), (vec![512, 1], vec![]));
+    let task = probe.ask(
+        "bambu_send",
+        json!({ "project": id, "confirmed": "warning" }),
+    )["task"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(probe.task_end(task)["ok"], true);
+    let sent = mock.requests("start_local_print");
+    let units = sent[0]["params"]["ams_mapping2"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(units).unwrap(),
+        json!([{ "ams_id": 128, "slot_id": 0 }, { "ams_id": 0, "slot_id": 1 }])
+    );
+}
+
+/// The holder of the right nozzle, on another printer, and a slot that
+/// feeds the other nozzle by now.
+#[test]
+fn a_confirmed_slot_is_the_printers_it_was_confirmed_for() {
+    let (_mock, probe) = with("O1D", samples::h2d());
+    let id = two_colours(&probe);
+    let now = act(&probe, &look(&probe), json!({ "slot": 2, "at": [255, 0] }));
+    confirm(&probe, &now);
+    probe.sliced_again(id);
+    assert_eq!(offered(&probe, id), (vec![512, 255], vec![]));
+
+    let args = json!({ "project": id });
+    let serial = "01P09C470100142";
+    let plate = probe.session.bambu_plate(&args).unwrap();
+    let mut machine = probe.session.bambu.client.remote(serial).machine;
+    let on = |dev_id: &str, machine: &crate::ultranet::machine::Machine| {
+        let (mapped, valid, said) = (probe.session).bambu_mapping(&args, dev_id, machine, &plate);
+        assert!(valid);
+        let slots: Vec<i64> = mapped.iter().map(|own| own.tray_id).collect();
+        (slots, said)
+    };
+    assert_eq!(on(serial, &machine), (vec![512, 255], vec![]));
+    assert_eq!(
+        on("01P09C470100143", &machine),
+        (
+            vec![512, 3],
+            vec![
+                "A different printer is selected since this plate was last confirmed.".into(),
+                INSTEAD.into()
+            ]
+        )
+    );
+    // The AMS HT moved over to the right nozzle, the first to the left.
+    for ams in &mut machine.ams {
+        ams.extruder = 1 - ams.extruder;
+    }
+    let (slots, said) = on(serial, &machine);
+    assert_eq!(slots[1], 255);
+    assert_eq!(said[0], "Filament 1: slot HT-A feeds the other extruder.");
+}
+
+#[test]
+fn an_h2c_is_sent_to_from_the_slots_confirmed() {
+    let (_mock, probe) = with("O1C2", samples::h2c());
+    let id = probe.sliced_for("Bambu Lab H2C 0.4 nozzle", PLA);
+    let now = act(&probe, &look(&probe), json!({ "move": 1, "side": 2 }));
+    let now = act(&probe, &now, json!({ "slot": 1, "at": [0, 2] }));
+    confirm(&probe, &now);
+    probe.sliced_again(id);
+    assert_eq!(offered(&probe, id), (vec![2], vec![]));
+}

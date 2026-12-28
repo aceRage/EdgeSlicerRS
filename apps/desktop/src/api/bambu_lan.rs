@@ -1057,13 +1057,15 @@ impl Session {
     }
 
     /// The mapping shown: the one picked (a tray for each filament, -1
-    /// none), else the reference's auto-match. Its validity.
+    /// none), else the reference's auto-match with the slots the plate was
+    /// confirmed with. Its validity, and what is said of slots not taken.
     fn bambu_mapping(
         &self,
         args: &Value,
+        dev_id: &str,
         machine: &Machine,
         plate: &PlateInfo,
-    ) -> (Vec<Mapped>, bool) {
+    ) -> (Vec<Mapped>, bool, Vec<String>) {
         match args.get("mapping").and_then(Value::as_array) {
             Some(picked) => {
                 let mut result: Vec<Mapped> = plate
@@ -1079,15 +1081,26 @@ impl Session {
                     })
                     .collect();
                 let valid = mapping::is_valid(machine, &mut result, true);
-                (result, valid)
+                (result, valid, Vec::new())
             }
             None => {
                 let mut result = match &plate.sides {
                     Some(sides) => mapping::auto_map_sides(machine, &plate.filaments, sides),
                     None => mapping::auto_map(machine, &plate.filaments).1,
                 };
+                let said = match plate.sides.as_ref().filter(|_| machine.is_two()) {
+                    Some(sides) => self.confirmed_slots(
+                        args,
+                        plate.plate,
+                        dev_id,
+                        machine,
+                        (&plate.filaments, sides),
+                        &mut result,
+                    ),
+                    None => Vec::new(),
+                };
                 let valid = mapping::is_valid(machine, &mut result, false);
-                (result, valid)
+                (result, valid, said)
             }
         }
     }
@@ -1353,7 +1366,9 @@ impl Session {
     /// filaments [{ id, color, type, tray, tray_name, tray_color, tray_type }],
     /// trays [{ tray, name, type, color, exists }], options { bed_leveling,
     /// flow_cali, timelapse, use_ams: { shown, value } }, status { key,
-    /// message, warning, can_send }, note { message, warning }, refused }`. `use_ams`, `flow_cali` and `mapping` as
+    /// message, warning, can_send }, note { message, warning }, unslotted
+    /// [what is said of confirmed slots not taken], arrange (whether the
+    /// filament arrangement is offered), refused }`. `use_ams`, `flow_cali` and `mapping` as
     /// the page has them; else the reference's first offer.
     fn bambu_send_prepare(&self, args: &Value) -> Result<Value, String> {
         self.bambu_project(args)?;
@@ -1397,9 +1412,9 @@ impl Session {
             .get("timelapse")
             .and_then(Value::as_bool)
             .unwrap_or(on(options.timelapse));
-        let (mapped, valid) = match &plate {
-            Some(plate) if use_ams => self.bambu_mapping(args, machine, plate),
-            _ => (Vec::new(), false),
+        let (mapped, valid, unslotted) = match &plate {
+            Some(plate) if use_ams => self.bambu_mapping(args, &printer.dev_id, machine, plate),
+            _ => (Vec::new(), false, Vec::new()),
         };
         let status = self.bambu_status(
             &printer,
@@ -1453,6 +1468,15 @@ impl Session {
             })
             .collect();
         let bed = plate.as_ref().map(|p| p.bed.clone()).unwrap_or_default();
+        // `show_nozzle_mapping_note`: offered once it comes to the slots.
+        let arrange = plate.as_ref().is_some_and(|p| p.extruders == 2)
+            && matches!(
+                status.key,
+                "ams_mapping_success"
+                    | "ams_mapping_invalid"
+                    | "ams_mapping_wrong_extruder"
+                    | "timelapse_no_sdcard"
+            );
         Ok(json!({
             "printers": printers_list["printers"],
             "account_printers": account_printers,
@@ -1473,6 +1497,8 @@ impl Session {
             },
             "status": { "key": status.key, "message": status.message, "warning": status.warning, "can_send": status.can_send },
             "note": note,
+            "unslotted": unslotted,
+            "arrange": arrange,
             "refused": remote.refused,
         }))
     }
@@ -1517,10 +1543,10 @@ impl Session {
             "nozzle_offset_cali",
             options.nozzle_offset_cali.unwrap_or(true),
         );
-        let (mapped, valid) = if use_ams {
-            self.bambu_mapping(args, machine, &plate)
+        let (mapped, valid, unslotted) = if use_ams {
+            self.bambu_mapping(args, &printer.dev_id, machine, &plate)
         } else {
-            (Vec::new(), false)
+            (Vec::new(), false, Vec::new())
         };
         let status = self.bambu_status(
             &printer,
@@ -1534,7 +1560,7 @@ impl Session {
             return Err(status.message);
         }
         // `on_ok_btn`.
-        let mut lines: Vec<String> = Vec::new();
+        let mut lines: Vec<String> = unslotted;
         let mut blocking = false;
         if let Some(profile) = &plate.model_id
             && !printer.model.is_empty()
