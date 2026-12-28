@@ -1114,7 +1114,11 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 .mix-row input[type="range"] { accent-color: var(--accent); }
 .mix-row input[type="text"] { grid-column: 2 / 4; font-family: var(--font-mono); }
 .mix-row select { grid-column: 2 / 4; }
-#mix-gradient-row { display: grid; gap: var(--space-2); }
+#mix-gradient-row, #mix-limit-part, #mix-bias-part { display: grid; gap: var(--space-2); }
+.mix-row input[type="number"] { min-width: 0; }
+.mix-bias { display: flex; align-items: center; gap: var(--space-2); }
+.mix-bias input { flex: 1; }
+.mix-bias .swatch { display: grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: var(--radius-s); font: 700 11px var(--font-mono); }
 /* "Obj file Import color" (file-colours.js). */
 .colour-count, .colour-quick { display: flex; align-items: center; gap: var(--space-2); }
 .colour-count input { width: 64px; }

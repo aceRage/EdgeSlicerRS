@@ -1412,11 +1412,60 @@ impl Session {
     /// Answers the page. An error is a sentence to show as it is.
     pub fn call(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value, String> {
         let language = lock(&self.language).clone();
-        let answer = i18n::with(language, || self.answer(name, args));
+        let answer = i18n::with(language, || {
+            self.answer(name, args).map(|answer| self.with_bias(answer))
+        });
         if self.traced && !matches!(name, "status" | "projects" | "print_queue") {
             match &answer {
                 Ok(_) => eprintln!("call {name}: ok"),
                 Err(error) => eprintln!("call {name}: {error}"),
+            }
+        }
+        answer
+    }
+
+    /// An answer that shows a project's mixed filaments, with the colours their
+    /// bias gives them. Whether it is used, and on what nozzles, is told by the
+    /// settings a slice reads, which a project alone does not know.
+    fn with_bias(&self, mut answer: Value) -> Value {
+        let within = match &answer["project"] {
+            project if project["mixed"].is_array() => Some(project["id"].as_u64()),
+            _ if answer["mixed"].is_array() => None,
+            project if answer["colours"].is_array() => Some(project.as_u64()),
+            _ => return answer,
+        };
+        let id = within.unwrap_or_else(|| answer["id"].as_u64());
+        let (choices, file) = {
+            let state = lock(&self.state);
+            let at = id.and_then(|id| state.index_of(id as u32));
+            let Some(project) = at.map(|at| &state.projects[at]) else {
+                return answer;
+            };
+            let Some(file) = project.file.clone() else {
+                return answer;
+            };
+            if !mixed::any_bias(&file.model) {
+                return answer;
+            }
+            (project.choices.clone(), file)
+        };
+        let bias = mixed::Bias::of(self.sliced_with(&choices, Some(&file)).as_ref());
+        if !bias.is_used() {
+            return answer;
+        }
+        let colours = json!(mixed::colours_with(&file.model, &bias));
+        let give = |shown: &mut Value| {
+            if shown["colours"].is_array() {
+                shown["colours"] = colours.clone();
+            }
+            if shown["mixed"].is_array() {
+                shown["mixed"] = json!(mixed::listed_with(&file.model, &bias));
+            }
+        };
+        give(&mut answer);
+        for part in ["project", "scene"] {
+            if let Some(part) = answer.get_mut(part).filter(|part| part.is_object()) {
+                give(part);
             }
         }
         answer
