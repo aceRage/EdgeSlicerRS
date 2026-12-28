@@ -205,6 +205,7 @@ impl Session {
             .map(edge_engine::Bed::of);
         let edge = printer.and_then(|printer| edge_engine::BedEdge::in_settings(printer));
         let height = printer.and_then(|printer| height_of(printer));
+        let towers = self.reckoner(id, &choices, &file);
         // A preset that is not found is said when slicing.
         let mut held = match self.fitted(id, choices, Some(&file)) {
             Ok((choices, basis)) => by_filaments(&choices, &basis, &file, mixing),
@@ -256,6 +257,20 @@ impl Session {
                         beside(&mut held, said.join("\n"));
                     }
                 }
+            }
+            // Where its prime tower stands, by the rule the slice goes by.
+            if let Some((refused, said)) = (towers.as_ref())
+                .and_then(|towers| towers.tower(plate.id, &file.model))
+                .and_then(|tower| super::plate_towers::said_of(&tower))
+            {
+                if refused {
+                    (held.plates.entry(plate.id))
+                        .and_modify(|text| *text = format!("{text}\n{said}"))
+                        .or_insert(said);
+                } else {
+                    beside(&mut held, said);
+                }
+                standing.push(plate.id);
             }
             let strays = file.model.strays(bed.as_ref(), plate.id);
             if !strays.is_empty() {

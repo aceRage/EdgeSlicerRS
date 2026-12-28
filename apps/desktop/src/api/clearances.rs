@@ -114,7 +114,20 @@ impl Session {
         {
             return Some(kept.room.clone());
         }
-        let room = Arc::new(file.model.room(plate, &settings).ok()?);
+        let mut room = file.model.room(plate, &settings).ok()?;
+        // Round its prime tower where that is drawn.
+        let choices = {
+            let state = lock(&self.state);
+            let held = state.projects.iter().find(|held| held.id == project)?;
+            held.choices.clone()
+        };
+        if let Some(tower) = (self.reckoner(project, &choices, file))
+            .and_then(|reckoner| reckoner.tower(plate, &file.model))
+            && let Some(index) = file.model.plates().iter().position(|own| own.id() == plate)
+        {
+            room.stand_tower(index, tower.corner);
+        }
+        let room = Arc::new(room);
         let mut rooms = lock(&self.rooms);
         // Only of the project worked on, as it is now.
         rooms.retain(|(held, _), kept| *held == project && Arc::ptr_eq(&kept.file, file));

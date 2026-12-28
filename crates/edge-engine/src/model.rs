@@ -926,6 +926,11 @@ impl Model {
         })
     }
 
+    /// Whether the project says where its prime towers stand.
+    pub fn has_tower_places(&self) -> bool {
+        (self.underlying()).is_some_and(|own| own.texts(TOWER_PLACE[0]).is_some())
+    }
+
     /// Writes where the prime towers of the plates are put.
     pub(crate) fn put_towers(&mut self, places: [Vec<f64>; 2]) {
         let mut own = self

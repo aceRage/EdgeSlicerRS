@@ -353,3 +353,26 @@ fn a_laid_tower_is_drawn_at_its_real_size() {
     // The room kept for it is deeper than so low a cone.
     assert_eq!(before(cone).unwrap().slabs.len(), 1);
 }
+
+/// Where it stands decides whether the slice refuses it (on ground the printer
+/// keeps clear) or only warns (in an object's outline), before anything is
+/// sliced.
+#[test]
+fn a_tower_in_the_way_is_known_before_slicing() {
+    let at = |x: f64, y: f64, more: &str| {
+        format!(r#", "wipe_tower_x": ["{x}"], "wipe_tower_y": ["{y}"]{more}"#)
+    };
+    let kept_clear = r#", "bed_exclude_area": ["0x0", "80x0", "80x80", "0x80"]"#;
+    let free = before(&at(150.0, 200.0, kept_clear)).unwrap();
+    assert!(!free.on_excluded && !free.in_objects);
+    let over = at(30.0, 30.0, kept_clear);
+    assert!(before(&over).unwrap().on_excluded);
+    let why = edge_engine::slice(job(&over), &Unwatched).err().unwrap();
+    assert!(
+        why.to_string().contains("too close to exclusion area"),
+        "{why}"
+    );
+    // Where the stack stands.
+    let among = before(&at(115.0, 125.0, "")).unwrap();
+    assert!(among.in_objects && !among.on_excluded);
+}

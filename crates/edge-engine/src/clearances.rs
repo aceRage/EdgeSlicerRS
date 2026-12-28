@@ -94,6 +94,22 @@ pub struct Room {
     across: f64,
 }
 
+impl Room {
+    /// Has the plate's prime tower, the plate at `index`, stand with its
+    /// corner at `at`: where it is drawn, which is not where the project says
+    /// when it no longer fits there.
+    pub fn stand_tower(&mut self, index: usize, at: [f64; 2]) {
+        for (key, at) in crate::TOWER_PLACE.into_iter().zip(at) {
+            let mut places: Vec<String> =
+                (self.settings.texts(key)).map_or_else(Vec::new, <[String]>::to_vec);
+            let first = places.first().cloned().unwrap_or_default();
+            places.resize(places.len().max(index + 1), first);
+            places[index] = format!("{at}");
+            self.settings.insert(key, edge_config::Value::Many(places));
+        }
+    }
+}
+
 /// A copy as it would be printed where it stands now.
 struct Standing<'a> {
     copy: u64,

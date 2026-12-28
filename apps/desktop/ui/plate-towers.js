@@ -15,6 +15,8 @@
   const BRIM = 0.5;
   const EDGE = [1, 1, 1, 0.55];
   const HELD = [1, 1, 1, 1];
+  // Where it cannot stand, or may not be printed.
+  const WRONG = [0.95, 0.3, 0.3];
   const BRIM_HIGH = 0.2;
 
   // What of a convex polygon lies where `side` is not negative; `side` runs
@@ -58,6 +60,8 @@
     stage: null,
     key: '',
     turn: 0,
+    // Which moved towers were spoken of.
+    said: new Set(),
     list: [],
 
     // Asks for the towers when the project, an edit, its settings or which
@@ -73,6 +77,12 @@
       stage.call('plate_towers', { project: project.id }).then((answer) => {
         if (turn !== this.turn) return;
         this.take(answer.towers);
+        answer.towers.filter((tower) => tower.moved).forEach((tower) => {
+          const once = `${project.id}:${tower.moved}:${tower.corner}`;
+          if (this.said.has(once)) return;
+          this.said.add(once);
+          stage.host.say(tower.moved);
+        });
         stage.frame();
       }).catch((error) => { if (turn === this.turn) stage.host.say(error.message, true); });
     },
@@ -142,7 +152,7 @@
       this.list.forEach((tower) => {
         const shapes = this.shapes(tower);
         const matrix = this.shifted(whole, tower);
-        const paint = (filament, bright) => [...GL.filamentColour(colours, filament).map((part) => part * bright), ALPHA];
+        const paint = (filament, bright) => [...(tower.wrong ? WRONG : GL.filamentColour(colours, filament)).map((part) => part * bright), ALPHA];
         const all = () => {
           r.drawFlat(shapes.brim, matrix, paint(tower.filaments[0], BRIM));
           shapes.bands.forEach((band) => {

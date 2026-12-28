@@ -7436,18 +7436,8 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         tower_moved_to = Some((plate, moved.x, moved.y));
     }
     let ladder = reckoned.ladder.clone();
-    // Nor may it stand on ground the printer keeps clear (Print.cpp
-    // `layered_print_cleareance_valid`), nor the nozzle go down there to
-    // scrape on its side.
-    if print.bed.is_some()
-        && tower_on
-        && settings.texts("bed_exclude_area").is_some()
-        && let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &tower_ground)?
-        && crate::excluded::meets(
-            &settings,
-            size.outline((tower_settings.x, tower_settings.y), scrape_reach),
-        )?
-    {
+    // Nor may it stand on ground the printer keeps clear.
+    if print.bed.is_some() && tower_on && tower_plate.on_excluded(&tower_settings, &tower_ground)? {
         return Err(
             "Prime Tower is too close to exclusion area, and collisions will be caused.".into(),
         );
