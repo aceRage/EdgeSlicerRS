@@ -4067,10 +4067,12 @@ put there by hand, to the same G-code. (The reference slices once, with the
 process of the nozzle of each filament's own number, whichever prints it: a
 filament on the 0.4 mm nozzle is laid 0.62 mm wide for the 0.6 beside it.)
 So it is on the H2C, by the sizes of its rack and what is pinned to them:
-on 40 plates (left and right nozzles of 0.4 and 0.6 mm either way round, or
-alike with a pin to another size; 2 to 4 filaments, by layer and object by
-object; pins to one size, to two, or to one both sides have) every map,
-nozzle and tool change is the reference's. Values for single
+on 64 plates (left and right nozzles of 0.4 and 0.6 mm either way round, or
+alike with a pin to another size or a process of their own; 2 to 4 filaments,
+by layer and object by object, also where one side does not reach; pins to
+one size, to two, or to one both sides have) every map, nozzle and tool
+change is the reference's, and the plastic to 0.05 % on all but one, whose
+supports it lays with a 0.6 mm nozzle at the width for the 0.4. Values for single
 nozzles go the same way (`crates/edge-engine/src/nozzle_values.rs`): a
 filament's own for a nozzle size, a flow or a tool (`filament_nozzle_variants`,
 "0.6: nozzle_temperature=230 | T2: …"; "Values per nozzle" on the filament's
