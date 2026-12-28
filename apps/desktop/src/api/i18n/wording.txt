@@ -33,8 +33,10 @@ Enable mixed filament bias	libslic3r/PrintConfig.cpp:8783
 Show and apply the per-row mixed filament Bias control.\n\nWhen enabled, the selected filament in a mixed pair is recessed slightly so the other component becomes more visible.\n\nBias is ignored for grouped wall patterns, same-layer pointillisme, and Local Z dithering.	libslic3r/PrintConfig.cpp:8785
 # A place of a rack, in a filament's menu (filaments.js).
 Slot %d	GUI/Plater.cpp:5516
-# A printer's excluded bed area as it is typed (settings.rs).
+# A printer's excluded bed area as it is typed (settings.rs), and one a
+# project comes with (api.rs).
 The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon.	GUI/Field.cpp:786
+The invalid area has been removed, so please define it again using a valid polygon.	GUI/Plater.cpp:16920
 # What hangs over, in Preview's legend (gl/toolpath.js).
 Supported overhangs	GUI/GCodeViewer.cpp:4802
 Each layer's overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.	GUI/GCodeViewer.cpp:4804
