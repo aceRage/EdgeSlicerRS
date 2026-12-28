@@ -471,9 +471,9 @@ it.
 | Speed: "Silent", "Standard", "Sport", "Ludicrous" | as named, "This only takes effect during printing" | `print_speed` `param` 1-4; `spd_lvl` | built |
 | "Lamp" | "Lamp" | `ledctrl` `chamber_light` on/off; `lights_report` | built |
 | Axes: ±1 / ±10 mm X, Y, "Bed"/"Z", home | "Bed", "Go Home", the RecenterDialog text | `G91 G1 ... F3000`, Z F900 as `command_axis_control` writes it; `G28`; `home_flag` | built; refused while printing and not paused |
-| "Extruder" up / down, "Unload" | "Extruder", "Please heat the nozzle to above 170°C before loading or unloading filament.", "Still load", "Still unload" | `M83 G0 E±10 F900` | built (with the 170 °C question); "Unload" (AMS) not built |
+| "Extruder" up / down, "Unload" | "Extruder", "Please heat the nozzle to above 170°C before loading or unloading filament.", "Still load", "Still unload" | `M83 G0 E±10 F900`; "Unload" `ams_change_filament` 255 | built (with the 170 °C question; "Unload" as `can_unload_filament` shows it) |
 | "Calibration", "Print Options", "Printer Parts" | as named | `calibration`, `xcam_control_set`, `print_option`, `set_accessories` | **not built** (a later pass) |
-| AMS: trays (type, colour, remain, active), humidity, "Load" / "Unload", "AMS Settings", drying | as named | `ams` block; `ams_change_filament`, `ams_user_setting`, `ams_filament_drying` | trays shown (as before); load, unload, settings, drying not built |
+| AMS: trays (type, colour, remain, active), humidity, "Load" / "Unload", "AMS Settings", drying | as named | `ams` block; `ams_change_filament`, `ams_user_setting`, `ams_filament_drying` | trays shown; "Load", "Unload" and a slot's filament **built** ("The AMS on Device", below); settings and drying not built |
 | "HMS": level, text, code | "Fatal", "Serious", "Common", "Info", "Unknown" | `hms` [{attr, code}] in the report, the text from `resources/hms/hms_<lang>_<serial prefix>.json` | built (the contract carries it) |
 | "Update": model, serial, versions, "Update firmware" | "Model:", "Serial:", "Version:", "Update firmware", "Updating", "Update failed", "Update successful", "Are you sure you want to update? This will take about 10 minutes. Do not turn off the power while the printer is updating." | `info.get_version` answer (`module`); `upgrade_state` of the reports; `upgrade_confirm` (`command_upgrade_confirm`) | versions built; "Update firmware" **built against the proposal** (section 15's `firmware_upgrade`): offered only when the printer reports it found a newer firmware (`dis_state` 1), the versions shown in the question, the version shown checked again, refused while a job is on the printer, never automatic; unavailable, with why, on a bridge of protocol 1.0. **differs**: the reference lets the button be pressed while printing (the printer decides); here it is refused. The cloud's firmware list (`upgrade` `start` with a URL) is not built |
 | "Storage": timelapse, video, model files; "Delete", "Download", "Print" | as named, "Do you want to delete the file '%s' from printer?" | Bambu's closed `BambuSource` tunnel (port 6000) | list and "Delete" **built against the proposal** (section 15's `files_list`, `files_delete`), in the same Storage tab as the print hosts with a Timelapse / Video / Model choice; the file a print is on is not deleted; unavailable, with why, on a bridge of protocol 1.0. "Download" and "Print" not built (the reference itself says its storage browser needs BambuSource, which its plug-in does not include: MediaFilePanel.cpp l.464) |
@@ -630,8 +630,32 @@ printers on 127.0.0.1. None was ever sent to a printer.
   reference's sentence before anything is sent. The camera, "Storage" and
   firmware updating are built (pass 2) against ULTRANET_BRIDGE.md section
   15, proposed, and unavailable with why on a bridge of protocol 1.0.
-  **not built**: "Calibration", "Print Options", "Printer Parts", AMS load
-  / unload / settings / drying, the thumbnail.
+  **not built**: "Calibration", "Print Options", "Printer Parts", AMS
+  settings and drying, the thumbnail.
+- **The AMS on Device** (`src/device/bambu_ams.rs`, `src/api/bambu_ams.rs`;
+  StatusPanel.cpp l.3264-3400 and l.3975-4130, AMSMaterialsSetting.cpp,
+  FilamentCommands.hpp): a slot is picked with a click, an external spool
+  too (a printer with one extruder shows its own now); under the slots
+  "Load", "Unload" and "Edit", each off with why. The messages are the
+  reference's (`ams_change_filament`, `ams_filament_setting`), on one and
+  two extruders, the AMS HT and a rack's slots and holders (`extruder_id`
+  0, unload as `255 - slot`). Off while printing; paused, only the external
+  spool of a printer with one extruder moves; off while the AMS changes
+  filament, for an empty slot, for the one loaded ("Load") or not loaded
+  or without filament at the extruder ("Unload"). "Edit" is
+  "AMS Materials Setting": the filament presets made for that printer and
+  its nozzle, a person's own where the printer takes them
+  (`support_user_preset`), the colour, "Reset"; not for a Bambu spool with a
+  tag, nor while printing unless the firmware takes it (`flag3` bit 3); a
+  filament on the reference's blacklist is off or warned of; the range of
+  temperatures (the preset's, as there) must lie in 120-300 °C.
+  **differs**: every one is asked first; what the printer has not told
+  (the slot loaded, filament at the extruder, what the AMS does) leaves a
+  button off with that reason, where the reference takes an unknown as
+  yes; an external spool the printer has no filament for is not loaded;
+  "Edit" on two extruders is of the spool picked and of the nozzle it feeds.
+  **not here**: a slot's "PA Profile" (`extrusion_cali_sel`: it stays as it
+  is), reading a tag again, "Filament backup".
 - **Moonraker** (`src/device/klipper.rs`): a **Snapmaker U1** (the
   fork's test, "Snapmaker" and "U1" in `printer_model`) and **every other
   Klipper printer** behind "Octo/Klipper" that answers Moonraker's

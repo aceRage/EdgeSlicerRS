@@ -22,6 +22,8 @@ const deviceState = {
   device: undefined,
   fresh: false,
   busy: false,
+  // The AMS slot picked (`slotKey`).
+  slot: null,
   // Bambu's camera through the bridge: started, and the frame poll.
   frames: false,
   frameTimer: null,
@@ -315,20 +317,126 @@ function drawAxes(caps, r) {
 
 function drawSlots(caps, r) {
   $('dv-slots-card').hidden = !caps.slots;
+  drawWithdraw(r);
   if (!caps.slots) return;
   $('dv-slots-title').textContent = caps.slots === 'ams' ? t('AMS') : t('Toolheads');
   const groups = r ? r.slots : [];
-  const units = groups.map((group) => el('div', { className: 'dv-unit' },
-    el('span', { className: 'quiet dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }),
-    el('div', { className: 'bambu-unit' }, ...group.slots.map((slot) => el('div', {
-      className: `bambu-tray${slot.active ? ' active' : ''}${slot.loaded ? '' : ' empty'}`,
-      title: [slot.name, slot.loaded ? slot.type : t('Empty'), slot.detail, slot.remain >= 0 ? `${slot.remain}%` : ''].filter(Boolean).join(' '),
-    },
-    el('span', { className: 'swatch', style: slot.loaded && slot.color ? `background:${slot.color}` : '' }),
-    el('span', { className: 'bambu-tray-name', textContent: slot.name }),
-    el('span', { className: 'bambu-tray-type', textContent: slot.loaded ? (slot.type || '?') : t('Empty') }))))));
-  $('dv-slots').replaceChildren(...(units.length ? units : [el('p', { className: 'quiet', textContent: t('N/A') })]));
+  const box = $('dv-slots');
+  const drawn = JSON.stringify([groups, deviceState.slot]);
+  if (box.dataset.for !== drawn) {
+    // Drawn again only when something changed: the keys stay where they are.
+    const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.slot : null;
+    box.dataset.for = drawn;
+    const units = groups.map((group) => el('div', { className: 'dv-unit' },
+      el('span', { className: 'quiet dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }),
+      el('div', { className: 'bambu-unit' }, ...group.slots.map(slotTile))));
+    box.replaceChildren(...(units.length ? units : [el('p', { className: 'quiet', textContent: t('N/A') })]));
+    if (focused) box.querySelector(`[data-slot="${focused}"]`)?.focus();
+  }
+  drawSlot(r);
 }
+
+const slotKey = (slot) => (slot.can ? `${slot.can.unit}/${slot.can.slot}` : '');
+
+// A slot; one of an AMS is picked with a click, for the buttons under it.
+function slotTile(slot) {
+  const key = slotKey(slot);
+  const picked = Boolean(key) && key === deviceState.slot;
+  const tile = el(key ? 'button' : 'div', {
+    className: `bambu-tray${slot.active ? ' active' : ''}${slot.loaded ? '' : ' empty'}${picked ? ' picked' : ''}`,
+    title: [slot.name, slot.loaded ? slot.type : t('Empty'), slot.detail, slot.remain >= 0 ? `${slot.remain}%` : ''].filter(Boolean).join(' '),
+  },
+  el('span', { className: 'swatch', style: slot.loaded && slot.color ? `background:${slot.color}` : '' }),
+  el('span', { className: 'bambu-tray-name', textContent: slot.name }),
+  el('span', { className: 'bambu-tray-type', textContent: slot.loaded ? (slot.type || '?') : t('Empty') }));
+  if (!key) return tile;
+  tile.type = 'button';
+  tile.dataset.slot = key;
+  tile.setAttribute('aria-pressed', String(picked));
+  tile.addEventListener('click', () => {
+    deviceState.slot = picked ? null : key;
+    drawSlots(deviceState.caps, deviceState.reading);
+  });
+  return tile;
+}
+
+function pickedSlot(r) {
+  return (r ? r.slots : []).flatMap((group) => group.slots).find((slot) => slot.can && slotKey(slot) === deviceState.slot) || null;
+}
+
+// The picked slot's "Load", "Unload" and "Edit", each off with why.
+function drawSlot(r) {
+  const slot = pickedSlot(r);
+  $('dv-slot').hidden = !slot;
+  if (!slot) return;
+  $('dv-slot-name').textContent = [slot.name, slot.loaded ? slot.type : t('Empty')].filter(Boolean).join(' · ');
+  for (const [id, why] of [['dv-load', slot.can.load], ['dv-unload', slot.can.unload], ['dv-edit', slot.can.edit]]) {
+    $(id).disabled = deviceState.busy || Boolean(why);
+    $(id).title = why || '';
+  }
+  $('dv-slot-why').textContent = [...new Set([slot.can.load, slot.can.unload, slot.can.edit].filter(Boolean))].join(' ');
+}
+
+function drawWithdraw(r) {
+  const button = $('dv-withdraw');
+  const withdraw = r ? r.withdraw : null;
+  button.hidden = !withdraw;
+  button.disabled = deviceState.busy || !withdraw || Boolean(withdraw.why);
+  button.title = withdraw && withdraw.why ? withdraw.why : '';
+}
+
+// "AMS Materials Setting": the filaments made for the printer, a colour;
+// the nozzle temperatures are the preset's, shown as in the reference.
+async function editSlot() {
+  const slot = pickedSlot(deviceState.reading);
+  if (!slot) return;
+  const at = { unit: slot.can.unit, slot: slot.can.slot };
+  const held = await call('device_slot', { ...onDevice(), ...at });
+  const select = $('slot-filament');
+  select.replaceChildren(new Option('', ''), ...held.filaments.map((one) => {
+    const option = new Option(one.refused ? `${one.name} - ${one.refused}` : one.name, one.id);
+    option.disabled = Boolean(one.refused);
+    return option;
+  }));
+  select.value = held.filaments.some((one) => one.id === held.filament) ? held.filament : '';
+  $('slot-name').textContent = [held.name, held.type].filter(Boolean).join(' · ');
+  $('slot-color').value = held.color || '#ffffff';
+  $('slot-colors').replaceChildren(...held.colors.map((color) => {
+    const swatch = el('button', { type: 'button', className: 'swatch', style: `background:${color}`, title: color });
+    swatch.addEventListener('click', () => { $('slot-color').value = color; });
+    return swatch;
+  }));
+  const range = () => {
+    const one = held.filaments.find((filament) => filament.id === select.value);
+    $('slot-range').textContent = one ? `${t('Nozzle')}: ${one.low} - ${one.high} °C` : '';
+    $('slot-ok').disabled = !one;
+  };
+  select.onchange = range;
+  range();
+  let reset = false;
+  $('slot-reset').onclick = () => {
+    reset = true;
+    $('slot-dialog').close('ok');
+  };
+  if (!await modal($('slot-dialog'))) return;
+  await deviceCommand(reset
+    ? { action: 'holds', ...at }
+    : { action: 'holds', ...at, filament: select.value, color: $('slot-color').value });
+}
+
+for (const [id, action] of [['dv-load', 'load'], ['dv-unload', 'unload']]) {
+  $(id).addEventListener('click', () => attempt(async () => {
+    const slot = pickedSlot(deviceState.reading);
+    if (slot) await deviceCommand({ action, unit: slot.can.unit, slot: slot.can.slot });
+  }));
+}
+$('dv-edit').addEventListener('click', () => attempt(editSlot));
+$('dv-withdraw').addEventListener('click', () => attempt(() => deviceCommand({ action: 'withdraw' })));
+$('slot-ok').addEventListener('click', (event) => {
+  event.preventDefault();
+  $('slot-dialog').close('ok');
+});
+$('slot-cancel').addEventListener('click', () => $('slot-dialog').close('cancel'));
 
 // The camera: a plain stream the printer names, in a frame of its own
 // (no scripts: the sandbox allows its own origin only, which a browser

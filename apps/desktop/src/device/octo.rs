@@ -204,6 +204,7 @@ impl Device for Octo {
             light: None,
             homed: None,
             slots: Vec::new(),
+            withdraw: None,
             camera: if caps.camera { self.camera() } else { None },
             hms: Vec::new(),
             versions: Vec::new(),
@@ -257,7 +258,7 @@ impl Device for Octo {
                 "api/printer/tool",
                 json!({ "command": "extrude", "amount": mm }),
             ),
-            Command::Update { .. } => Err(tr(super::NOT_HERE)),
+            Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
         }
     }
 }

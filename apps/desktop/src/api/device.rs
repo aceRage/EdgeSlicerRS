@@ -14,17 +14,18 @@ use serde_json::{Value, json};
 
 use super::{Session, all_printers::BAMBU, lock, print_host::Chosen};
 use crate::api::i18n::tr;
-use crate::device::{self, Caps, Device};
+use crate::device::{self, Caps, Command, Device};
 use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 6] = [
+pub(super) const JSON: [&str; 7] = [
     "device_info",
     "device_read",
     "device_command",
     "device_camera",
     "device_files",
     "device_file_delete",
+    "device_slot",
 ];
 
 /// What each printer's page has, kept while Device is looked at (asked
@@ -196,6 +197,7 @@ impl Session {
                 found.device.camera(super::needed(args, "action")?)
             }
             "device_files" => self.device_files(args),
+            "device_slot" => self.device_slot(args),
             "device_file_delete" => self.device_file_delete(args),
             other => Err(format!("there is no call named {other}")),
         }
@@ -311,14 +313,21 @@ impl Session {
     /// or why it cannot be done (an error); with it, checked again against
     /// what the printer does now and sent (`{ sent }`).
     fn device_command(&self, args: &Value) -> Result<Value, String> {
-        let mut command = device::command_of(args)?;
+        let mut command = match args["action"].as_str() {
+            // What a slot holds is said with a filament preset's own.
+            Some("holds") => Command::Bambu(self.slot_holds(args)?),
+            _ => device::command_of(args)?,
+        };
         let found = self.found(args)?.ok_or_else(|| tr(device::NOT_HERE))?;
         let caps = match lock(&self.devices.caps).get(&found.key).cloned() {
             Some(caps) => caps,
             None => found.device.caps()?,
         };
         let reading = found.device.read(&caps)?;
-        let confirm = device::gate(&mut command, &caps, &reading, &found.name)?;
+        let confirm = match &command {
+            Command::Bambu(order) => found.device.ask(order, &found.name)?,
+            _ => device::gate(&mut command, &caps, &reading, &found.name)?,
+        };
         if args.get("confirmed").and_then(Value::as_bool) != Some(true) {
             return Ok(json!({ "confirm": confirm.json() }));
         }

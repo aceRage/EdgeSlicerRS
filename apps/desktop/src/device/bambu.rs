@@ -8,6 +8,7 @@
 //! (section 15, not in force): built here against that proposal and the
 //! mock bridge, each drawn only when the bridge offers its methods, and
 //! said to be unavailable, with why, when it answers protocol 1.0.
+//! What is told to its AMS is in `bambu_ams`.
 
 use crate::ultranet::client::{CAMERA, FILES, UPDATE};
 
@@ -20,8 +21,8 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    Caps, Command, Device, FanCap, Heater, HeaterCap, Hms, JogCap, RackNozzle, Reading, Slot,
-    SpeedCap,
+    Caps, Command, Confirm, Device, FanCap, Heater, HeaterCap, Hms, JogCap, RackNozzle, Reading,
+    Slot, SpeedCap, bambu_ams,
 };
 use crate::api::i18n::{fill, tr};
 use crate::ultranet::{
@@ -57,7 +58,8 @@ fn slot(name: String, active: bool, tray: &Tray) -> Slot {
     Slot {
         name,
         kind: tray.display_type(),
-        color: if tray.color.len() >= 6 {
+        // Seen through is a colour the printer does not know.
+        color: if tray.color.len() >= 6 && !tray.color[6..].starts_with("00") {
             format!("#{}", &tray.color[..6])
         } else {
             String::new()
@@ -66,6 +68,7 @@ fn slot(name: String, active: bool, tray: &Tray) -> Slot {
         active,
         remain: tray.remain,
         detail: tray.sub_brands.clone(),
+        can: None,
     }
 }
 
@@ -301,6 +304,17 @@ impl Bambu {
     }
 }
 
+/// Every `print` and `system` command of a printer not in Developer Mode is
+/// refused unsigned (BambuSendDiagnosis.cpp l.131).
+fn takes_commands(m: &Machine) -> Result<(), String> {
+    if m.secured == Some(true) {
+        return Err(tr(
+            "This printer is not in Developer Mode, so it rejects commands from EdgeSlicer. Turn on LAN Only + Developer Mode on the printer.",
+        ));
+    }
+    Ok(())
+}
+
 impl Device for Bambu {
     fn caps(&self) -> Result<Caps, String> {
         let m = self.machine()?;
@@ -501,7 +515,11 @@ impl Device for Bambu {
                     .iter()
                     .map(|tray| {
                         let id = m.number(&ams.id, &tray.id);
-                        slot(m.tray_name(id), m.loaded(id), tray)
+                        let own = tray.id.parse().unwrap_or(0);
+                        Slot {
+                            can: Some(bambu_ams::allowed(&m, unit, own)),
+                            ..slot(m.tray_name(id), m.feeding(unit, own) == Some(true), tray)
+                        }
                     })
                     .collect();
                 let name = match () {
@@ -522,11 +540,23 @@ impl Device for Bambu {
             holders.sort_by_key(|(id, _)| if m.is_two() { *id } else { -id });
             let held: Vec<Slot> = holders
                 .into_iter()
-                .map(|(id, tray)| slot(m.tray_name(id), m.loaded(id), tray))
+                .map(|(id, tray)| Slot {
+                    can: Some(bambu_ams::allowed(&m, id, 0)),
+                    ..slot(m.tray_name(id), m.loaded(id), tray)
+                })
                 .collect();
             if !held.is_empty() {
                 slots.push((tr("Ext Spool"), held));
             }
+        }
+        // The one holder of a printer with one extruder
+        // (`ams_support_virtual_tray`).
+        else if let Some(tray) = &m.external {
+            let held = Slot {
+                can: Some(bambu_ams::allowed(&m, 254, 0)),
+                ..slot("Ext".into(), m.feeding(254, 0) == Some(true), tray)
+            };
+            slots.push((tr("Ext Spool"), vec![held]));
         }
         let hms = m
             .hms
@@ -566,6 +596,7 @@ impl Device for Bambu {
             light: m.light,
             homed: m.home_flag.map(|_| homed),
             slots,
+            withdraw: bambu_ams::withdraw(&m),
             camera: None,
             hms,
             versions: m
@@ -579,21 +610,22 @@ impl Device for Bambu {
         })
     }
 
+    fn ask(&self, order: &bambu_ams::Order, printer: &str) -> Result<Confirm, String> {
+        let m = self.machine()?;
+        takes_commands(&m)?;
+        Ok(bambu_ams::order(&m, order, printer)?.0)
+    }
+
     fn command(&self, _caps: &Caps, command: &Command) -> Result<(), String> {
         let m = self.machine()?;
-        // Every `print` and `system` command of a printer not in Developer
-        // Mode is refused unsigned (BambuSendDiagnosis.cpp l.131).
-        if m.secured == Some(true) {
-            return Err(tr(
-                "This printer is not in Developer Mode, so it rejects commands from EdgeSlicer. Turn on LAN Only + Developer Mode on the printer.",
-            ));
-        }
+        takes_commands(&m)?;
         let print = |command: &str| {
             self.publish(
                 json!({ "print": { "command": command, "param": "", "sequence_id": sequence() } }),
             )
         };
         match command {
+            Command::Bambu(order) => self.publish(bambu_ams::order(&m, order, "")?.1),
             // `command_task_pause`, `_resume`, `_abort`.
             Command::Pause => print("pause"),
             Command::Resume => print("resume"),

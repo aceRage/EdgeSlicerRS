@@ -578,6 +578,10 @@ Bambu Lab printer", lists each step):
    `spd_lvl`, `lights_report`, `home_flag`, `stg_cur`, `hms`, and the
    `get_version` answer's `module` list ("Update"'s versions). No new
    message was needed for these.
+7. The AMS on the Device page, the same way: `ams_change_filament` (load,
+   unload) and `ams_filament_setting` (what a slot holds). Read for them:
+   `ams_status`, `hw_switch_state`, `tray_now`, `flag3`,
+   `support_user_preset`, each extruder's `info`, `stat` and `snow`.
 
 ## 15. Proposed for a later protocol minor (not part of protocol 1.0)
 

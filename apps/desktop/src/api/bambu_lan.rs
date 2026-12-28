@@ -1546,17 +1546,7 @@ impl Session {
                 lines.push(tr("The printer type selected when generating G-code is not consistent with the currently selected printer. It is recommended that you use the same printer type for slicing."));
             }
         }
-        let blacklist = {
-            let dir = lock(&self.state).library.as_ref().map(|l| {
-                l.dir()
-                    .join("..")
-                    .join("printers")
-                    .join("filaments_blacklist.json")
-            });
-            dir.and_then(|file| std::fs::read_to_string(file).ok())
-                .map(|text| mapping::read_blacklist(&text))
-                .unwrap_or_default()
-        };
+        let blacklist = self.bambu_blacklist();
         let mut prohibited: Option<String> = None;
         let mut unknown = false;
         for (at, m) in mapped.iter().enumerate() {
