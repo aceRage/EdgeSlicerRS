@@ -2057,6 +2057,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .get(filament.checked_sub(1)?)
             .copied()
     })?;
+    let widths = settings.floats("nozzle_diameter")?.unwrap_or_default();
+    let insets = crate::mix_bias::Insets::of(&settings, &mixed, &mixed_used, |filament| {
+        let own = (nozzle_sizes.as_ref()).and_then(|sizes| sizes.get(filament - 1).copied());
+        own.or(widths.first().copied().flatten()).unwrap_or(0.4)
+    })?;
     let mixed_painted: Vec<usize> = (painted.iter().flat_map(|object| &object.facets))
         .map(|facet| usize::from(facet.filament))
         .filter(|filament| mixed_used.contains(filament))
@@ -2530,6 +2535,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             && (resized
                 || joins
                 || laid_over
+                || !insets.is_empty()
                 || !painted.is_empty()
                 || !fuzzy_painted.is_empty()
                 || elephant_layers > 0 && body_keys.iter().any(|key| *key != single))
@@ -2612,6 +2618,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut interfaces = asked.shells_apart || settings.flag("interface_shells")? == Some(true);
         // Each painted object's own outline, layer by layer.
         let mut painted_outlines: Vec<Vec<Vec<ExPolygon>>> = Vec::new();
+        // What of each is painted in a mix and is to be moved in, by layer.
+        let mut moved_patches: Vec<Vec<Vec<crate::mix_bias::Moved>>> = Vec::new();
         // And which those objects are: their size is not compensated.
         let mut as_cut: Vec<Option<usize>> = Vec::new();
         // And which regions what is painted lies over, by object.
@@ -2898,22 +2906,24 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let refitted = !least.is_empty()
                         && edge_paint::refit(&outlines, &mut shares, least, same, &beside)
                             .map_err(|e| e.to_string())?;
+                    let mut moved = Vec::new();
                     if patch_by_patch {
-                        crate::mixed::give_over(
+                        moved = crate::mixed::give_over(
                             &mixed,
                             &together,
                             &thinner,
+                            &insets,
                             &mut shares,
                             &tops,
                             &thick,
                         )
                         .map_err(|e| e.to_string())?;
                     }
-                    Ok(((shares, refitted), own))
+                    Ok(((shares, refitted), (own, moved)))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             let (shares, outlines): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
-            painted_outlines = outlines;
+            (painted_outlines, moved_patches) = outlines.into_iter().unzip();
             as_cut.extend(painted.iter().map(|object| object.object));
             let (shares, refitted): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
             shared_anew |= refitted.contains(&true);
@@ -2942,6 +2952,90 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     crate::owners::together(layer, own, base)
                 })?;
+        }
+
+        // The surface of a mix with a bias is moved in where the one of its
+        // filaments is laid (`crate::mix_bias`).
+        if !insets.is_empty() {
+            let (tops, thick): (Vec<f64>, Vec<f64>) = (0..planes.len())
+                .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
+                .unzip();
+            let mut shown: BTreeSet<(usize, usize)> = BTreeSet::new();
+            for layer in &layers {
+                let one = [(single, layer.regions.clone())];
+                let own = match layer.by_filament.is_empty() {
+                    true => &one[..],
+                    false => &layer.by_filament[..],
+                };
+                for (key, _) in own.iter().filter(|(_, area)| !area.is_empty()) {
+                    if let Some(number) = insets.shown(&thinner, &mixed, regions, *key) {
+                        shown.insert((*key, number));
+                    }
+                }
+            }
+            let mut together = crate::mixed::Together::default();
+            for (key, number) in &shown {
+                let made_of: Vec<usize> = mixed.made_of(*number).into_iter().take(1).collect();
+                let laid =
+                    crate::nozzle_process::merging(settings, &on_plate, &made_of, layer_height)?;
+                if let Some(laying) = laid.as_ref().and_then(|own| own.first()) {
+                    together.add((*number, regions.home(*key)), laying, &tops, &thick);
+                }
+            }
+            let mut turns = crate::mixed::Turns::new(&mixed, &together, &tops, &thick);
+            let cut = crate::mixed::Cut {
+                planes: &planes,
+                heights: &thick,
+                parts: solid_parts(bodies),
+            };
+            for (key, number) in shown
+                .iter()
+                .filter(|(_, number)| mixed.is_gradient(*number))
+            {
+                // Over all the object has, as where its lines are given out.
+                let home = regions.home(*key);
+                let has = |layer: &edge_slice::LayerRegions| match layer.by_filament.is_empty() {
+                    true => !layer.regions.is_empty() && regions.home(single) == home,
+                    false => (layer.by_filament.iter())
+                        .any(|(key, area)| regions.home(*key) == home && !area.is_empty()),
+                };
+                let count = layers.iter().rposition(has).map_or(0, |last| last + 1);
+                turns.over(*number, home, count, &cut.runs(home, |layer| layer < count));
+            }
+            let by = |layer: usize, key: usize| {
+                let number = insets.shown(&thinner, &mixed, regions, key)?;
+                insets.by(number, turns.at_wall(number, regions.home(key), layer, 0))
+            };
+            let patches = |object: usize, layer: usize| {
+                (moved_patches.get(object))
+                    .and_then(|own: &Vec<Vec<crate::mix_bias::Moved>>| own.get(layer))
+                    .map_or(&[][..], Vec::as_slice)
+            };
+            let stayed = (layers.par_iter_mut().enumerate())
+                .map(|(index, layer)| {
+                    let Some(owners) = crowded else {
+                        let all: Vec<_> = (0..moved_patches.len())
+                            .flat_map(|object| patches(object, index).iter().cloned())
+                            .collect();
+                        return insets.move_in(layer, &all, |key| by(index, key), single);
+                    };
+                    let mut own = owners.split(layer, index)?;
+                    let mut stayed = 0;
+                    for (at, own) in own.iter_mut().enumerate() {
+                        let all: Vec<_> = (painted.iter().enumerate())
+                            .filter(|(_, object)| {
+                                let place = object.object.and_then(|place| owners.at(place));
+                                place.unwrap_or(0) == at
+                            })
+                            .flat_map(|(object, _)| patches(object, index).iter().cloned())
+                            .collect();
+                        stayed += insets.move_in(own, &all, |key| by(index, key), single)?;
+                    }
+                    crate::owners::together(layer, own, single)?;
+                    Ok(stayed)
+                })
+                .collect::<Result<Vec<usize>, edge_clip::ClipError>>()?;
+            paint_notes.extend(crate::mix_bias::stayed(stayed.into_iter().sum()));
         }
 
         // Where fuzzy skin is painted on, layer by layer: a band along the
@@ -6192,10 +6286,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let cut = crate::mixed::Cut {
             planes: &planes,
             heights: &thick,
-            parts: (bodies.iter())
-                .filter_map(|body| Some((body.object, body.solid.bounds()?)))
-                .map(|(object, (low, high))| (object, low[2].into(), high[2].into()))
-                .collect(),
+            parts: solid_parts(bodies),
         };
         size_notes.extend((mixed_used.iter()).filter_map(|number| turns.lopsided(*number)));
         for number in mixed_used
@@ -13149,6 +13240,14 @@ fn with_uneven_mixes(
         }
     }
     found
+}
+
+/// The object of each solid part, with its bottom and its top.
+fn solid_parts(bodies: &[Body]) -> Vec<(Option<usize>, f64, f64)> {
+    (bodies.iter())
+        .filter_map(|body| Some((body.object, body.solid.bounds()?)))
+        .map(|(object, (low, high))| (object, low[2].into(), high[2].into()))
+        .collect()
 }
 
 /// The mixed filaments something on the plate is set to or painted in.

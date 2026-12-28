@@ -44,6 +44,9 @@ pub struct Variables {
     /// What templates declared `global`, which outlasts them (the
     /// reference's one `ContextData` for all of a file's templates).
     globals: BTreeSet<String>,
+    /// The lists of points, whose entries are kept as a setting writes them
+    /// (`0x0`) and are written otherwise in braces ([`Self::set_points`]).
+    points: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +116,30 @@ impl Variables {
 
     pub fn set_list(&mut self, name: impl Into<String>, values: Vec<Value>) {
         self.values.insert(name.into(), Variable::Many(values));
+    }
+
+    /// A list of points, each as a setting writes it (`25x0`). In brackets
+    /// a point is written so; in an expression it is `[25, 0]`
+    /// (PlaceholderParser.cpp `vector_element_to_expr`, Point.hpp
+    /// `to_string`): `{extruder_offset[1]}` in a start G-code.
+    pub fn set_points(&mut self, name: impl Into<String>, values: Vec<Value>) {
+        let name = name.into();
+        self.points.insert(name.clone());
+        self.set_list(name, values);
+    }
+
+    /// The entry as an expression reads it: [`Self::get_as`], a point
+    /// written with its comma.
+    pub(crate) fn in_expression(&self, name: &str, index: Option<i64>) -> Result<Value, String> {
+        let value = self.get_as(name, index)?;
+        if !self.points.contains(name) {
+            return Ok(value);
+        }
+        let text = value.brief();
+        Ok(match text.trim().split_once('x') {
+            Some((x, y)) => Value::text(format!("[{}, {}]", x.trim(), y.trim())),
+            None => value,
+        })
     }
 
     /// Takes a variable away, so that a template naming it is refused.
@@ -463,6 +490,19 @@ mod tests {
         variables.set("spiral", Value::Bool(false));
         assert_eq!(expand("[clear_to_x0] [spiral]", &variables).unwrap(), "1 0");
         assert_eq!(expand("{clear_to_x0}", &variables).unwrap(), "true");
+    }
+
+    #[test]
+    fn a_point_is_written_with_a_comma_in_braces_only() {
+        // PlaceholderParser.cpp `vector_element_to_expr` (`to_string` of a
+        // point) and `legacy_variable_expansion` (`vserialize`).
+        let mut variables = variables();
+        let points = ["0x0", "-12.5x3"].map(Value::text).to_vec();
+        variables.set_points("extruder_offset", points);
+        let written = expand("{extruder_offset[1]} [extruder_offset_1]", &variables);
+        assert_eq!(written.unwrap(), "[-12.5, 3] -12.5x3");
+        assert_eq!(expand("{extruder_offset}", &variables).unwrap(), "[0, 0]");
+        assert_eq!(expand("[extruder_offset]", &variables).unwrap(), "0x0");
     }
 
     #[test]

@@ -21,6 +21,8 @@ mod own;
 mod package;
 mod paint;
 mod placement;
+mod print_history;
+pub use print_history::{PRINT_HISTORY, PrintAction, PrintEntry, PrintHistory, fingerprint};
 mod resin;
 pub use placement::{Placement, Surface, lone_cut, placement};
 mod recipe;

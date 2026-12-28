@@ -320,7 +320,7 @@ impl Parser<'_> {
     fn lookup(&self, name: &str, index: Option<i64>) -> Result<Value, String> {
         match self.overlay.values.get(name) {
             Some(variable) => variable.read_as(name, index, self.variables.extruder),
-            None => self.variables.get_as(name, index),
+            None => self.variables.in_expression(name, index),
         }
     }
 
