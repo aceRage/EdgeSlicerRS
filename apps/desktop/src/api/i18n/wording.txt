@@ -1820,6 +1820,10 @@ The nozzle in each rack slot (Printer settings > Extruder: Rack nozzles in this 
 slot %s	GUI/Plater.cpp:5622
 slots %s	GUI/Plater.cpp:5622
 slot %d	GUI/Plater.cpp:5691
+Extruder settings: the nozzle size and type of every extruder and rack slot in this project.	GUI/Widgets/NozzleStrip.cpp:341
+Empty slot	GUI/Plater.cpp:6228
+empty	GUI/Plater.cpp:6190
+Sync from printer	GUI/Plater.cpp:6253
 Extruder settings	GUI/ExtruderSettingsDialog.cpp:258
 The nozzles in this project. The printer preset is not changed.	GUI/ExtruderSettingsDialog.cpp:268
 Nozzles in this project	GUI/Tab.cpp:8841
