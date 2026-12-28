@@ -440,7 +440,7 @@
             </section>
           </div>
           <section class="card dv-card dv-wide" id="dv-slots-card" hidden>
-            <h3 class="caps" id="dv-slots-title"></h3>
+            <div class="dv-card-head"><h3 class="caps" id="dv-slots-title"></h3><button type="button" id="dv-ams-settings" hidden>AMS Settings</button></div>
             <div id="dv-slots" class="bambu-ams"></div>
             <!-- The slot picked: AMSControl's "Load" and "Unload", and the pencil of its filament. -->
             <div id="dv-slot" class="dv-slot" hidden>
@@ -605,6 +605,29 @@
       <button type="button" id="clone-fill" class="aside" title="Fill bed with instances">Fill</button>
       <button type="submit" class="primary">OK</button>
       <button type="button" id="clone-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<!-- Switches a Bambu Lab printer keeps ("AMS Settings", AMSSetting.cpp): drawn from what it reports, each turn asked first. -->
+<dialog id="switches-dialog" aria-labelledby="switches-title">
+  <h2 id="switches-title"></h2>
+  <div id="switches-list" class="dv-switches"></div>
+  <div class="row end"><button type="button" id="switches-close">Close</button></div>
+</dialog>
+<!-- "AMS Dryness Control" (AMSDryCtrlDialog.cpp). -->
+<dialog id="dry-dialog" aria-labelledby="dry-title">
+  <form id="dry-form" method="dialog">
+    <h2 id="dry-title">AMS Dryness Control</h2>
+    <p id="dry-name" class="quiet"></p>
+    <dl id="dry-now" class="bambu-temps"></dl>
+    <label class="fill-row"><span>Filament</span><select id="dry-filament"></select></label>
+    <label class="fill-row"><span>Temperature</span><span class="unit"><input type="number" id="dry-degrees" step="1"> °C</span></label>
+    <label class="fill-row"><span>Time</span><span class="unit"><input type="number" id="dry-hours" step="1"> h</span></label>
+    <label class="check" id="dry-rotate-row" title="The AMS will automatically rotate the stored filament slots to enhance the drying performance."><input type="checkbox" id="dry-rotate"> <span>Rotate spool when drying</span></label>
+    <p id="dry-why" class="quiet dv-lines" role="status"></p>
+    <div class="row end">
+      <button type="submit" id="dry-go" class="primary">Start</button>
+      <button type="button" id="dry-close">Close</button>
     </div>
   </form>
 </dialog>

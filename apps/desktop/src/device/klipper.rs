@@ -312,6 +312,7 @@ impl Device for Klipper {
             homed: s["toolhead"]["homed_axes"].as_str().map(str::to_owned),
             slots,
             withdraw: None,
+            panels: serde_json::Value::Null,
             camera: if caps.camera { self.camera() } else { None },
             hms: Vec::new(),
             versions: Vec::new(),

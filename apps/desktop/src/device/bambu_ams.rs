@@ -73,6 +73,10 @@ pub enum Order {
         /// "RRGGBBAA".
         filament: Option<(Filament, String)>,
     },
+    /// "AMS Dryness Control".
+    Dry(super::bambu_drying::Dry),
+    /// A switch of "AMS Settings".
+    Set(super::bambu_options::Set),
 }
 
 /// What can be done with a slot: why not, or nothing where it can.
@@ -357,6 +361,8 @@ pub fn order(m: &Machine, order: &Order, printer: &str) -> Result<(Confirm, Valu
         }
     };
     Ok(match order {
+        Order::Dry(dry) => return super::bambu_drying::order(m, dry, printer),
+        Order::Set(set) => return super::bambu_options::order(m, set, printer),
         Order::Load { unit, slot } => {
             refuse(cannot_load(m, *unit, *slot))?;
             let line = fill(
@@ -454,6 +460,8 @@ pub fn read(action: &str, args: &Value) -> Result<Option<Order>, String> {
             slot: number("slot")?,
         },
         "withdraw" => Order::Withdraw,
+        "dry" => Order::Dry(super::bambu_drying::read(args)?),
+        "set" => Order::Set(super::bambu_options::read(args)?),
         _ => return Ok(None),
     }))
 }

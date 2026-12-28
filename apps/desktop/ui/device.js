@@ -318,17 +318,19 @@ function drawAxes(caps, r) {
 function drawSlots(caps, r) {
   $('dv-slots-card').hidden = !caps.slots;
   drawWithdraw(r);
+  drawPanels(r);
   if (!caps.slots) return;
   $('dv-slots-title').textContent = caps.slots === 'ams' ? t('AMS') : t('Toolheads');
   const groups = r ? r.slots : [];
   const box = $('dv-slots');
-  const drawn = JSON.stringify([groups, deviceState.slot]);
+  const drawn = JSON.stringify([groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
   if (box.dataset.for !== drawn) {
     // Drawn again only when something changed: the keys stay where they are.
     const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.slot : null;
     box.dataset.for = drawn;
     const units = groups.map((group) => el('div', { className: 'dv-unit' },
       el('span', { className: 'quiet dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }),
+      ...airOf(r, group),
       el('div', { className: 'bambu-unit' }, ...group.slots.map(slotTile))));
     box.replaceChildren(...(units.length ? units : [el('p', { className: 'quiet', textContent: t('N/A') })]));
     if (focused) box.querySelector(`[data-slot="${focused}"]`)?.focus();
@@ -384,6 +386,166 @@ function drawWithdraw(r) {
   button.disabled = deviceState.busy || !withdraw || Boolean(withdraw.why);
   button.title = withdraw && withdraw.why ? withdraw.why : '';
 }
+
+// A unit's humidity, temperature and drying, and "Drying" of one with a
+// heater, pressed also where it cannot start: the dialog says why.
+function airOf(r, group) {
+  const can = group.slots.length ? group.slots[0].can : null;
+  const air = can && r.panels ? r.panels.drying.find((one) => one.unit === can.unit) : null;
+  if (!air) return [];
+  const humidity = air.percent !== null ? `${air.percent} %` : air.humidity !== null ? `${t('Humidity')} ${air.humidity}/5` : '';
+  const line = el('span', { className: 'quiet dv-air', textContent: [
+    humidity, air.temp !== null ? `${Math.round(air.temp)} °C` : '',
+    air.drying ? [air.said, leftText(air.left)].filter(Boolean).join(' ') : '',
+  ].filter(Boolean).join(' · ') });
+  line.title = [t('Humidity'), t('Temperature')].join(', ');
+  if (!air.heater) return line.textContent ? [line] : [];
+  const button = el('button', { type: 'button', className: 'dv-dry', textContent: t('Drying'), title: air.name });
+  button.dataset.slot = `dry/${air.unit}`;
+  button.addEventListener('click', () => openDrying(air.unit));
+  return [el('span', { className: 'dv-air-row' }, line, button)];
+}
+
+const leftText = (left) => (left ? `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}` : '');
+
+// The dialogs of a Bambu Lab printer, drawn again with every report while
+// they are open; closed when the printer is another or has them no more.
+const panels = { open: null, unit: null, on: null };
+
+function drawPanels(r) {
+  const all = (r && r.panels) || {};
+  $('dv-ams-settings').hidden = !all.ams;
+  if (!panels.open) return;
+  const same = JSON.stringify(onDevice()) === panels.on;
+  if (panels.open === 'dry') {
+    const air = same && (all.drying || []).find((one) => one.unit === panels.unit && one.heater);
+    if (air) drawDrying(air);
+    else $('dry-dialog').close();
+  } else if (same && all[panels.open]) drawSwitches(all[panels.open]);
+  else $('switches-dialog').close();
+}
+
+function openPanel(which, dialog, unit = null) {
+  Object.assign(panels, { open: which, unit, on: JSON.stringify(onDevice()) });
+  $(dialog).onclose = () => { panels.open = null; };
+  $(dialog).showModal();
+}
+
+function openSwitches(which) {
+  $('switches-list').dataset.for = '';
+  drawSwitches(deviceState.reading.panels[which]);
+  openPanel(which, 'switches-dialog');
+}
+
+function drawSwitches(panel) {
+  const list = $('switches-list');
+  const drawn = JSON.stringify([panel, deviceState.busy]);
+  if (list.dataset.for === drawn) return;
+  const focused = list.contains(document.activeElement) ? document.activeElement.id : null;
+  list.dataset.for = drawn;
+  $('switches-title').textContent = panel.title;
+  list.replaceChildren(...panel.switches.map((one) => {
+    const box = el('input', { type: 'checkbox', id: `switch-${one.key}`, checked: one.on === true, disabled: Boolean(one.why) || deviceState.busy });
+    box.indeterminate = one.on === null;
+    box.addEventListener('change', () => {
+      const on = box.checked;
+      // Shown as it is until the printer says otherwise.
+      box.checked = !on;
+      attempt(() => deviceCommand({ action: 'set', key: one.key, on, unit: amsShown() }));
+    });
+    return el('div', { className: 'dv-switch' },
+      el('label', { className: 'check' }, box, el('span', { textContent: one.label })),
+      one.note ? el('p', { className: 'quiet', textContent: one.note }) : '',
+      one.why ? el('p', { className: 'quiet', textContent: one.why }) : '');
+  }));
+  if (focused) $(focused)?.focus();
+}
+
+// The AMS the picked slot is of, else the first (`GetCurentShowAms`).
+function amsShown() {
+  const units = deviceState.reading.panels.drying.map((one) => one.unit);
+  const slot = pickedSlot(deviceState.reading);
+  return slot && units.includes(slot.can.unit) ? slot.can.unit : units[0];
+}
+
+function openDrying(unit) {
+  const air = deviceState.reading.panels.drying.find((one) => one.unit === unit);
+  if (!air || !air.heater) return;
+  const select = $('dry-filament');
+  select.replaceChildren(...air.heater.filaments.map((one) => new Option(one.type, one.type)));
+  select.value = air.heater.first;
+  $('dry-rotate').checked = false;
+  $('dry-dialog').dataset.idle = '';
+  $('dry-why').dataset.said = '';
+  dryValues(air);
+  drawDrying(air);
+  openPanel('dry', 'dry-dialog', unit);
+}
+
+function dryValues(air) {
+  const one = air.heater.filaments.find((filament) => filament.type === $('dry-filament').value);
+  if (!one) return;
+  $('dry-degrees').value = one.degrees;
+  $('dry-hours').value = one.hours;
+}
+
+function drawDrying(air) {
+  const { heater } = air;
+  const on = air.drying === true;
+  $('dry-name').textContent = air.name;
+  $('dry-now').replaceChildren(...[
+    [t('Status'), air.said],
+    [t('Humidity'), air.percent !== null ? `${air.percent} %` : air.humidity !== null ? `${air.humidity}/5` : t('N/A')],
+    [t('Temperature'), air.temp !== null ? `${Math.round(air.temp)} °C` : t('N/A')],
+    ...(on ? [[t('Remaining Time'), leftText(air.left) || t('N/A')]] : []),
+  ].flatMap(([name, value]) => [el('dt', { textContent: name }), el('dd', { textContent: value })]));
+  for (const id of ['dry-filament', 'dry-degrees', 'dry-hours', 'dry-rotate']) $(id).disabled = on;
+  Object.assign($('dry-degrees'), { min: heater.min, max: heater.max });
+  Object.assign($('dry-hours'), { min: heater.hours[0], max: heater.hours[1] });
+  const was = $('dry-dialog').dataset.idle;
+  if (on) {
+    // What it dries with.
+    if (heater.filaments.some((one) => one.type === heater.set.filament)) $('dry-filament').value = heater.set.filament;
+    if (heater.set.degrees > 0) $('dry-degrees').value = heater.set.degrees;
+    if (heater.set.hours > 0) $('dry-hours').value = heater.set.hours;
+  } else if (was === 'no') {
+    $('dry-filament').value = heater.first;
+    dryValues(air);
+  }
+  if (was !== (on ? 'no' : 'yes')) $('dry-why').dataset.said = '';
+  $('dry-dialog').dataset.idle = on ? 'no' : 'yes';
+  const why = on ? heater.stop : heater.start;
+  $('dry-go').textContent = on ? t('Stop') : t('Start');
+  $('dry-go').disabled = Boolean(why) || deviceState.busy;
+  $('dry-why').textContent = why || $('dry-why').dataset.said || (on ? '' : `${heater.min} - ${heater.bound ? Math.min(heater.max, heater.bound) : heater.max} °C, ${heater.hours[0]} - ${heater.hours[1]} h`);
+}
+
+$('dry-filament').addEventListener('change', () => {
+  const air = deviceState.reading.panels.drying.find((one) => one.unit === panels.unit);
+  if (air) dryValues(air);
+});
+$('dry-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const at = { action: 'dry', unit: panels.unit };
+  const args = $('dry-dialog').dataset.idle === 'no' ? { ...at, stop: true } : {
+    ...at, filament: $('dry-filament').value, degrees: Math.round(Number($('dry-degrees').value)),
+    hours: Math.round(Number($('dry-hours').value)), rotate: $('dry-rotate').checked,
+  };
+  attempt(async () => {
+    $('dry-why').dataset.said = '';
+    try {
+      await deviceCommand(args);
+    } catch (error) {
+      // Said in the dialog too: the line of the page is behind it.
+      $('dry-why').dataset.said = error.message;
+      $('dry-why').textContent = error.message;
+      throw error;
+    }
+  });
+});
+$('dry-close').addEventListener('click', () => $('dry-dialog').close());
+$('switches-close').addEventListener('click', () => $('switches-dialog').close());
+$('dv-ams-settings').addEventListener('click', () => openSwitches('ams'));
 
 // "AMS Materials Setting": the filaments made for the printer, a colour;
 // the nozzle temperatures are the preset's, shown as in the reference.

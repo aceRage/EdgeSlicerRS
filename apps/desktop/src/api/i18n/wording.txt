@@ -443,3 +443,18 @@ Unload the filament in the extruder of %s? The nozzle heats, and the filament is
 %s has no nozzle temperature range between %s and %s °C.
 Set %s on %s to %s, #%s, %s-%s °C?
 Set what this spool is first: the printer does not know its filament.
+This printer's firmware does not start drying from here.
+The printer has not said whether this AMS is drying.
+This AMS is not drying.
+This AMS is drying already.
+The printer has not said whether this AMS can dry now.
+The AMS reports that it cannot stop heating.
+Pick the filament to dry.
+There is %s in this AMS, which softens at %s °C.
+This AMS has no heater.
+Dry the filament in %s of %s at %s °C for %s hours? The AMS heats.
+Stop drying in %s of %s?
+The printer does not report this AMS.
+Turn on "%s" on %s?
+Turn off "%s" on %s?
+°C

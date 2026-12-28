@@ -2168,3 +2168,56 @@ fn a_printer_not_in_developer_mode_is_sent_no_ams_command() {
     assert!(said.contains("Developer Mode"), "{said}");
     assert!(sent_as(&mock, "ams_change_filament").is_empty());
 }
+
+#[test]
+fn drying_and_ams_settings_are_sent_only_once_confirmed() {
+    let mock = Mock::new(Setup::default());
+    let probe = bambu_connected(&mock);
+    // What this printer's reports leave out is off, and sent by no way
+    // round the page.
+    let said = probe.refused(
+        "device_command",
+        json!({ "action": "set", "key": "start", "on": true, "unit": 0, "confirmed": true }),
+    );
+    assert_eq!(said, "The printer has not said how this is set.");
+    let dry = json!({ "action": "dry", "unit": 0, "filament": "PLA", "degrees": 45, "hours": 8 });
+    let mut now = dry.clone();
+    now["confirmed"] = json!(true);
+    assert_eq!(
+        probe.refused("device_command", now),
+        "This AMS has no heater."
+    );
+    // Told, it is asked, then sent.
+    mock.report(json!({
+        "fun2": "20", "ams": {
+            "ams_exist_bits": "1", "tray_exist_bits": "1", "tray_now": "255",
+            "insert_flag": true, "power_on_flag": false,
+            "ams": [{ "id": "0", "info": "1003", "dry_sf_reason": [], "tray": [
+                { "id": "0", "tray_type": "PLA", "tray_info_idx": "GFL99", "tray_color": "FF0000FF" },
+            ] }],
+        },
+    }));
+    probe.until("the drying", || {
+        (probe.read()["reading"]["panels"]["drying"][0]["heater"]["start"].is_null()
+            && probe.read()["reading"]["panels"]["drying"][0]["heater"].is_object())
+        .then_some(())
+    });
+    let asked = probe.ask("device_command", dry.clone());
+    assert_eq!(
+        asked["confirm"]["lines"][0],
+        "Dry the filament in AMS 2 Pro A of Workshop P1S at 45 °C for 8 hours? The AMS heats."
+    );
+    let start = json!({ "action": "set", "key": "start", "on": true, "unit": 0 });
+    probe.ask("device_command", start.clone());
+    assert!(sent_as(&mock, "ams_filament_drying").is_empty());
+    assert!(sent_as(&mock, "ams_user_setting").is_empty());
+    probe.confirmed(dry);
+    probe.confirmed(start);
+    assert_eq!(sent_as(&mock, "ams_filament_drying")[0]["temp"], 45);
+    assert_eq!(
+        sent_as(&mock, "ams_user_setting"),
+        [
+            json!({ "command": "ams_user_setting", "ams_id": 0, "startup_read_option": true, "tray_read_option": true, "calibrate_remain_flag": false })
+        ]
+    );
+}

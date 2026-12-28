@@ -579,7 +579,9 @@ Bambu Lab printer", lists each step):
    `get_version` answer's `module` list ("Update"'s versions). No new
    message was needed for these.
 7. The AMS on the Device page, the same way: `ams_change_filament` (load,
-   unload) and `ams_filament_setting` (what a slot holds). Read for them:
+   unload), `ams_filament_setting` (what a slot holds), `ams_user_setting`,
+   `print_option` with `auto_switch_filament`, `ams_filament_drying`. Read
+   for them: `fun2`, `cfg`, each unit's humidity and drying fields,
    `ams_status`, `hw_switch_state`, `tray_now`, `flag3`,
    `support_user_preset`, each extruder's `info`, `stat` and `snow`.
 

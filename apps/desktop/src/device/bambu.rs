@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::{
     Caps, Command, Confirm, Device, FanCap, Heater, HeaterCap, Hms, JogCap, RackNozzle, Reading,
-    Slot, SpeedCap, bambu_ams,
+    Slot, SpeedCap, bambu_ams, bambu_drying, bambu_options,
 };
 use crate::api::i18n::{fill, tr};
 use crate::ultranet::{
@@ -597,6 +597,10 @@ impl Device for Bambu {
             homed: m.home_flag.map(|_| homed),
             slots,
             withdraw: bambu_ams::withdraw(&m),
+            panels: json!({
+                "ams": bambu_options::ams(&m),
+                "drying": bambu_drying::units(&m),
+            }),
             camera: None,
             hms,
             versions: m
