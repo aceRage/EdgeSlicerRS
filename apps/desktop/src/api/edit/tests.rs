@@ -3504,6 +3504,73 @@ fn a_dragged_copy_shows_the_room_the_head_needs() {
     assert_eq!(too_tall(&room(at(900.0, 40.0))), [false]);
 }
 
+/// While a copy is dragged the session says on which plate it stands and
+/// whether it is partly over the edge or too high, as it does once the copy
+/// is let go there (3DScene.cpp `check_outside_state`).
+#[test]
+fn a_dragged_copy_is_over_the_edge_before_it_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let tall = [([0.0; 3], [10.0, 10.0, 60.0])];
+    let project = stl_project(&session, &boxes(&dir.path().join("tall.stl"), &tall));
+    let first = &ask(&session, "scene", json!({}))["placings"][0];
+    let (id, from) = (first["id"].clone(), first["matrix"].clone());
+    let to = |axis: usize, by: f64| {
+        let mut matrix = from.clone();
+        matrix[12 + axis] = json!(from[12 + axis].as_f64().unwrap() + by);
+        matrix
+    };
+    let stands = |matrix: &Value| {
+        let moved = json!([{ "id": id, "matrix": matrix }]);
+        let args = json!({ "project": project, "moved": moved });
+        ask(&session, "clearances", args)["stands"][0].clone()
+    };
+    let bed = ask(&session, "scene", json!({}))["bed"].clone();
+    // Dragged by its top until it is higher than the printer prints.
+    let mut taller = from.clone();
+    taller[10] = json!((bed["height"].as_f64().unwrap() + 30.0) / 60.0);
+    let across = bed["box"][2].as_f64().unwrap() - bed["box"][0].as_f64().unwrap();
+    // A model of its own has no plates until it is edited.
+    assert_eq!(stands(&to(0, 20.0))["over"], false);
+    assert_eq!(stands(&to(0, across / 2.0))["over"], true);
+    let first = json!([{ "id": id, "matrix": to(0, 10.0) }]);
+    edit(&session, json!({ "op": "transform", "copies": first }));
+    for (matrix, plate, over) in [
+        (to(0, 20.0), json!(1), false),
+        (to(0, across / 2.0), json!(1), true),
+        (taller, json!(1), true),
+        (to(0, 2.0 * across), json!(null), false),
+    ] {
+        let said = stands(&matrix);
+        assert_eq!((&said["plate"], &said["over"]), (&plate, &json!(over)));
+        // The same once it is let go.
+        let placed = edit(
+            &session,
+            json!({ "op": "transform", "copies": [{ "id": id, "matrix": matrix }] }),
+        );
+        let placing = &placed["scene"]["placings"][0];
+        assert_eq!(
+            (&placing["plate"], &placing["over"]),
+            (&plate, &json!(over))
+        );
+    }
+}
+
+/// A model of its own, opened with no project round it, is said to be too
+/// high as one on a plate is.
+#[test]
+fn a_model_of_its_own_is_said_to_be_too_high() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let over = |name: &str, height: f32| {
+        let block = [([0.0; 3], [10.0, 10.0, height])];
+        stl_project(&session, &boxes(&dir.path().join(name), &block));
+        ask(&session, "scene", json!({}))["placings"][0]["over"].clone()
+    };
+    assert_eq!(over("low.stl", 100.0), false);
+    assert_eq!(over("high.stl", 900.0), true);
+}
+
 /// Printed object by object with a tower each (`prime_tower_per_object`),
 /// Prepare shows where each will stand; dropped elsewhere, it is kept on the
 /// object as an offset from the middle of its copy (GLCanvas3D.cpp

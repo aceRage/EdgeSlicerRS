@@ -575,6 +575,12 @@
       for (const plate of this.plates) if (plate.fill) this.renderer.drawShadow(plate.fill, matrix, PLATE.ground + 0.035, shade);
     }
 
+    // On which plate a copy stands, and whether partly over its edge or too
+    // high: while it is dragged as the session last said of where it is.
+    stands(placing) {
+      return placing.stands || placing;
+    }
+
     // The objects: `pass` 0 for what is opaque, 1 for what is seen through.
     drawObjects(frame, pass) {
       if (!this.data) return;
@@ -583,7 +589,11 @@
       this.data.placings.forEach((placing) => {
         const mesh = this.meshOf(placing.object);
         if (!mesh) return;
-        const volume = placing.plate !== null || this.plates.length === 1 ? this.plateVolume(placing.plate) : null;
+        // Only of a copy partly over its plate's edge or too high is what
+        // reaches out darker (3DScene.cpp `partly_inside`): one wholly
+        // beside the plates keeps its colours.
+        const { plate, over } = this.stands(placing);
+        const volume = over ? this.plateVolume(plate) : null;
         if (this.isolated && placing.id !== this.isolated.copy) return;
         // A painting tool hides every other object as well
         // (`InstancesHider`: `toggle_model_objects_visibility(false)`, then
@@ -639,13 +649,14 @@
           return;
         }
         const slope = this.slopeOf(placing);
-        for (const piece of this.pieces(placing, slope !== null)) {
+        for (const piece of this.pieces(placing, slope !== null || volume !== null)) {
           r.drawMesh(mesh, frame, piece.matrix, {
             palette: this.palette,
             // A copy that is not to be printed is a shadow of itself.
             tint: placing.printable ? [0, 0, 0, -1] : UNPRINTABLE,
             pass,
-            volume,
+            // Nor a modifier, which is not printed itself.
+            volume: piece.kind === 'part' ? volume : null,
             range: piece.range,
             clip: this.isolated ? this.isolated.clip : null,
             slope: piece.kind === 'part' ? slope : null,

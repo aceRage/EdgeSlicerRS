@@ -51,9 +51,11 @@
     },
 
     // The copies are dragged to where their matrices say. The session is
-    // asked for one place at a time, and next for the last one there was.
+    // asked for one place at a time, and next for the last one there was:
+    // whether they stand partly over a plate's edge or too high, and on a
+    // plate printed by object what room each needs.
     drag(copies) {
-      if (!this.limits || !this.limits.by_object) return;
+      if (!this.stage || !this.stage.model.project) return;
       this.next = copies.map((copy) => ({ id: copy.id, matrix: Array.from(copy.matrix) }));
       if (!this.asking) this.ask();
     },
@@ -63,11 +65,13 @@
       const { stage } = this;
       try {
         while (this.next) {
-          const [moved, round, { project, plate }] = [this.next, this.round, this.limits];
+          const [moved, round] = [this.next, this.round];
+          const [project, plate] = [stage.model.project.id, stage.plateId()];
           this.next = null;
           const answer = await stage.call('clearances', { project, plate, moved });
           if (round === this.round) {
             this.show(answer.copies);
+            GL.editor.stand(answer.stands);
             stage.frame();
           }
         }

@@ -24,7 +24,8 @@ use std::{
 
 use edge_config::Settings;
 use edge_engine::{
-    Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Toolpath, mass::Laid,
+    Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Standing, Toolpath,
+    Transform, mass::Laid,
 };
 use serde_json::{Value, json};
 
@@ -774,7 +775,13 @@ impl Session {
                     // printer prints, which cannot be printed until it is
                     // wholly on the plate or off it.
                     "over": !off && model.is_some_and(|model| {
-                        model.overhangs(grid.as_ref(), copy.id())
+                        let bare = || {
+                            let to = transform.then(&Transform::translation(settle));
+                            let bed = grid.as_ref().filter(|_| model.plates().is_empty())?;
+                            model.stands_at(bed, edge.as_ref(), height, copy.id(), &to)
+                        };
+                        bare().is_some_and(|stands| stands.how != Standing::On)
+                            || model.overhangs(grid.as_ref(), copy.id())
                             || (edge.as_ref()).is_some_and(|edge| {
                                 model.over_the_curve(grid.as_ref(), edge, copy.id())
                             })
