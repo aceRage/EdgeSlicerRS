@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::*;
-use crate::hosts::mock::{Printer, U1Setup, octoprint, u1};
+use crate::hosts::mock::{Got, Printer, U1Setup, u1};
 
 /// A project of three plates for the U1.
 const THREE_PLATES: &str = "tests/mcbrim_test.3mf";
@@ -305,7 +305,16 @@ fn a_file_the_u1_has_but_did_not_start_was_uploaded_only() {
 
 #[test]
 fn a_send_that_fails_is_not_on_the_list() {
-    let (printer, _) = octoprint("right");
+    let printer = Printer::start(
+        Box::new(|got: &Got, _: &[Got]| match got.header("X-Api-Key") {
+            Some("right") if got.url.contains("api/version") => {
+                (200, r#"{"api":"0.1","text":"OctoPrint 1.9"}"#.into())
+            }
+            Some("right") => (201, r#"{"done":true}"#.into()),
+            _ => (403, "Invalid API key".into()),
+        }),
+        None,
+    );
     let wrong = on_printer(("Voron", "Voron 2.4 350"), &printer, Some("wrong"));
     let queue = send(&wrong, "one.gcode", false);
     assert_eq!(queue["jobs"][0]["said"], "Error", "{queue}");

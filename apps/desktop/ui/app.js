@@ -1375,7 +1375,7 @@ async function refreshProject() {
 async function refreshSent() {
   await refreshStrip();
   await refreshProject();
-  if (window.GL && GL.plates) GL.plates.refresh();
+  window.EdgeGL.plateTools.refresh();
 }
 window.refreshSent = refreshSent;
 

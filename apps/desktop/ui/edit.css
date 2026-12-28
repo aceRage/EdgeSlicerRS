@@ -240,7 +240,7 @@ dialog label.fill-row { display: flex; flex-direction: row; align-items: center;
 .history-list header strong { font-variant-numeric: tabular-nums; }
 .history-list header span { color: var(--text-2); }
 .history-list header .sent { color: var(--ok); }
-.history-list dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px var(--space-3); margin: var(--space-2) 0 0; }
+.history-list dl { display: grid; grid-template-columns: minmax(84px, max-content) 1fr; gap: 2px var(--space-3); margin: var(--space-2) 0 0; }
 .history-list dt { color: var(--text-3); }
 .history-list dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
 .history-list .changed { padding: var(--space-3); color: var(--warn); }
