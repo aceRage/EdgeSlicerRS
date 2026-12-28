@@ -308,7 +308,7 @@
     // What tells one scene from another: the project, its file, its
     // printer, and how often its model was edited.
     keyOf(project, settled) {
-      const printer = settled && settled.printer ? `${settled.printer.name}|${JSON.stringify(settled.printer.bed)}` : '';
+      const printer = settled && settled.printer ? `${settled.printer.name}|${JSON.stringify([settled.printer.bed, settled.printer.excluded])}` : '';
       const revision = project.edit ? project.edit.revision : 0;
       return `${project.id}|${project.path || ''}|${project.empty}|${revision}|${printer}`;
     },
