@@ -404,6 +404,16 @@ impl Kept {
             .or_else(|| model.devices.first())
     }
 
+    /// The presets whose devices wait under the preset's name for its model.
+    pub fn waiting(&self) -> Vec<String> {
+        self.models
+            .iter()
+            .filter(|(_, model)| !model.devices.is_empty())
+            .filter_map(|(key, _)| key.strip_prefix(PRESET))
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The model of a preset is known: what was taken over under the
     /// preset's name joins the model's list. Two presets that kept the same
     /// printer become one device; where they say different things of one

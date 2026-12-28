@@ -14,6 +14,7 @@
 //! large for JSON and are answered as bytes, through
 //! [`Session::call_bytes`], which is `call` in every other way.
 
+mod all_printers;
 mod arrange;
 mod bake;
 mod bambu_account;
@@ -137,7 +138,8 @@ pub struct Session {
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
     bambu: bambu_lan::Bambu,
     /// What each printer's Device page has.
-    devices: device::Devices,
+    /// Shared with the threads that ask the printers of "Printers".
+    devices: Arc<device::Devices>,
     /// The language the page is shown in and the calls compose in.
     language: Mutex<Arc<i18n::Catalog>>,
     /// The processes last looked up for a printer's nozzles.
@@ -1340,7 +1342,7 @@ impl Session {
                 timeouts: crate::hosts::Timeouts::default(),
             },
             bambu,
-            devices: device::Devices::default(),
+            devices: Arc::default(),
             language: Mutex::new(language),
             offers: Mutex::default(),
             plates: Mutex::default(),
@@ -1692,6 +1694,7 @@ impl Session {
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if bambu_account::JSON.contains(&name) => self.bambu_account_json(name, args),
             name if device::JSON.contains(&name) => self.device_json(name, args),
+            "all_printers" => self.all_printers(args),
             name if scene::JSON.contains(&name) => self.scene_json(name, args),
             name if compare::JSON.contains(&name) => self.compare_json(name, args),
             name if masses::JSON.contains(&name) => self.masses_call(name, args),

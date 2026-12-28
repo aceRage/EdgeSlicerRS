@@ -14,7 +14,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::Session;
+use super::{Session, lock};
 use crate::secrets::{
     self, FileStore, Memory, Refusing, Secrets, System,
     tests::{Asked, Counted},
@@ -963,6 +963,83 @@ fn no_answer_holds_the_code_whichever_store_keeps_it() {
         let connects = mock.requests("connect_printer");
         assert_eq!(connects.last().unwrap()["password"], CODE, "{name}");
     }
+}
+
+/// "Printers" looked at does not have the system's store read: a print
+/// host with a key waits for "Connect", one without is asked at once.
+#[test]
+fn printers_asks_the_keychain_for_a_key_only_once_the_person_connects() {
+    use crate::hosts::kept::{Device, key_id};
+    use crate::hosts::mock::{U1Setup, u1};
+    const KEY: &str = "shelf-key-3381";
+    let mock = Mock::new(Setup::default());
+    let store = keyring_core::mock::Store::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (locked, _) = u1(U1Setup {
+        key: Some(KEY),
+        ..U1Setup::default()
+    });
+    let (open, _) = u1(U1Setup::default());
+    let session = |secrets| {
+        Arc::new(Session::with_bridge_and_secrets(
+            Some(dir.path().to_owned()),
+            mock.launcher(),
+            quick(),
+            secrets,
+        ))
+    };
+    {
+        let first = session(mock_keychain(&store).0);
+        let mut kept = lock(&first.hosts.kept);
+        for (id, address, has_key) in [
+            ("dlocked", locked.address(), true),
+            ("dopen", open.address(), false),
+        ] {
+            let device = Device {
+                id: id.into(),
+                name: id.into(),
+                host_type: "octoprint".into(),
+                print_host: address,
+                printer_model: "Snapmaker U1".into(),
+                has_key,
+                ..Device::default()
+            };
+            kept.put("Snapmaker U1", device).unwrap();
+        }
+        lock(&first.bambu.kept)
+            .set_host_secret(&key_id("dlocked"), Some(KEY))
+            .unwrap();
+    }
+    let (secrets, asked) = mock_keychain(&store);
+    let session = session(secrets);
+    let until = |args: Value, id: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let all = session.call("all_printers", &args).unwrap();
+            assert!(!all.to_string().contains(KEY));
+            let rows = all["printers"].as_array().unwrap().clone();
+            let row = rows.iter().find(|row| row["row"] == id).unwrap();
+            if row["answer"].is_object() {
+                assert!(row["answer"]["reading"].is_object(), "{row}");
+                return rows;
+            }
+            assert!(Instant::now() < deadline, "waited too long for {id}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let rows = until(json!({}), "dopen");
+    let row = rows.iter().find(|row| row["row"] == "dlocked").unwrap();
+    assert_eq!(
+        (&row["connect"], &row["answer"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(asked.lock().unwrap().reads, 0);
+    assert!(locked.asked().is_empty());
+    until(json!({ "connect": true }), "dlocked");
+    // From then on it is at hand.
+    let rows = until(json!({}), "dlocked");
+    assert!(rows.iter().all(|row| row["connect"] == false));
+    assert_eq!(asked.lock().unwrap().reads, 1);
 }
 
 #[test]

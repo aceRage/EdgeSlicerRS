@@ -12,10 +12,10 @@ use std::{collections::HashMap, sync::Mutex};
 
 use serde_json::{Value, json};
 
-use super::{Session, lock, print_host::Chosen};
+use super::{Session, all_printers::BAMBU, lock, print_host::Chosen};
 use crate::api::i18n::tr;
 use crate::device::{self, Caps, Device};
-use crate::hosts::{self, Connection, Http, snapmaker};
+use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 6] = [
@@ -38,14 +38,25 @@ pub(super) struct Devices {
     /// read, by printer and file; one confirmation, one start
     /// (ElegooSdcpFiles.cpp `m_confirmed_plan`).
     pub(super) confirmed: Mutex<HashMap<String, String>>,
+    /// What each printer of "Printers" last answered (`all_printers`).
+    pub(super) board: Mutex<HashMap<String, super::all_printers::Known>>,
 }
 
 /// A printer's page: its adapter, the key its facts are kept under, its
 /// name for the questions.
-struct Found {
+pub(super) struct Found {
     device: Box<dyn Device>,
     key: String,
     name: String,
+}
+
+/// A print host as it is asked, its secrets with it: what a page is made
+/// of. Never shown.
+pub(super) struct Reach {
+    pub(super) key: String,
+    name: String,
+    connection: Connection,
+    timeouts: Timeouts,
 }
 
 /// The HMS files' name for a language (`de_DE` "de", `pt_BR` "pt-BR",
@@ -57,6 +68,120 @@ fn hms_language(code: &str) -> String {
         "zh_CN" => "zh-cn".into(),
         "zh_TW" => "zh-tw".into(),
         other => other.chars().take(2).collect(),
+    }
+}
+
+impl Devices {
+    /// Which kind of host an "Octo/Klipper" address is: a Moonraker answers
+    /// `server/info`; an OctoPrint `api/version` with "OctoPrint". Asked
+    /// once for an address.
+    fn octo_kind(
+        &self,
+        connection: &Connection,
+        timeouts: Timeouts,
+    ) -> Result<&'static str, String> {
+        let address = connection.print_host.trim().to_owned();
+        if let Some(kind) = lock(&self.kinds).get(&address) {
+            return Ok(kind);
+        }
+        let http = Http::new(connection, timeouts)?;
+        let moonraker = http.get("server/info")?;
+        let kind = if moonraker.ok() && moonraker.json().is_some_and(|j| j.get("result").is_some())
+        {
+            "moonraker"
+        } else if moonraker.status == 401 || moonraker.status == 403 {
+            // A Moonraker that wants a key it was not given, or OctoPrint
+            // refusing the key: OctoPrint answers `api/version` 403 too.
+            match http.get("api/version") {
+                Ok(answer) if answer.json().is_some_and(|j| j.get("api").is_some()) => "octoprint",
+                _ => return Err(hosts::http_error(&moonraker)),
+            }
+        } else {
+            hosts::octoprint::version(&http)?;
+            "octoprint"
+        };
+        lock(&self.kinds).insert(address, kind);
+        Ok(kind)
+    }
+
+    /// The page of a print host; none for a family without a native one.
+    fn page(&self, reach: Reach) -> Result<Option<Found>, String> {
+        let Reach {
+            key,
+            name,
+            connection,
+            timeouts,
+        } = reach;
+        let device: Box<dyn Device> = match connection.host_type.as_str() {
+            "octoprint" if snapmaker::is_u1(&connection.printer_model) => {
+                Box::new(device::klipper::Klipper {
+                    http: Http::new(&connection, timeouts)?,
+                    u1: true,
+                })
+            }
+            "octoprint" => match self.octo_kind(&connection, timeouts)? {
+                "moonraker" => Box::new(device::klipper::Klipper {
+                    http: Http::new(&connection, timeouts)?,
+                    u1: false,
+                }),
+                _ => Box::new(device::octo::Octo {
+                    http: Http::new(&connection, timeouts)?,
+                }),
+            },
+            "elegoolink" if !hosts::elegoo::is_cc2(&connection.printer_model) => {
+                Box::new(device::sdcp::Sdcp {
+                    link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
+                })
+            }
+            "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
+                http: Http::new(&connection, timeouts)?,
+            }),
+            _ => return Ok(None),
+        };
+        Ok(Some(Found { device, key, name }))
+    }
+
+    /// What a print host shows now, as `device_read` answers it.
+    pub(super) fn ask(&self, reach: Reach, refresh: bool) -> Value {
+        self.read(self.page(reach), refresh)
+    }
+
+    pub(super) fn read(&self, found: Result<Option<Found>, String>, refresh: bool) -> Value {
+        let offline =
+            |error: String| json!({ "online": false, "said": tr("Offline"), "error": error });
+        let found = match found {
+            Ok(Some(found)) => found,
+            Ok(None) => return json!({ "native": false }),
+            Err(error) => return offline(error),
+        };
+        let kept = if refresh {
+            None
+        } else {
+            lock(&self.caps).get(&found.key).cloned()
+        };
+        let caps = match kept {
+            Some(caps) => caps,
+            None => match found.device.caps() {
+                Ok(caps) => {
+                    lock(&self.caps).insert(found.key.clone(), caps.clone());
+                    caps
+                }
+                Err(error) => return offline(error),
+            },
+        };
+        match found.device.read(&caps) {
+            Ok(reading) => json!({
+                "printer": found.name,
+                "caps": device::caps_json(&caps),
+                "reading": device::reading_json(&reading),
+            }),
+            Err(error) => {
+                let mut answer = offline(error);
+                answer["printer"] = json!(found.name);
+                answer["caps"] = device::caps_json(&caps);
+                answer
+            }
+        }
     }
 }
 
@@ -85,39 +210,18 @@ impl Session {
         ))
     }
 
-    /// Which kind of host an "Octo/Klipper" address is: a Moonraker answers
-    /// `server/info`; an OctoPrint `api/version` with "OctoPrint". Asked
-    /// once for an address.
-    fn octo_kind(&self, connection: &Connection) -> Result<&'static str, String> {
-        let address = connection.print_host.trim().to_owned();
-        if let Some(kind) = lock(&self.devices.kinds).get(&address) {
-            return Ok(kind);
-        }
-        let http = Http::new(connection, self.hosts.timeouts)?;
-        let moonraker = http.get("server/info")?;
-        let kind = if moonraker.ok() && moonraker.json().is_some_and(|j| j.get("result").is_some())
-        {
-            "moonraker"
-        } else if moonraker.status == 401 || moonraker.status == 403 {
-            // A Moonraker that wants a key it was not given, or OctoPrint
-            // refusing the key: OctoPrint answers `api/version` 403 too.
-            match http.get("api/version") {
-                Ok(answer) if answer.json().is_some_and(|j| j.get("api").is_some()) => "octoprint",
-                _ => return Err(hosts::http_error(&moonraker)),
-            }
-        } else {
-            hosts::octoprint::version(&http)?;
-            "octoprint"
-        };
-        lock(&self.devices.kinds).insert(address, kind);
-        Ok(kind)
-    }
-
     /// The page of the project's printer, or why it has none (`Ok(None)`:
     /// a family without a native page; the printer's own page is shown).
-    fn found(&self, args: &Value) -> Result<Option<Found>, String> {
-        if self.is_bambu_project(args)? {
-            let printer = self.bambu_printer(args)?;
+    /// With `row`, that one of "Printers" instead, whatever the project.
+    pub(super) fn found(&self, args: &Value) -> Result<Option<Found>, String> {
+        let row = args.get("row").and_then(Value::as_str);
+        let bambu = match row.map(|row| row.strip_prefix(BAMBU)) {
+            Some(Some(dev_id)) => Some(self.bambu_printer(&json!({ "dev_id": dev_id }))?),
+            Some(None) => None,
+            None if self.is_bambu_project(args)? => Some(self.bambu_printer(args)?),
+            None => None,
+        };
+        if let Some(printer) = bambu {
             let hms_dir = lock(&self.state)
                 .library
                 .as_ref()
@@ -129,63 +233,44 @@ impl Session {
                     hms_dir,
                     language: hms_language(super::i18n::current().code),
                 }),
-                key: format!("bambu:{}", printer.dev_id),
+                key: format!("{BAMBU}{}", printer.dev_id),
                 name: printer.name,
             }));
         }
-        let (_, chosen) = self.target(args)?;
+        let chosen = match row {
+            Some(row) => self.chosen_of_all(row)?,
+            None => self.target(args)?.1,
+        };
         self.page_of(&chosen)
     }
 
     /// The page of a print host: a device of any model, or a preset's own
     /// connection.
     fn page_of(&self, chosen: &Chosen) -> Result<Option<Found>, String> {
+        self.devices.page(self.reach(chosen)?)
+    }
+
+    /// How a print host is asked, with its secrets (`with_secrets`, which
+    /// may ask the person).
+    pub(super) fn reach(&self, chosen: &Chosen) -> Result<Reach, String> {
         if chosen.connection.print_host.trim().is_empty() {
             return Err(tr(
                 "Please set up your printer connection to view the device.",
             ));
         }
-        // Two devices are never taken for one another, wherever they are.
-        let key = format!(
-            "{}|{}|{}|{}",
-            chosen.id().unwrap_or_default(),
-            chosen.connection.host_type,
-            chosen.connection.printer_model,
-            chosen.connection.print_host.trim()
-        );
-        let connection = self.with_secrets(chosen)?;
-        let timeouts = self.hosts.timeouts;
-        let device: Box<dyn Device> = match connection.host_type.as_str() {
-            "octoprint" if snapmaker::is_u1(&connection.printer_model) => {
-                Box::new(device::klipper::Klipper {
-                    http: Http::new(&connection, timeouts)?,
-                    u1: true,
-                })
-            }
-            "octoprint" => match self.octo_kind(&connection)? {
-                "moonraker" => Box::new(device::klipper::Klipper {
-                    http: Http::new(&connection, timeouts)?,
-                    u1: false,
-                }),
-                _ => Box::new(device::octo::Octo {
-                    http: Http::new(&connection, timeouts)?,
-                }),
-            },
-            "elegoolink" if !hosts::elegoo::is_cc2(&connection.printer_model) => {
-                Box::new(device::sdcp::Sdcp {
-                    link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
-                })
-            }
-            "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
-                http: Http::new(&connection, timeouts)?,
-            }),
-            _ => return Ok(None),
-        };
-        Ok(Some(Found {
-            device,
-            key,
+        Ok(Reach {
+            // Two devices are never taken for one another, wherever they are.
+            key: format!(
+                "{}|{}|{}|{}",
+                chosen.id().unwrap_or_default(),
+                chosen.connection.host_type,
+                chosen.connection.printer_model,
+                chosen.connection.print_host.trim()
+            ),
             name: chosen.name.clone(),
-        }))
+            connection: self.with_secrets(chosen)?,
+            timeouts: self.hosts.timeouts,
+        })
     }
 
     /// Which page the project's printer has: `{ native, family, printer }`;
@@ -218,43 +303,8 @@ impl Session {
     /// does not answer (the page keeps the last caps then). `refresh` asks
     /// what the printer has again.
     fn device_read(&self, args: &Value) -> Result<Value, String> {
-        let found = match self.found(args) {
-            Ok(Some(found)) => found,
-            Ok(None) => return Ok(json!({ "native": false })),
-            Err(error) => {
-                return Ok(json!({ "online": false, "said": tr("Offline"), "error": error }));
-            }
-        };
         let refresh = args.get("refresh").and_then(Value::as_bool) == Some(true);
-        let kept = if refresh {
-            None
-        } else {
-            lock(&self.devices.caps).get(&found.key).cloned()
-        };
-        let caps = match kept {
-            Some(caps) => caps,
-            None => match found.device.caps() {
-                Ok(caps) => {
-                    lock(&self.devices.caps).insert(found.key.clone(), caps.clone());
-                    caps
-                }
-                Err(error) => {
-                    return Ok(json!({ "online": false, "said": tr("Offline"), "error": error }));
-                }
-            },
-        };
-        match found.device.read(&caps) {
-            Ok(reading) => Ok(json!({
-                "printer": found.name,
-                "caps": device::caps_json(&caps),
-                "reading": device::reading_json(&reading),
-            })),
-            Err(error) => Ok(json!({
-                "printer": found.name,
-                "caps": device::caps_json(&caps),
-                "online": false, "said": tr("Offline"), "error": error,
-            })),
-        }
+        Ok(self.devices.read(self.found(args), refresh))
     }
 
     /// A command: without `confirmed` the question to ask (`{ confirm }`),
@@ -273,6 +323,9 @@ impl Session {
             return Ok(json!({ "confirm": confirm.json() }));
         }
         found.device.command(&caps, &command)?;
+        if let Some(row) = args.get("row").and_then(Value::as_str) {
+            self.told(row);
+        }
         Ok(json!({ "sent": args["action"] }))
     }
 

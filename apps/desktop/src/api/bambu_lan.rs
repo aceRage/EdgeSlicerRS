@@ -341,7 +341,7 @@ impl Session {
 
     /// `{ printers [{ dev_id, name, ip, model, model_name, has_access_code,
     /// selected }], selected, models [{ id, name }], problem }`.
-    fn bambu_printers(&self) -> Result<Value, String> {
+    pub(super) fn bambu_printers(&self) -> Result<Value, String> {
         let models = self.bambu_models();
         // The account (section 16): who, and its printers without codes.
         let account = self.account_status();

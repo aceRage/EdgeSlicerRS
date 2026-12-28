@@ -218,6 +218,11 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   as "Storage" (sort, print time, filament, "Print", "Delete"); without
   a connection, the printer of the project shown as its preset
   describes it.
+- **Printers**: every printer added, of whichever model, at a glance: a
+  card each with its state, file, progress, time left, temperatures and
+  what it holds, and Pause / Resume / Stop, asked first. Each is asked by
+  itself, while the page is looked at, so one that is off holds up none
+  of the others.
 
 - **Printer Selection** ("Select/Remove printers (system presets)" in
   the printer list, or the gear beside "Printer"): every printer model

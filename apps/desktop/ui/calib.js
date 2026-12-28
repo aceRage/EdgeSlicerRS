@@ -75,7 +75,7 @@ const Calib = (() => {
       listing = await call('calibrate', args);
       if (listing.full) return null;
     }
-    if (state.tab === 'device') state.tab = 'prepare';
+    if (!onPlater()) state.tab = 'prepare';
     state.project = null;
     await applyListing(listing);
     // The reference's notifications (no acceleration or speed given).
