@@ -896,3 +896,75 @@ fn the_towers_planned_are_those_laid() {
         assert_eq!(edge_engine::planned_towers(job).unwrap(), []);
     }
 }
+
+/// What Prepare says of a plate before it is sliced
+/// ([`edge_engine::Model::clearances`]) is what the slice then says of it:
+/// copies nearer and farther apart, on a raft that takes them above the
+/// rods, with a prime tower each, and on a part of the bed kept clear.
+#[test]
+fn what_is_shown_before_slicing_is_what_the_slice_refuses() {
+    // Rods low enough for small blocks to reach.
+    const LOW: &str =
+        r#""extruder_clearance_height_to_rod": "6", "extruder_clearance_height_to_lid": "12""#;
+    const RAFT: &str = r#""raft_layers": "12""#;
+    const NO_TOWERS: &str = r#""prime_tower_per_object": "0""#;
+    const KEPT: &str = r#""bed_exclude_area": ["0x0", "60x0", "60x60", "0x60"]"#;
+    let bed = Bed {
+        min: [0.0, 0.0],
+        max: [270.0, 270.0],
+    };
+    let mut refused = 0;
+    let mut told_apart = Vec::new();
+    let mut ground = std::collections::BTreeMap::new();
+    for (what, tall, set) in [
+        ("plain", 3.25, format!("{LOW}, {NO_TOWERS}")),
+        ("as high as the rods", 5.25, format!("{LOW}, {NO_TOWERS}")),
+        ("on a raft", 5.25, format!("{LOW}, {NO_TOWERS}, {RAFT}")),
+        ("over the lid", 13.25, format!("{LOW}, {NO_TOWERS}")),
+        ("with towers", 5.25, LOW.to_owned()),
+        ("with towers on a raft", 5.25, format!("{LOW}, {RAFT}")),
+        ("kept clear", 3.25, format!("{LOW}, {NO_TOWERS}, {KEPT}")),
+    ] {
+        for apart in [70.0, 95.0, 100.0, 120.0, 150.0] {
+            // Side by side, and one behind the other.
+            for by in [[apart, 0.0], [0.0, apart]] {
+                let at = [50.0, 50.0];
+                let objects = [
+                    halves(tall, at),
+                    halves(tall, [at[0] + by[0], at[1] + by[1]]),
+                ];
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("blocks.3mf");
+                project(&path, &objects);
+                let model = Model::open(&path).unwrap();
+                let (chosen, overrides) = told(&U1, &set);
+                let settings = edge_engine::settled(&chosen, &overrides, None).unwrap();
+                let plate = model.plates()[0].id();
+                assert!(model.needs_room(plate, &settings));
+                let room = model.room(plate, &settings).unwrap();
+                let found = model.clearances(&bed, 0, &room, &[]).unwrap();
+                let shown: Vec<String> = found.refused.iter().map(|why| why.to_string()).collect();
+                let sliced = slice(&U1, &objects, &set).map(|_| String::new());
+                let sliced = sliced.unwrap_or_else(|error| error);
+                assert_eq!(shown.join("\n"), sliced, "{what}, {by:?}");
+                refused += usize::from(!sliced.is_empty());
+                told_apart.push((what, sliced.is_empty()));
+                // The box round the first one's outline.
+                let across = |axis: usize| {
+                    let of = || found.copies[0].outline.iter().map(|at| at[axis]);
+                    of().fold(f64::MIN, f64::max) - of().fold(f64::MAX, f64::min)
+                };
+                ground.insert(what, across(0) * across(1));
+            }
+        }
+    }
+    // The raft decides some of them, and the towers take ground of their own.
+    let ok = |what: &str| -> Vec<bool> {
+        (told_apart.iter().filter(|one| one.0 == what))
+            .map(|one| one.1)
+            .collect()
+    };
+    assert!(refused > 10 && refused < 60, "{refused}");
+    assert_ne!(ok("as high as the rods"), ok("on a raft"));
+    assert!(ground["with towers"] > 1.2 * ground["as high as the rods"]);
+}

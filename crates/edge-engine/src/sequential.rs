@@ -94,8 +94,36 @@ fn object_skirt_offset(
     })
 }
 
-fn on_excluded(name: &str) -> String {
-    format!("{name} is too close to exclusion area, there may be collisions when printing.")
+/// Why a plate cannot be printed as it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InTheWay {
+    /// The object of this name stands on ground the printer keeps clear.
+    Excluded(String),
+    /// Too close to one listed before it.
+    TooClose(String),
+    /// Taller than the head clears where it comes in the order.
+    TooTall(String),
+    /// Something the plate is set to.
+    Setting(&'static str),
+}
+
+impl std::fmt::Display for InTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Excluded(name) => write!(
+                f,
+                "{name} is too close to exclusion area, there may be collisions when printing."
+            ),
+            Self::TooClose(name) => write!(
+                f,
+                "{name} is too close to others, and collisions may be caused."
+            ),
+            Self::TooTall(name) => {
+                write!(f, "{name} is too tall, and collisions will be caused.")
+            }
+            Self::Setting(why) => f.write_str(why),
+        }
+    }
 }
 
 /// Across the bed: `points` in mm as one hull.
@@ -199,6 +227,85 @@ pub(crate) struct Info {
     pub above_rod: Option<(i64, i64)>,
 }
 
+/// One copy, with its own prime tower where it has one, as the head has to
+/// clear it.
+pub(crate) struct Unit {
+    pub name: String,
+    /// Across the bed as it is printed, and as it was placed
+    /// ([`Copy::placed`]).
+    pub outline: Polygon,
+    pub placed: Polygon,
+    /// How far over the bed it ends, in mm.
+    pub top: f64,
+    /// What of it reaches above the rods, from front to back in mm.
+    pub above: Option<(f64, f64)>,
+}
+
+/// What the check finds.
+pub(crate) struct Judged {
+    pub infos: Vec<Info>,
+    /// Those whose outline meets another's.
+    pub meets: Vec<bool>,
+    /// The order they are printed in and how high each may stand in it.
+    pub order: Vec<usize>,
+    pub allowed: Vec<f64>,
+    pub refused: Vec<InTheWay>,
+}
+
+/// Whether `units`, in the project's order, can be printed one after another
+/// (Print.cpp `sequential_print_clearance_valid`): for the slice, and for
+/// Prepare to show before it ([`crate::Model::clearances`]).
+pub(crate) fn judge(units: Vec<Unit>, settings: &Settings) -> Result<Judged, Failure> {
+    let limits = Heights::of(settings)?;
+    let (distance, _) = distance_of(units.iter().map(|unit| unit.top), settings)?;
+    let points = settings.texts("bed_exclude_area").unwrap_or_default();
+    let excluded = crate::excluded::areas(&crate::excluded::points(points))?;
+    let mut refused = Vec::new();
+    let mut infos: Vec<Info> = Vec::with_capacity(units.len());
+    let mut names = Vec::with_capacity(units.len());
+    let mut meets = vec![false; units.len()];
+    for (at, unit) in units.into_iter().enumerate() {
+        let outline = vec![ExPolygon {
+            contour: unit.outline,
+            holes: Vec::new(),
+        }];
+        let grown = grown(unit.placed, distance)?;
+        if !excluded.is_empty() && !edge_clip::intersection(&excluded, &outline)?.is_empty() {
+            refused.push(InTheWay::Excluded(unit.name.clone()));
+        }
+        for (other, info) in infos.iter().enumerate() {
+            if !edge_clip::intersection(&info.grown, &grown)?.is_empty() {
+                if !meets[at] {
+                    refused.push(InTheWay::TooClose(unit.name.clone()));
+                }
+                (meets[at], meets[other]) = (true, true);
+            }
+        }
+        let (min_y, max_y) = deep(&grown);
+        infos.push(Info {
+            grown,
+            min_y,
+            max_y,
+            height: unit.top,
+            above_rod: unit.above.map(|(lo, hi)| (scaled(lo), scaled(hi))),
+        });
+        names.push(unit.name);
+    }
+    let (order, allowed) = settle(&infos, &limits);
+    for &at in &order {
+        if allowed[at] < infos[at].height {
+            refused.push(InTheWay::TooTall(names[at].clone()));
+        }
+    }
+    Ok(Judged {
+        infos,
+        meets,
+        order,
+        allowed,
+        refused,
+    })
+}
+
 /// The order the copies are printed in, by their place in `copies`
 /// (which is the project's order, object by object and each one's copies
 /// in theirs), or the reference's words for why they cannot be printed
@@ -210,55 +317,24 @@ pub(crate) fn order(
     towers: &[Option<Polygon>],
     settings: &Settings,
 ) -> Result<Vec<usize>, Failure> {
-    let limits = Heights::of(settings)?;
-    let rod = limits.rod;
-    let heights: Vec<f64> = copies.iter().map(Copy::top).collect();
-    let (distance, _) = distance(copies, settings)?;
-    let points = settings.texts("bed_exclude_area").unwrap_or_default();
-    let excluded = crate::excluded::areas(&crate::excluded::points(points))?;
-    let mut said: Vec<String> = Vec::new();
-    let mut infos: Vec<Info> = Vec::with_capacity(copies.len());
-    for (at, copy) in copies.iter().enumerate() {
-        let tower = towers.get(at).and_then(Option::as_ref);
-        let outline = vec![ExPolygon {
-            contour: unit(copy.outline(), tower),
-            holes: Vec::new(),
-        }];
-        let grown = grown(unit(copy.placed(), tower), distance)?;
-        if !excluded.is_empty() && !edge_clip::intersection(&excluded, &outline)?.is_empty() {
-            said.push(on_excluded(copy.name));
-        }
-        for other in &infos {
-            if !edge_clip::intersection(&other.grown, &grown)?.is_empty() {
-                said.push(format!(
-                    "{} is too close to others, and collisions may be caused.",
-                    copy.name
-                ));
-                break;
+    let rod = Heights::of(settings)?.rod;
+    let units = (copies.iter().enumerate())
+        .map(|(at, copy)| {
+            let tower = towers.get(at).and_then(Option::as_ref);
+            Unit {
+                name: copy.name.to_owned(),
+                outline: unit(copy.outline(), tower),
+                placed: unit(copy.placed(), tower),
+                top: copy.top(),
+                above: above(copy, tower, rod),
             }
-        }
-        let (min_y, max_y) = deep(&grown);
-        infos.push(Info {
-            grown,
-            min_y,
-            max_y,
-            height: heights[at],
-            above_rod: above(copy, tower, rod).map(|(lo, hi)| (scaled(lo), scaled(hi))),
-        });
-    }
-
-    let (order, allowed) = settle(&infos, &limits);
-    for &at in &order {
-        if allowed[at] < infos[at].height {
-            said.push(format!(
-                "{} is too tall, and collisions will be caused.",
-                copies[at].name
-            ));
-        }
-    }
-    if said.is_empty() {
-        Ok(order)
+        })
+        .collect();
+    let judged = judge(units, settings)?;
+    if judged.refused.is_empty() {
+        Ok(judged.order)
     } else {
+        let said: Vec<String> = judged.refused.iter().map(InTheWay::to_string).collect();
         Err(said.join("\n").into())
     }
 }
@@ -321,14 +397,18 @@ fn above(copy: &Copy<'_>, tower: Option<&Polygon>, rod: f64) -> Option<(f64, f64
             above = Some(above.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))));
         }
     }
-    // Its tower is never taller, but may stand in front of or behind it.
-    if let (Some((lo, hi)), Some(tower)) = (&mut above, tower) {
-        for corner in &tower.points {
-            *lo = lo.min(unscaled(corner.y));
-            *hi = hi.max(unscaled(corner.y));
-        }
+    beside(above, tower)
+}
+
+/// The same with the copy's own prime tower, which is never taller but may
+/// stand in front of or behind it.
+pub(crate) fn beside(above: Option<(f64, f64)>, tower: Option<&Polygon>) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = above?;
+    for corner in tower.into_iter().flat_map(|tower| &tower.points) {
+        lo = lo.min(unscaled(corner.y));
+        hi = hi.max(unscaled(corner.y));
     }
-    above
+    Some((lo, hi))
 }
 
 /// How high what is printed may stand beside the head, in mm.
@@ -478,16 +558,13 @@ pub(crate) fn validate(
         // Print.cpp `layered_print_cleareance_valid`: the first one alone.
         for copy in copies {
             if crate::excluded::meets(settings, copy.outline())? {
-                return Err(on_excluded(copy.name).into());
+                return Err(InTheWay::Excluded(copy.name.to_owned()).to_string().into());
             }
         }
         return Ok(None);
     }
-    if settings.text("timelapse_type") == Some("1") {
-        return Err(
-            "Smooth mode of timelapse is not supported when \"by object\" sequence is enabled."
-                .into(),
-        );
+    if let Some(why) = smooth_timelapse(settings) {
+        return Err(why.into());
     }
     let order = order(copies, towers, settings)?;
     // The prime tower is not refused: the reference's refusal is switched
@@ -504,18 +581,32 @@ pub(crate) fn validate(
     // would then have to pass over it to the next. The reference does not
     // look (Print.cpp l.11175 only has skirts round each copy). A skirt
     // round each copy is told from the next by [`object_skirt_offset`].
-    if order.len() > 1
-        && settings.text("skirt_type") != Some("perobject")
-        && settings.text("draft_shield") == Some("enabled")
-        && settings.integer("skirt_loops")?.unwrap_or(0) > 0
-    {
-        return Err(
-            "draft_shield with print_sequence \"by object\": the shield would stand in the way \
-             of every copy after the first; no G-code was written"
-                .into(),
-        );
+    if let Some(why) = shield_in_the_way(settings, order.len())? {
+        return Err(why.into());
     }
     Ok(Some(order))
+}
+
+/// Why no plate is printed object by object with a smooth timelapse.
+pub(crate) fn smooth_timelapse(settings: &Settings) -> Option<&'static str> {
+    (settings.text("timelapse_type") == Some("1")).then_some(
+        "Smooth mode of timelapse is not supported when \"by object\" sequence is enabled.",
+    )
+}
+
+/// Why `copies` copies are not printed so with a shield round them all.
+pub(crate) fn shield_in_the_way(
+    settings: &Settings,
+    copies: usize,
+) -> Result<Option<&'static str>, Failure> {
+    let there = copies > 1
+        && settings.text("skirt_type") != Some("perobject")
+        && settings.text("draft_shield") == Some("enabled")
+        && settings.integer("skirt_loops")?.unwrap_or(0) > 0;
+    Ok(there.then_some(
+        "draft_shield with print_sequence \"by object\": the shield would stand in the way \
+         of every copy after the first; no G-code was written",
+    ))
 }
 
 #[cfg(test)]
@@ -631,7 +722,7 @@ mod tests {
             validate(&settings, &[copy], &[], false).map_err(|err| err.to_string())
         };
         assert_eq!(place(18.5), Ok(None));
-        assert_eq!(place(17.0), Err(on_excluded("A")));
+        assert_eq!(place(17.0), Err(InTheWay::Excluded("A".into()).to_string()));
     }
 
     #[test]

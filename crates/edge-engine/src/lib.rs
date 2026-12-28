@@ -144,7 +144,7 @@ pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use bed_edge::Edge as BedEdge;
 pub use bed_marks::{BedMarks, bed_marks};
 pub use beside::{BesideNotice, Reached};
-pub use clearances::{Clearance, Clearances};
+pub use clearances::{Clearance, Clearances, Room};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::plate_gcodes;
@@ -247,6 +247,7 @@ pub use rack::{
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
+pub use sequential::InTheWay;
 pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
 pub use toolpath::{Feature, Fed, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
 pub use warnings::{Grip, Motion, ThinKind, ThinNotice, Warning};

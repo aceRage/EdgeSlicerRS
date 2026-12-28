@@ -1234,11 +1234,17 @@ const warnedOf = (plate) => {
   const held = state.held;
   return (held && held.project === activeId() && held.warned[plate]) || '';
 };
+// Whether that goes by where the plate's objects stand.
+const heldForPlace = (plate) => {
+  const held = state.held;
+  return Boolean(held && held.project === activeId() && held.standing.includes(plate));
+};
 async function refreshHeld() {
   const id = activeId();
   const held = await call('held', { project: id }).catch(() => null);
   if (id !== activeId()) return;
   state.held = held;
+  window.EdgeGL.editor.live = null;
   showButtons();
   window.EdgeGL.editor.refresh();
 }
@@ -2622,6 +2628,7 @@ window.EdgeGL.editor.init({
   settled: () => state.settled,
   held: heldBack,
   warned: warnedOf,
+  heldForPlace,
   applied: editApplied,
   plate: (id) => attempt(() => selectPlate(id)),
 });

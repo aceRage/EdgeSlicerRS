@@ -89,7 +89,8 @@ use interface::{Contact, WayIn, way_in};
 pub use bed_edge::BedEdge;
 pub use blocks::Kind;
 pub use clearance::{
-    CLEARANCE_ERROR, Clearance, Object, estimate_clears, purge_drop_clears, tower_clears,
+    Around, Beside, CLEARANCE_ERROR, Clearance, Object, around, estimate_clears, purge_drop_clears,
+    tower_clears,
 };
 pub use interface::{Interfaces, Material, Trigger};
 pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, members, plan_standing, purge_factor};
