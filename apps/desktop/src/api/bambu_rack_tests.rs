@@ -197,12 +197,14 @@ fn a_printer_this_app_does_not_map_is_never_sent_to() {
     // report alone.
     refuses("O1D", plain(), H2D, "do not both have two extruders");
     refuses("C12", samples::h2d(), P1S, "do not both have two extruders");
-    // The H2C that names no nozzle of its rack, or not its extruders', and
-    // a rack beside two extruders for a plate sliced without one.
-    refuses("O1C2", samples::h2d(), H2C, "which nozzles are in its rack");
-    let mut told = samples::h2d();
-    told["fun"] = json!("1000000000000000");
-    refuses("O1C2", told, H2C, "which nozzles are in its rack");
+    // The H2C that does not name its extruders, and a rack beside two
+    // extruders for a plate sliced without one.
+    // A printer known to be another one is refused before that.
+    {
+        let (_mock, probe) = with("O1D", samples::h2d());
+        let project = probe.sliced_for(H2C, PLA);
+        assert_eq!(status(&probe, project)["key"], "unsupported_printer");
+    }
     let mut unnamed = samples::h2c();
     unnamed["device"]["extruder"]["info"] = json!([]);
     refuses("O1C2", unnamed, H2C, "Which extruder prints each filament");
@@ -431,6 +433,130 @@ fn an_h2c_printing_on_the_left_is_asked_nothing() {
     assert_eq!(params["nozzle_mapping_request"], "");
 }
 
+/// An H2C whose rack holds High Flow nozzles alone, for a Standard plate, and
+/// one that names no nozzle of its rack: asked about, then sent.
+#[test]
+fn an_h2c_with_other_or_untold_nozzles_is_asked_about() {
+    let mut other = samples::h2c();
+    for nozzle in other["device"]["nozzle"]["info"].as_array_mut().unwrap() {
+        if nozzle["id"] != 1 {
+            nozzle["type"] = json!("HH01");
+        }
+    }
+    let mut told = samples::h2d();
+    told["fun"] = json!("1000000000000000");
+    let mut silent = told.clone();
+    silent["device"]["nozzle"]["info"] = json!([]);
+    // (report, what is said, the nozzles the printer is asked about)
+    let untold = "has not said which nozzles are in its rack";
+    for (report, said, listed) in [
+        (other, "none of that kind there", Some(8)),
+        (told, untold, Some(2)),
+        (silent, untold, Some(2)),
+        (samples::h2d(), untold, None),
+    ] {
+        let (mock, probe) = with("O1C2", report);
+        let project = for_h2c(&probe, 2, 0);
+        let send = |confirmed: Value| {
+            probe.ask(
+                "bambu_send",
+                json!({ "project": project, "mapping": [1], "confirmed": confirmed }),
+            )
+        };
+        let asked = send(Value::Null);
+        assert_eq!(asked["confirm"]["blocking"], false, "{asked}");
+        assert!(
+            asked["confirm"]["lines"].to_string().contains(said),
+            "{asked}"
+        );
+        assert!(mock.requests("start_local_print").is_empty());
+        let task = send(json!("warning"))["task"].as_u64().unwrap();
+        assert_eq!(probe.task_end(task)["ok"], true);
+        let params = &mock.requests("start_local_print")[0]["params"];
+        let request = params["nozzle_mapping_request"].as_str().unwrap();
+        let count = serde_json::from_str::<Value>(request)
+            .ok()
+            .map(|r| r["print"]["nozzle_info"].as_array().unwrap().len());
+        assert_eq!(count, listed, "{request}");
+    }
+}
+
+/// Two extruders fed by their spool holders alone: the filament goes to its
+/// side's holder, as the reference sends one beside an AMS.
+#[test]
+fn a_printer_with_spool_holders_alone_is_sent_to() {
+    for (model, report) in [("O1D", samples::h2d()), ("O1C2", samples::h2c())] {
+        let mut report = report;
+        report["ams"] = json!({ "ams_exist_bits": "0", "tray_exist_bits": "0", "ams": [] });
+        report["vir_slot"] = json!([
+            { "id": "254", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": "00AE42FF" },
+            { "id": "255", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": "00AE42FF" },
+        ]);
+        let mock = Mock::new(Setup::default());
+        let probe = Probe::new(Some(&mock));
+        probe.ask(
+            "bambu_printer_add",
+            json!({ "name": "Spools", "ip": "192.168.1.20", "access_code": CODE, "serial": "01P09C470100142", "model": model }),
+        );
+        probe.connected();
+        mock.report(report);
+        let project = match model {
+            "O1D" => probe.sliced_for(H2D, PLA),
+            _ => for_h2c(&probe, 2, 0),
+        };
+        let dialog = probe.until("the holders", || {
+            let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
+            (dialog["trays"].as_array().unwrap().len() == 2).then_some(dialog)
+        });
+        assert_eq!(dialog["status"]["key"], "ams_mapping_success", "{dialog}");
+        assert_eq!(
+            dialog["options"]["use_ams"],
+            json!({ "shown": false, "value": true })
+        );
+        let (own, other, nozzle) = match dialog["filaments"][0]["side"].as_str().unwrap() {
+            "left" => (254, 255, 1),
+            _ => (255, 254, 0),
+        };
+        assert_eq!(dialog["filaments"][0]["tray"], own);
+        let said = probe.refused(
+            "bambu_send",
+            json!({ "project": project, "mapping": [other], "confirmed": "warning" }),
+        );
+        assert!(said.contains("feeds the other extruder"), "{said}");
+        let task = probe.ask(
+            "bambu_send",
+            json!({ "project": project, "mapping": [own], "confirmed": "warning" }),
+        )["task"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(probe.task_end(task)["ok"], true);
+        let params = &mock.requests("start_local_print")[0]["params"];
+        let read =
+            |key: &str| -> Value { serde_json::from_str(params[key].as_str().unwrap()).unwrap() };
+        assert_eq!(read("ams_mapping")[0], -1);
+        assert_eq!(
+            read("ams_mapping2")[0],
+            json!({ "ams_id": own, "slot_id": 0 })
+        );
+        assert_eq!(read("ams_mapping_info")[0]["nozzleId"], nozzle);
+        assert_eq!(params["task_use_ams"], false);
+
+        // No holder either: nothing to print from.
+        let mut bare = match model {
+            "O1D" => samples::h2d(),
+            _ => samples::h2c(),
+        };
+        bare["ams"] = json!({ "ams_exist_bits": "0", "tray_exist_bits": "0", "ams": [] });
+        bare["vir_slot"] = json!([]);
+        mock.report(bare);
+        let said = probe.until("nothing to print from", || {
+            let status = status(&probe, project);
+            (status["key"] == "not_sent_to").then(|| status["message"].to_string())
+        });
+        assert!(said.contains("no AMS and no spool holder"), "{said}");
+    }
+}
+
 /// What an H2C's rack lacks refuses the send, in the reference's words.
 #[test]
 fn an_h2c_without_the_nozzles_of_the_plate_is_refused() {
@@ -455,11 +581,6 @@ fn an_h2c_without_the_nozzles_of_the_plate_is_refused() {
             change(0.6, "HS01"),
             3,
             "Right slot 3 needs a 0.4 mm nozzle, but the printer reports none of that size on this extruder (it has 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6 mm). Mount a 0.4 mm nozzle, or change the slot's size.",
-        ),
-        (
-            change(0.4, "HH01"),
-            0,
-            "sliced for a Standard nozzle of 0.4 mm on the right extruder",
         ),
     ] {
         let (mock, probe) = with("O1C2", report);
@@ -561,7 +682,7 @@ fn places_of_a_rack_are_counted() {
     let problems = |printed: Vec<PrintedNozzle>, pinned: &[usize]| {
         let mut plate = on_the_rack(printed);
         plate.pinned = pinned.to_vec();
-        super::rack_problems(&plate, &sides, &machine)
+        super::rack_problems(&plate, &sides, &machine).0
     };
     let two = || vec![on(0, 5, 0.6), on(1, 6, 0.6), on(2, 1, 0.4)];
     assert_eq!(

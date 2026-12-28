@@ -255,6 +255,22 @@ struct PlateInfo {
     pinned: Vec<usize>,
 }
 
+impl PlateInfo {
+    /// Each extruder's own nozzle by the preset: the printer's number for
+    /// the extruder, its size and kind.
+    fn own_nozzles(&self) -> Vec<(i64, f64, String)> {
+        let Some(sides) = &self.sides else {
+            return Vec::new();
+        };
+        (self.diameters.iter().enumerate())
+            .map(|(side, size)| {
+                let kind = self.flows.get(side).map_or("Standard", |kind| kind.trim());
+                (sides.physical(side), *size, kind.to_owned())
+            })
+            .collect()
+    }
+}
+
 /// The extruder each filament prints from as the file itself says it, its
 /// `; filament_map =` line (1 left, 2 right): the settings sliced with name
 /// the project's map, which the grouping may have changed.
@@ -320,9 +336,9 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
                 "Which extruder prints each filament is not known, so the plate cannot be sent.",
             ));
         }
-        if !machine.has_ams() {
+        if !machine.has_ams() && machine.offered().is_empty() {
             return Some(tr(
-                "This app cannot send to a printer fed by spool holders alone yet.",
+                "The printer names no AMS and no spool holder to print from.",
             ));
         }
         if machine.has_rack() && !plate.rack {
@@ -330,7 +346,9 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
                 "The printer has a nozzle rack and the plate was sliced for a printer without one.",
             ));
         }
-        if plate.rack && !machine.rack_named() {
+        // An H2C that does not name its rack's nozzles is sent to all the
+        // same (`rack_untold`); any other printer has none for the plate.
+        if plate.rack && !machine.has_rack() && printer.model != "O1C2" {
             return Some(tr(
                 "The printer has not said which nozzles are in its rack, so the plate cannot be sent.",
             ));
@@ -368,12 +386,28 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
     None
 }
 
-/// What a printer with two extruders and a nozzle rack lacks for a plate:
-/// each refuses the send (SelectMachine.cpp l.2385, NozzleOverride.cpp
+/// Whether each filament is matched to a slot. A rack has nothing to print
+/// from without that, and of two extruders each has its own slots, be they
+/// spool holders alone: those go out as `BambuSendMapping::use_ams` has it.
+fn maps(machine: &Machine, enable_ams: bool) -> bool {
+    machine.is_two() || (machine.has_ams() && (machine.is_rack() || enable_ams))
+}
+
+/// Whether the plate wants a rack whose nozzles the printer has not named.
+fn rack_untold(plate: &PlateInfo, machine: &Machine) -> bool {
+    plate.rack && machine.is_two() && !machine.rack_named()
+}
+
+/// What a printer with two extruders and a nozzle rack lacks for a plate: what
+/// refuses the send, and what is only asked about. The sizes refuse it (SelectMachine.cpp l.2385, NozzleOverride.cpp
 /// `rack_nozzle_size_mismatches`, ToolSlots.cpp `rack_slot_send_problems`).
 /// Gone by is the nozzle the slice has each filament on; the reference takes
 /// the filaments' numbers for extruders' in the first of the two.
-fn rack_problems(plate: &PlateInfo, sides: &Sides, machine: &Machine) -> Vec<String> {
+fn rack_problems(
+    plate: &PlateInfo,
+    sides: &Sides,
+    machine: &Machine,
+) -> (Vec<String>, Vec<String>) {
     let same = |a: f64, b: f64| (a - b).abs() < 1e-3;
     let mut lines = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -410,7 +444,9 @@ fn rack_problems(plate: &PlateInfo, sides: &Sides, machine: &Machine) -> Vec<Str
                 missing.push(said);
             }
         }
-        // The reference does not look at the kind of a rack's nozzles.
+        // The reference does not look at the kind of a rack's nozzles. The
+        // plate still prints, as on the left extruder, at speeds meant for
+        // the other kind.
         if side == 1
             && has(nozzle.diameter)
             && !(there[side].iter())
@@ -457,14 +493,14 @@ fn rack_problems(plate: &PlateInfo, sides: &Sides, machine: &Machine) -> Vec<Str
                 .replace("%5%", &have.to_string()),
         );
     }
-    for (size, kind) in kinds {
-        lines.push(
+    let other = (kinds.into_iter())
+        .map(|(size, kind)| {
             tr("The plate was sliced for a %s nozzle of %g mm on the right extruder, and the printer reports none of that kind there.")
                 .replacen("%s", &tr(kind), 1)
-                .replacen("%g", &size.to_string(), 1),
-        );
-    }
-    lines
+                .replacen("%g", &size.to_string(), 1)
+        })
+        .collect();
+    (lines, other)
 }
 
 /// The filament too hard for every nozzle of the right extruder it could be
@@ -1069,6 +1105,7 @@ impl Session {
                 mapped,
                 printed: &plate.printed,
                 nozzles: &machine.nozzles,
+                preset: &plate.own_nozzles(),
             })
         };
         let of = (printer.dev_id.clone(), done.number, request(&[]));
@@ -1238,7 +1275,7 @@ impl Session {
         }
         // `has_tips`.
         let tips = timelapse && m.sdcard == Some(false);
-        if !m.has_ams() || !use_ams {
+        if !use_ams {
             return if tips {
                 Status::new(
                     "timelapse_no_sdcard",
@@ -1337,12 +1374,10 @@ impl Session {
         // One look at the printer for the mapping and the checks alike.
         let remote = self.bambu.client.remote(&printer.dev_id);
         let machine = &remote.machine;
-        // Each filament of a rack is fed by a slot of its own: there is
-        // nothing to print from with the mapping off.
-        let use_ams = machine.has_ams()
-            && (machine.is_rack()
-                || machine.is_two()
-                || args.get("use_ams").and_then(Value::as_bool).unwrap_or(true));
+        let use_ams = maps(
+            machine,
+            args.get("use_ams").and_then(Value::as_bool).unwrap_or(true),
+        );
         let timelapse = args
             .get("timelapse")
             .and_then(Value::as_bool)
@@ -1457,8 +1492,7 @@ impl Session {
         let machine = &remote.machine;
         let flag = |key: &str, default: bool| args["options"][key].as_bool().unwrap_or(default);
         let options = lock(&self.bambu.kept).options.clone();
-        let use_ams =
-            machine.has_ams() && (machine.is_rack() || machine.is_two() || flag("use_ams", true));
+        let use_ams = maps(machine, flag("use_ams", true));
         let (bed_leveling, flow_cali, timelapse) = (
             flag("bed_leveling", options.bed_leveling.unwrap_or(true)),
             flag("flow_cali", options.flow_cali.unwrap_or(true)),
@@ -1580,12 +1614,15 @@ impl Session {
         // `is_same_nozzle_type`), looked at when it prints anything.
         if let Some(sides) = plate.sides.as_ref().filter(|_| machine.is_two()) {
             // One extruder has a rack beside it: any of its nozzles will do,
-            // and a size or kind it lacks altogether refuses the send.
-            let racked = machine.has_rack();
-            if racked {
-                let lacks = rack_problems(&plate, sides, machine);
+            // and a size it lacks altogether refuses the send.
+            let racked = plate.rack;
+            if rack_untold(&plate, machine) {
+                lines.push(tr("The printer has not said which nozzles are in its rack. Check that it has those this plate was sliced for."));
+            } else if racked {
+                let (lacks, other) = rack_problems(&plate, sides, machine);
                 blocking |= !lacks.is_empty();
                 lines.extend(lacks);
+                lines.extend(other);
                 if let Some((material, kind)) = too_hard(&plate, sides, machine) {
                     blocking = true;
                     lines.push(
@@ -1813,6 +1850,7 @@ impl Session {
                         mapped: &mapped,
                         printed: &plate.printed,
                         nozzles: &machine.nozzles,
+                        preset: &plate.own_nozzles(),
                     })
                 }
                 false => String::new(),
