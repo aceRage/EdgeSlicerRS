@@ -74,3 +74,15 @@ button.bambu-tray.empty { color: var(--text-off); }
 #dv-camera-note { margin: 0; white-space: pre-line; }
 .dv-update { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
 #dv-update-line { margin: 0; white-space: pre-line; }
+
+/* The dialogs of a Bambu Lab printer, and what stands by its AMS units. */
+.dv-card-head { display: flex; align-items: center; gap: var(--space-3); }
+.dv-card-head h3 { flex: 1; }
+.dv-air-row { display: flex; align-items: center; gap: var(--space-2); }
+.dv-switches { display: grid; gap: var(--space-3); max-width: 34rem; }
+.dv-switch { display: grid; gap: var(--space-1); }
+.dv-switch p { margin: 0 0 0 1.6rem; }
+.dv-lines { white-space: pre-line; max-width: 26rem; }
+.dv-switch label.check, #dry-rotate-row { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text); }
+#switches-list { margin-top: var(--space-3); }
+#dv-slots { align-items: end; }

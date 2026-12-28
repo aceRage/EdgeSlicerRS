@@ -20,6 +20,8 @@ use crate::api::i18n::{fill, tr};
 
 pub mod bambu;
 pub mod bambu_ams;
+pub mod bambu_drying;
+pub mod bambu_options;
 pub mod klipper;
 pub mod octo;
 pub mod prusalink;
@@ -180,6 +182,9 @@ pub struct Reading {
     /// "Unload" beside the extruder's buttons, where it stands: why it
     /// cannot be pressed, or nothing.
     pub withdraw: Option<Option<String>>,
+    /// A Bambu Lab printer's own dialogs, as the page draws them
+    /// (`bambu_options`, `bambu_drying`).
+    pub panels: Value,
     pub camera: Option<String>,
     pub hms: Vec<Hms>,
     /// (module, software version, hardware version, serial).
@@ -707,6 +712,7 @@ pub fn reading_json(reading: &Reading) -> Value {
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "withdraw": reading.withdraw.as_ref().map(|why| json!({ "why": why })),
+        "panels": reading.panels,
         "camera": reading.camera,
         "hms": reading.hms.iter().map(|h| json!({ "code": h.code, "level": h.level, "module": h.module, "text": h.text })).collect::<Vec<_>>(),
         "versions": reading.versions.iter().map(|(name, sw, hw, sn)| json!({ "name": name, "sw": sw, "hw": hw, "sn": sn })).collect::<Vec<_>>(),

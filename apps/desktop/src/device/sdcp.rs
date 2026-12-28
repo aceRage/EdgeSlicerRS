@@ -206,6 +206,7 @@ impl Device for Sdcp {
             homed: None,
             slots: Vec::new(),
             withdraw: None,
+            panels: serde_json::Value::Null,
             camera: None,
             hms: Vec::new(),
             versions: Vec::new(),

@@ -122,9 +122,78 @@ pub struct Ams {
     /// (0 the main one, on the right of a printer with two; 1 the left).
     pub extruder: i64,
     pub trays: Vec<Tray>,
+    pub dry: Dry,
+    /// `humidity`: 1 the dampest, 5 the driest.
+    pub humidity: Option<i64>,
+    /// `humidity_raw`, in percent.
+    pub damp: Option<i64>,
+    /// `temp`, in °C.
+    pub temp: Option<f64>,
+}
+
+/// What an AMS says of its drying (AmsDrying.cpp `parse_dry_fields`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dry {
+    /// `info` bits 4-7: 0 off, 1 checking, 2 drying, 3 cooling, 4 stopping,
+    /// 5 an error, 6 cannot stop (heat out of control), 7 testing.
+    pub status: Option<i64>,
+    /// `info` bits 22-23: 1 heating, 2 dehumidifying.
+    pub part: i64,
+    /// `dry_time`: minutes left.
+    pub left: Option<i64>,
+    /// `dry_setting`: the filament, °C and hours it dries with.
+    pub filament: String,
+    pub degrees: Option<i64>,
+    pub hours: Option<i64>,
+    /// `dry_sf_reason`: why it cannot dry now.
+    pub reasons: Option<Vec<i64>>,
 }
 
 impl Ams {
+    /// The humidity, the temperature and the drying of a unit; of an AMS
+    /// 3H, which says them of its zones, the dampest one's.
+    fn read_drying(&mut self, unit: &Value) {
+        if let Some(info) = (unit["info"].as_str()).and_then(|v| i64::from_str_radix(v, 16).ok()) {
+            self.dry.status = Some((info >> 4) & 0xF);
+            self.dry.part = (info >> 22) & 0x3;
+        }
+        if let Some(v) = integer(&unit["dry_time"]) {
+            self.dry.left = Some(v);
+        }
+        if unit["dry_setting"].is_object() {
+            let set = &unit["dry_setting"];
+            if let Some(v) = text(&set["dry_filament"]) {
+                self.dry.filament = v;
+            }
+            self.dry.degrees = integer(&set["dry_temperature"]).or(self.dry.degrees);
+            self.dry.hours = integer(&set["dry_duration"]).or(self.dry.hours);
+        }
+        if let Some(list) = unit["dry_sf_reason"].as_array() {
+            self.dry.reasons = Some(list.iter().filter_map(integer).collect());
+        }
+        let zones = unit["zone_info"].as_array();
+        let said = if unit.get("humidity").is_some() || unit.get("humidity_raw").is_some() {
+            Some(unit)
+        } else {
+            (zones.into_iter().flatten()).max_by_key(|zone| {
+                (
+                    integer(&zone["humidity_raw"]).unwrap_or(-1),
+                    -integer(&zone["humidity"]).unwrap_or(5),
+                )
+            })
+        };
+        let Some(said) = said else {
+            return;
+        };
+        self.humidity = integer(&said["humidity"])
+            .filter(|v| (1..=5).contains(v))
+            .or(self.humidity);
+        self.damp = integer(&said["humidity_raw"]).or(self.damp);
+        self.temp = number(&unit["temp"])
+            .or_else(|| number(&said["temp"]))
+            .or(self.temp);
+    }
+
     /// `is_rack_ams`.
     pub fn is_rack(&self) -> bool {
         matches!(self.kind, RACK_A | RACK_B)
@@ -359,6 +428,19 @@ pub struct Machine {
     /// `support_user_preset`, `home_flag` bit 22 or `fun` bit 11: a slot
     /// can be set to a filament of the person's own.
     pub user_filaments: bool,
+    /// `insert_flag`, `power_on_flag`, `calibrate_remain_flag` (`home_flag`
+    /// bit 7) and AMS filament backup (`home_flag` bit 10); of the newer
+    /// reports `cfg` bits 0, 1, 18 and 19.
+    pub read_insert: Option<bool>,
+    pub read_start: Option<bool>,
+    pub read_remain: Option<bool>,
+    pub backup: Option<bool>,
+    /// `support_update_remain`, `support_filament_backup`.
+    pub has_remain: bool,
+    pub has_backup: bool,
+    /// `fun2` bit 5: an AMS dries when told from here
+    /// (`is_support_remote_dry`).
+    pub remote_dry: bool,
     /// Push reports read (`m_push_count`).
     pub reports: u64,
     /// The printer answered `get_version` (`module_vers`).
@@ -890,12 +972,45 @@ impl Machine {
                 .last()
                 .and_then(|c| c.to_digit(16))
                 .is_some_and(|d| d & 1 == 1);
+            // Bit 5, in the second digit from the right.
+            self.remote_dry = (digits.chars().rev().nth(1))
+                .and_then(|c| c.to_digit(16))
+                .is_some_and(|d| d & 2 == 2);
         }
         if ["cfg", "fun", "aux", "stat"]
             .iter()
             .all(|key| p.get(key).is_some())
         {
             self.newer = true;
+        }
+        for (key, flag) in [
+            ("support_update_remain", &mut self.has_remain),
+            ("support_filament_backup", &mut self.has_backup),
+        ] {
+            if let Some(v) = p[key].as_bool() {
+                *flag = v;
+            }
+        }
+        for (key, flag) in [
+            ("insert_flag", &mut self.read_insert),
+            ("power_on_flag", &mut self.read_start),
+            ("calibrate_remain_flag", &mut self.read_remain),
+        ] {
+            if let Some(v) = p["ams"][key].as_bool() {
+                *flag = Some(v);
+            }
+        }
+        if let Some(cfg) = p["cfg"].as_str().filter(|_| self.newer)
+            && let Ok(bits) = u64::from_str_radix(cfg.trim().trim_start_matches("0x"), 16)
+        {
+            let on = |at: u32| Some((bits >> at) & 1 == 1);
+            self.read_insert = on(0);
+            self.read_start = on(1);
+            self.read_remain = on(18);
+            self.backup = on(19);
+        } else if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0 && !self.newer) {
+            self.read_remain = Some((v >> 7) & 1 == 1);
+            self.backup = Some((v >> 10) & 1 == 1);
         }
         if let Some(v) = integer(&p["ams_status"]) {
             self.ams_status = Some((v >> 8) & 0xFF);
@@ -1207,6 +1322,7 @@ impl Machine {
             let ams = &mut self.ams[index];
             ams.kind = kind;
             ams.extruder = nozzle;
+            ams.read_drying(unit);
             if let Some(bits) = ams_bits
                 && let Some(at) = unit_bit(kind, id_number)
             {
