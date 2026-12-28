@@ -70,7 +70,7 @@ fn every_language_has_its_table_and_reads_it() {
 #[test]
 fn a_translation_is_found_with_its_context_and_its_plural() {
     let german = catalog(find("de_DE").unwrap());
-    assert_eq!(german.tr("Advanced"), "Erweitert");
+    assert_eq!(german.tr("Lay on face"), "Auf Fläche legen");
     // "Top" of the layers (msgctxt "Layers").
     assert_ne!(german.trc("Layers", "Top"), "Top");
     assert_eq!(german.trc("No such context", "Top"), "Top");
@@ -474,13 +474,15 @@ fn every_word_shown_is_a_message_id_or_listed() {
             !ids.contains(words),
             "wording.txt: {words:?} is a message id now; pass it through t or tr"
         );
-        // As a script or the session may write it: a new line as `\n`, an
+        // As a script or the session may write it: a backslash twice, a new
+        // line as `\n`, an
         // apostrophe as `\'`, a double quote as `\"`.
-        let written = words.replace('\n', "\\n");
+        let written = words.replace('\\', "\\\\").replace('\n', "\\n");
         let quoted = written.replace('\'', "\\'");
         let double = written.replace('"', "\\\"");
+        let html = words.replace('<', "&lt;").replace('>', "&gt;");
         assert!(
-            [words.as_str(), &written, &quoted, &double]
+            [words.as_str(), &written, &quoted, &double, &html]
                 .iter()
                 .any(|form| everything.contains(form)),
             "wording.txt: {words:?} is shown nowhere any more"

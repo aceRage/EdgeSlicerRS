@@ -207,7 +207,7 @@ is `p.warn` (`--warn`).
 <label class="switch">Advance <input type="checkbox" role="switch"></label>
 ```
 
-Two states of one thing that take effect at once ("Advance", which the
+Two states of one thing that take effect at once ("Advanced", which the
 `en` catalog shows as "Advanced"): a tick box drawn as a track with a
 knob, the accent when on. Its word comes first, as the C++ has it. A tick box stays a tick box wherever a setting is on or off.
 
@@ -361,7 +361,7 @@ to `clamp(340px, 30vw, 520px)` while they are open (`#plater.presets-open`);
 the status line and the profiles folder stay under them. Its head
 (`#preset-head`): the way back (`button.icon.tool`, a chevron, "Back to the
 sidebar [Esc]"), the title in `--size-title` with the preset's name under
-it cut with an ellipsis, the reset-all arrow and "Advance". For a filament,
+it cut with an ellipsis, the reset-all arrow and "Advanced". For a filament,
 `#preset-filaments` holds a numbered swatch for each filament
 (`aria-pressed` on the one shown, ringed in the accent). Then the search
 and the tabs (`.tabs.pages`, as the Process section's). All of that is

@@ -248,7 +248,7 @@ not yet: a vendor's system profile is not imported
 not yet: filament presets a profile update took away are not brought back
 # The menu bar in a browser (index.html, menu.js), and "About".
 Menu bar
-EdgeSlicerRS: a slicer for EdgeSlicer, written anew in Rust. It follows the C++ EdgeSlicer it is built beside, 2.4.9.14.
+EdgeSlicerRS: a slicer for EdgeSlicer, written anew in Rust. It follows the C++ EdgeSlicer it is built beside, 2.4.9.15.
 Licence: AGPL-3.0.
 Export the STL as (a full path)
 Path of the folder to export the STL files to
@@ -413,3 +413,7 @@ Unknown filament: the generic preset is used
 "Sync" keeps %s
 Filaments synced from the AMS of %s.
 The printer has a %s mm nozzle, and no preset of its model for that size can be put in place of the one chosen. Choose the printer preset by hand.
+# What the reference said of a file's name until 2.4.9.15, whose upload
+# dialog takes such characters out by itself: this one still asks.
+The filename '%s' contains special characters (#, *, ;, \, /, :, ", <, >, or |) which may cause issues.Do you wish to continue?
+Please do not include the special characters #, *, ;, \, /, :, ", <, >, or | in filenames.

@@ -3196,7 +3196,10 @@ mod tests {
         );
         assert_eq!(answer["language"], "de_DE");
         assert_eq!(answer["catalog"], "de");
-        assert_eq!(answer["table"]["messages"]["Advanced"], "Erweitert");
+        assert_eq!(
+            answer["table"]["messages"]["Lay on face"],
+            "Auf Fläche legen"
+        );
         let names: Vec<&str> = answer["languages"]
             .as_array()
             .unwrap()
