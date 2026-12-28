@@ -3893,7 +3893,12 @@ parts, supports, object by object) the filament is the reference's to 0.05 %
 (0.5 % where paint splits an object, whose walls along a colour border run
 a little differently, as with one size), and so
 are the width and height of each tool's lines and the time of each layer
-(0.3 s; 1.5 s with paint). The H3C and P3C have one extruder,
+(0.3 s; 1.5 s with paint). Where the H2C's two sides have nozzles of
+different sizes or processes, an automatic filament map is made before
+the walls are laid, as on the H2D (below), with the rack pins as limits;
+where a pin could go to either side, a map with one nozzle size on the rack
+is taken if there is one, and two sizes there are printed with the warning.
+The H3C and P3C have one extruder,
 each hotend of whose rack keeps its filament and counts as an extruder
 (`Settings::hotends_as_extruders`): only a hotend that has to take another
 filament is flushed, one put away rams nothing and may cool on its way over
@@ -4061,7 +4066,11 @@ process for every nozzle, which shares them out, and then as if they were
 put there by hand, to the same G-code. (The reference slices once, with the
 process of the nozzle of each filament's own number, whichever prints it: a
 filament on the 0.4 mm nozzle is laid 0.62 mm wide for the 0.6 beside it.)
-With a rack of nozzles this is not done, and that is said. Values for single
+So it is on the H2C, by the sizes of its rack and what is pinned to them:
+on 40 plates (left and right nozzles of 0.4 and 0.6 mm either way round, or
+alike with a pin to another size; 2 to 4 filaments, by layer and object by
+object; pins to one size, to two, or to one both sides have) every map,
+nozzle and tool change is the reference's. Values for single
 nozzles go the same way (`crates/edge-engine/src/nozzle_values.rs`): a
 filament's own for a nozzle size, a flow or a tool (`filament_nozzle_variants`,
 "0.6: nozzle_temperature=230 | T2: …"; "Values per nozzle" on the filament's

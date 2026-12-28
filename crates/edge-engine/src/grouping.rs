@@ -284,6 +284,7 @@ pub(crate) fn group(
     usage: &Printing,
 ) -> Result<Grouped, Failure> {
     let mut settings = merged(settings);
+    let before_the_walls = crate::nozzle_process::true_sizes(&mut settings);
     // A rack pin on an automatic map: the pinned filament's extruder one
     // that can take its pin (`crate::rack::settle_automatic`, done before
     // the walls are laid too; it changes nothing a second time).
@@ -403,6 +404,10 @@ pub(crate) fn group(
             if by_plate_map && machine.extruders == 2 && !hand {
                 crate::side_pins::over_map(settings, &used, &mut map);
             }
+            if mode == Mode::Manual {
+                let master = machine.master_extruder;
+                map = whole_manual_map(map, filament_count, &used, master, machine.extruders);
+            }
             // Objects one after another on an automatic map (RULE.md): the
             // pin bars of P and P2 over the plate's map, and every used
             // filament barred from its extruder there moved to the lowest
@@ -422,10 +427,6 @@ pub(crate) fn group(
                         *entry = free as i32 + 1;
                     }
                 }
-            }
-            if mode == Mode::Manual {
-                let master = machine.master_extruder;
-                map = whole_manual_map(map, filament_count, &used, master, machine.extruders);
             }
             // A rack pin and a side pin that ask for different nozzles.
             if by_plate_map && machine.extruders == 2 && !hand {
@@ -453,13 +454,51 @@ pub(crate) fn group(
             }
             crate::rack::check_thick(settings, &grouping.result)?;
             crate::rack::check_kinds(settings, &grouping.result)?;
-            crate::rack::check(settings, &grouping.result)?;
+            // Nothing is cut yet for the map that is only made here.
+            if !before_the_walls {
+                crate::rack::check(settings, &grouping.result)?;
+            }
         }
         Ok(grouping)
     };
     let mut grouping = grouped(&input)?;
     if let Some(first) = &grouping
-        && let Some(again) = steered(settings, &machine, &input, &barred.demands, first, &grouped)?
+        && let Some(again) = steered(
+            settings,
+            &machine,
+            &input,
+            &barred.demands,
+            first,
+            &grouped,
+            before_the_walls,
+        )?
+    {
+        grouping = Some(again);
+    }
+    if before_the_walls
+        && let Some(first) = &grouping
+        && let Some(again) = one_size_on_the_rack(
+            settings,
+            &used,
+            &input,
+            first,
+            &|input| {
+                let Some(first) = grouped(input)? else {
+                    return Ok(None);
+                };
+                let again = steered(
+                    settings,
+                    &machine,
+                    input,
+                    &barred.demands,
+                    &first,
+                    &grouped,
+                    true,
+                )?;
+                Ok(Some(again.unwrap_or(first)))
+            },
+            &barred.demands,
+        )
     {
         grouping = Some(again);
     }
@@ -474,6 +513,70 @@ pub(crate) fn group(
     })
 }
 
+/// Another grouping where `first` leaves filaments of two sizes on one
+/// extruder's rack beside a rack pin: one with a single size there, tried
+/// size by size in the order of the filaments, the others kept off the
+/// extruder (FilamentMapDecision.cpp `decide_filament_map`). The grouping
+/// itself knows nothing of sizes, and a filament pinned to a size both
+/// extruders have may go to either (rule P2 bars only what a pin with one
+/// extruder to go to decides). None where no such map can be made, or it
+/// leaves more lines out of reach: the plate is then printed with two
+/// sizes, with a warning (`crate::rack::two_sizes_on_one_rack`).
+fn one_size_on_the_rack(
+    settings: &Settings,
+    used: &[u32],
+    input: &Input,
+    first: &edge_group::Grouping,
+    regroup: &dyn Fn(&Input) -> Result<Option<edge_group::Grouping>, Failure>,
+    demands: &[crate::reach::Demand],
+) -> Option<edge_group::Grouping> {
+    let extruders = input.geometric.len();
+    if input.mode == Mode::Manual || extruders != 2 || !crate::rack::any_pins_of(settings, used) {
+        return None;
+    }
+    let sizes = |map: &[i32], extruder: usize| {
+        let on = |filament: u32| map.get(filament as usize) == Some(&(extruder as i32 + 1));
+        let mut sizes: Vec<f64> = Vec::new();
+        for (_, size) in crate::rack::sizes_on(settings, used, extruder, on) {
+            if !sizes.iter().any(|known| crate::rack::same(*known, size)) {
+                sizes.push(size);
+            }
+        }
+        sizes
+    };
+    let missed = |map: &[i32]| demands.iter().filter(|own| !own.met(map)).count();
+    let mut best: Option<edge_group::Grouping> = None;
+    for extruder in 0..extruders {
+        let map = &best.as_ref().unwrap_or(first).filament_map;
+        let found = sizes(map, extruder);
+        if found.len() < 2 {
+            continue;
+        }
+        let one = found.into_iter().find_map(|size| {
+            let others: BTreeSet<i32> = crate::rack::sizes_on(settings, used, extruder, |_| true)
+                .into_iter()
+                .filter(|(_, other)| !crate::rack::same(size, *other))
+                .map(|(filament, _)| filament as i32)
+                .collect();
+            // Only filaments the other extruder can take.
+            if (others.difference(&input.geometric[extruder]))
+                .any(|filament| input.geometric[1 - extruder].contains(filament))
+            {
+                return None;
+            }
+            let mut limited = input.clone();
+            limited.geometric[extruder].extend(others);
+            // One that cannot be made: a pin holds a filament there.
+            let other = regroup(&limited).ok().flatten()?;
+            (sizes(&other.filament_map, extruder).len() < 2
+                && missed(&other.filament_map) <= missed(map))
+            .then_some(other)
+        });
+        best = one.or(best);
+    }
+    best
+}
+
 /// An automatic grouping that leaves a brim out of reach of every filament
 /// that may lay it, made again, once, with those brims' filaments kept off the
 /// nozzles that do not reach them (ToolOrdering.cpp `steer_grouping_to_reach`):
@@ -486,11 +589,13 @@ fn steered(
     demands: &[crate::reach::Demand],
     first: &edge_group::Grouping,
     regroup: &dyn Fn(&Input) -> Result<Option<edge_group::Grouping>, Failure>,
+    before_the_walls: bool,
 ) -> Result<Option<edge_group::Grouping>, Failure> {
     // Two nozzle sizes: the lines were cut for the nozzle the map gave, so
-    // nothing here may move a filament.
+    // nothing here may move a filament, unless the map is still to be made.
     let sizes = numbers(settings, "nozzle_diameter")?;
     let one_size = sizes.len() == 2 && (sizes[0] - sizes[1]).abs() <= 1e-4;
+    let one_size = one_size || before_the_walls;
     if input.mode == Mode::Manual || machine.extruders != 2 || !one_size {
         return Ok(None);
     }
@@ -1150,6 +1255,11 @@ mod tests {
         // and filament 2 moved off the right to the left.
         let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, true, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1, 1]);
+        // So is a filament the plate's map has no entry for yet.
+        let mut short = rack.clone();
+        short.insert("filament_map", many(&["2", "1"]));
+        let grouped = group(&short, vec![vec![0, 1, 2]; 3], &NONE, None, true, &[]).unwrap();
+        assert_eq!(grouped.grouping.unwrap().filament_map, [2, 1, 1]);
         // ... where the moved map is checked for reach (review change R1):
         // filament 1, moved right (x 25-350), prints a part at x 10-50.
         let part = |x: f64| vec![[x, 100.0], [x + 40.0, 100.0], [x + 40.0, 120.0], [x, 120.0]];
@@ -1166,6 +1276,8 @@ mod tests {
             ),
             "{said}"
         );
+        // Its pin holds it there: the other nozzle is no way out.
+        assert!(said.contains("or remove the filament's rack nozzle size."));
         // So is a map set by hand, one after another or not, as the
         // reference checks it; one that keeps the part left is taken.
         let mut manual = rack.clone();
@@ -1227,6 +1339,50 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(said.contains("but no extruder has one"), "{said}");
+    }
+
+    /// Before the walls are laid an automatic map goes by the sizes the
+    /// nozzles really have: a 0.4 on the left, a rack of 0.6 and 0.4 on the
+    /// right. Whichever filament is pinned to 0.4, which either side has,
+    /// the right is left with one size (FilamentMapDecision.cpp
+    /// `decide_filament_map`); kept there by a slot, the two sizes stay, as
+    /// one filament has to go left.
+    #[test]
+    fn one_nozzle_size_is_left_on_the_rack_where_it_can_be() {
+        let mut rack = h2d();
+        for (key, values) in [
+            ("nozzle_diameter", &["0.4", "0.4"][..]),
+            ("filament_nozzles_true_sizes", &["0.4", "0.6"]),
+            ("extruder_max_nozzle_count", &["1", "6"]),
+            ("extruder_rack_nozzle_diameter", &["", "0.4,0.4"]),
+            ("extruder_rack_nozzle_override", &["", "0.6,0.6,0.4,0.4"]),
+            ("filament_colour", &["#FFFFFF", "#202020", "#C12E1F"]),
+            ("filament_diameter", &["1.75", "1.75", "1.75"]),
+            (
+                "flush_volumes_matrix",
+                &["0", "199", "199", "639", "0", "199", "639", "639", "0"],
+            ),
+        ] {
+            rack.insert(key, many(values));
+        }
+        let mut on_the_right = 0;
+        for pinned in 0..3 {
+            let mut pins = ["0"; 3];
+            pins[pinned] = "0.4";
+            rack.insert("filament_rack_nozzle_diameter", many(&pins));
+            let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, false, &[]).unwrap();
+            let grouping = grouped.grouping.unwrap();
+            let sizes: BTreeSet<String> = (grouping.result.nozzle_map().iter())
+                .map(|place| &grouping.result.nozzles[*place as usize])
+                .filter(|nozzle| nozzle.extruder_id == 1)
+                .map(|nozzle| nozzle.diameter.clone())
+                .collect();
+            assert_eq!(sizes.len(), 1, "{pinned}: {:?}", grouping.filament_map);
+            on_the_right += (grouping.filament_map.iter())
+                .filter(|extruder| **extruder == 2)
+                .count();
+        }
+        assert!(on_the_right >= 3);
     }
 
     /// Copies printed one after another take the plate's own map, the

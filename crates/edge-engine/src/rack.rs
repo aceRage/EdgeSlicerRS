@@ -581,6 +581,30 @@ pub(crate) fn any_pins(settings: &Settings) -> bool {
             .any(|pin| *pin > 0.0)
 }
 
+/// Whether one of the filaments `used` (from 0) is pinned.
+pub(crate) fn any_pins_of(settings: &Settings, used: &[u32]) -> bool {
+    let sizes = numbers(settings, "filament_rack_nozzle_diameter");
+    (used.iter().map(|filament| *filament as usize)).any(|filament| {
+        slot_pin(settings, filament) > 0 || sizes.get(filament).is_some_and(|pin| *pin > 0.0)
+    })
+}
+
+/// The filaments (from 0) whose pin only one extruder can take
+/// (`tied_to_rack_nozzle`).
+pub(crate) fn tied(settings: &Settings) -> std::collections::BTreeSet<usize> {
+    let racks = racks(settings);
+    let filaments = settings
+        .texts("filament_diameter")
+        .map_or(0, <[String]>::len);
+    let one = |filament: &usize| {
+        pin_extruders(settings, &racks, *filament).is_some_and(|can| can.len() == 1)
+    };
+    match racks.iter().all(Vec::is_empty) {
+        true => Default::default(),
+        false => (0..filaments).filter(one).collect(),
+    }
+}
+
 /// The size of nozzle `filament` (from 0) prints with
 /// (`nozzle_diameter_for_filament`): its extruder's, or the rack size it is
 /// pinned to where its extruder's rack has one.
@@ -930,17 +954,14 @@ pub(crate) fn settle_automatic(settings: &mut Settings) {
 }
 
 /// Rule P's errors before the grouping, for the filaments the plate prints
-/// (`used`, from 0) on an automatic map (RULE.md E1), and what this engine
-/// cannot do besides: a pin to a size other than its extruder's own that
-/// more than one extruder could take (the process its walls are laid with
-/// would be settled only by the grouping; no printer this is done for has
-/// two racks).
+/// (`used`, from 0) on an automatic map (RULE.md E1). A pin more than one
+/// extruder can take is settled by the grouping before the walls are laid
+/// (`crate::nozzle_process`, "sliced twice").
 pub(crate) fn check_automatic(settings: &Settings, used: &[u32]) -> Result<(), Failure> {
     let racks = racks(settings);
     if !automatic(settings) || racks.iter().all(Vec::is_empty) || racks.len() < 2 {
         return Ok(());
     }
-    let nozzles = numbers(settings, "nozzle_diameter");
     for filament in used {
         let f = *filament as usize;
         let Some(allowed) = pin_extruders(settings, &racks, f) else {
@@ -961,21 +982,31 @@ pub(crate) fn check_automatic(settings: &Settings, used: &[u32]) -> Result<(), F
             )
             .into());
         }
-        let pin = size_pin(settings, &racks, f);
-        let own = |e: usize| nozzles.get(e).copied().unwrap_or(0.0);
-        if allowed.len() > 1 && allowed.iter().any(|e| !same(own(*e), pin)) {
-            return Err(format!(
-                "Filament {} is pinned to a {} mm rack nozzle, which more than one extruder has, \
-                 on an automatic filament map: which process its walls are laid with would only \
-                 be settled by the grouping; set the filaments' nozzles by hand (Manual); no \
-                 G-code was written",
-                f + 1,
-                size_text(pin)
-            )
-            .into());
-        }
     }
     Ok(())
+}
+
+/// The size each of the filaments `used` (from 0) prints with on `extruder`
+/// where `on` puts it there: the one it is pinned to, else the extruder's
+/// own (ToolSlots.cpp `rack_sizes_on_extruder`). None without a rack.
+pub(crate) fn sizes_on(
+    settings: &Settings,
+    used: &[u32],
+    extruder: usize,
+    on: impl Fn(u32) -> bool,
+) -> Vec<(u32, f64)> {
+    let racks = racks(settings);
+    let own = numbers(settings, "nozzle_diameter");
+    let (Some(own), Some(false)) = (own.get(extruder), racks.get(extruder).map(Vec::is_empty))
+    else {
+        return Vec::new();
+    };
+    (used.iter().copied().filter(|filament| on(*filament)))
+        .map(|filament| {
+            let pin = size_pin(settings, &racks, filament as usize);
+            (filament, if pin > 0.0 { pin } else { *own })
+        })
+        .collect()
 }
 
 /// Rules P and P2 in the grouping (work/cppfix/pin/RULE.md): for each

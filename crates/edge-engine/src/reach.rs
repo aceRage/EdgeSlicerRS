@@ -47,6 +47,10 @@ pub(crate) struct Reach {
     areas: Vec<Vec<[f64; 2]>>,
     /// Its height, the printer's for one of no limit of its own.
     heights: Vec<f64>,
+    /// The filaments (from 0) whose rack pin only one extruder can take:
+    /// giving them to the other is no way out (ToolSlots.cpp
+    /// `tied_to_rack_nozzle`).
+    tied: BTreeSet<usize>,
 }
 
 /// How far the middle of a line of a skirt, brim or support may lie outside
@@ -271,7 +275,11 @@ impl Reach {
             .collect();
         let alike = areas.iter().all(|area| *area == areas[0])
             && heights.iter().all(|h| (h - heights[0]).abs() < 1e-6);
-        Ok((!alike).then_some(Self { areas, heights }))
+        Ok((!alike).then(|| Self {
+            areas,
+            heights,
+            tied: crate::rack::tied(settings),
+        }))
     }
 
     /// [`Reach::of`] a printer with a head for each filament, three of them
@@ -656,11 +664,14 @@ impl Reach {
             )
             .into();
         }
+        let or = match self.tied.contains(&filament) {
+            true => "remove the filament's rack nozzle size",
+            false => "assign the filament to the other nozzle",
+        };
         format!(
             "Filament {} is assigned to the {name} nozzle, but {what} is outside what that nozzle \
              can reach (X:{x0:.0}-{x1:.0}, Y:{y0:.0}-{y1:.0}, Z:0-{:.0}). Move the object into the \
-             area the {name} nozzle reaches, or assign the filament to the other nozzle.; no \
-             G-code was written",
+             area the {name} nozzle reaches, or {or}.; no G-code was written",
             filament + 1,
             self.heights[extruder],
         )
