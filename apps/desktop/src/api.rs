@@ -248,6 +248,9 @@ struct Project {
     /// The values of its file that were put to the installed presets' when
     /// it was opened, until they are kept or it is opened anew.
     put_back: Option<older_projects::PutBack>,
+    /// Whether to say that it asks for the minimum layer time pause, which
+    /// is no more; until that is put aside.
+    removed_pause: bool,
     /// The process settings the last change of printer took along.
     taken: printers::taken::Taken,
     /// The bed its model is laid out for: the printer's, from when it is
@@ -711,6 +714,7 @@ impl Project {
             dropped: Vec::new(),
             replaced: None,
             put_back: None,
+            removed_pause: false,
             taken: printers::taken::Taken::default(),
             bed: None,
         }
@@ -875,6 +879,7 @@ impl Project {
                 .count(),
             // What was put to the presets' values as it was opened.
             "put_back": self.put_back.as_ref().map(older_projects::PutBack::said),
+            "removed_pause": self.removed_pause.then(older_projects::removed_pause),
         })
     }
 
@@ -1572,6 +1577,7 @@ impl Session {
             }
             "unsaved" => Ok(self.unsaved()),
             "project_keep_values" => self.keep_values(args),
+            "project_removed_pause_seen" => self.removed_pause_seen(args),
             "project_set" => {
                 let before = {
                     let state = lock(&self.state);
@@ -1881,6 +1887,7 @@ impl Session {
         // Only for a person looking at it, who is told and can keep them.
         let told = args.get("brought").is_some()
             || args.get("questions").and_then(Value::as_bool) == Some(true);
+        let removed_pause = told && model.asks_for_the_removed_pause();
         let (model, put_back) = match told {
             true => self.caught_up(model),
             false => (model, None),
@@ -1900,6 +1907,7 @@ impl Session {
         state.projects[at].load(file);
         let id = state.projects[at].id;
         state.projects[at].put_back = put_back;
+        state.projects[at].removed_pause = removed_pause;
         if changed {
             state.projects[at].opened = None;
         }
