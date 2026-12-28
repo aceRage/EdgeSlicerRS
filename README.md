@@ -183,10 +183,12 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   G-code file", which writes the file the command line writes, or
   "Print", which sends those same bytes to the printer ("Upload" or
   "Upload and Print", and the "Print host upload queue").
-- **Sending to a printer**: "Connect to printer" on the Printer card sets
-  where the printer is ("Host Type", "Hostname, IP or URL", "Device UI",
-  "API Key / Password", "HTTPS CA File", "Test"), kept for that printer
-  preset in the app's data folder, the key in a file of its own. Built:
+- **Sending to a printer**: "Connect to printer" on the Printer card lists
+  the printers of that model ("Devices": "Add", "Edit", "Remove", "Test")
+  and sets where each is ("Host Type", "Hostname, IP or URL", "Device UI",
+  "API Key / Password", "HTTPS CA File"), kept for the model in the
+  app's data folder, the key in the store the Bambu codes are in (below).
+  "Printer:" on Device and in the send dialog picks among them. Built:
   OctoPrint's API ("Octo/Klipper"), a Snapmaker U1 over its Moonraker,
   and the Elegoo Centauri Carbon ("Elegoo Link"); `src/hosts/`, with a
   mock of each printer in the tests. Nothing is asked of a printer
