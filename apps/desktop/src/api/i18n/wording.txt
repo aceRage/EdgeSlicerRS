@@ -2308,3 +2308,11 @@ Unknown filament: the generic preset is used
 "Sync" keeps %s
 Filaments synced from the AMS of %s.
 The printer selected on the Device page (%s) is not a %s. Select that printer on the Device page, or select its printer profile here, then sync again.
+No printer is connected, or it has not reported its nozzles yet. Connect the printer on the Device page, then sync again.
+The printer did not report its nozzle sizes.
+The printer has a %s mm nozzle, and no preset of its model for that size can be put in place of the one chosen. Choose the printer preset by hand.
+Nozzle sizes in this project: %s mm.
+Rack of extruder %d: %s mm (slot 1 is the mounted nozzle).
+Rack of extruder %d: %s mm (slots in rack order).
+Sync nozzle sizes
+Synchronize nozzle information

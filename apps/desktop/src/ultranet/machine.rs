@@ -179,7 +179,7 @@ pub struct Nozzle {
 }
 
 impl Nozzle {
-    fn on_rack(&self) -> bool {
+    pub fn on_rack(&self) -> bool {
         (self.id >> 4) & 0xF == 1 || self.addr.is_some()
     }
 
@@ -202,7 +202,8 @@ impl Nozzle {
         }
     }
 
-    fn place(&self) -> i64 {
+    /// Its place in the rack, from 0.
+    pub fn place(&self) -> i64 {
         self.addr.unwrap_or(self.id & 0xF)
     }
 
