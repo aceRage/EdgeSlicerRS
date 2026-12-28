@@ -1246,7 +1246,7 @@ fn a_racks_nozzles_are_set_and_filaments_pinned_to_them() {
     assert_eq!(shown(&session, id)["tiles"][0]["rack"], Value::Null);
     assert_eq!(
         rack(&session),
-        json!({ "holds": 6, "sizes": vec!["0.4"; 6], "kinds": vec!["Standard"; 6], "takes": ["Standard", "High Flow"] })
+        json!({ "holds": 6, "sizes": vec!["0.4"; 6], "kinds": vec!["Standard"; 6], "takes": ["Standard", "High Flow"], "filaments": [[], [], [], [], [], []] })
     );
     let set = |args: Value| {
         let mut args = args;
@@ -1357,6 +1357,8 @@ fn a_rack_of_two_flows_is_set_and_filaments_kept_to_one() {
     assert!(high.contains("; filament_volume_type = high_flow"));
     let kept = json!({ "size": "", "slot": 0, "kind": "High Flow" });
     assert_eq!(shown(&session, id)["pins"][0], kept);
+    let on = |session: &Arc<Session>| shown(session, id)["tiles"][1]["rack"]["filaments"].clone();
+    assert_eq!(on(&session), json!([[], [], [1]]));
 
     let file = dir.path().join("rack.3mf");
     let args = json!({ "project": id, "path": file, "accept": true });
@@ -1369,9 +1371,29 @@ fn a_rack_of_two_flows_is_set_and_filaments_kept_to_one() {
 
     let usual = told(json!({ "kind": "Standard" }), "usual.gcode");
     assert!(usual.contains("; filament_volume_type = standard"));
+    // Which of the two is for the slice to say.
+    assert_eq!(on(&session), json!([[], [], []]));
     let slot = told(json!({ "slot": 3 }), "slot.gcode");
     assert!(slot.contains("; filament_volume_type = high_flow"));
+    assert_eq!(on(&session), json!([[], [], [1]]));
     assert_eq!(shown(&session, id)["pins"][0]["kind"], "");
+
+    // The extruder's own flow is that of its first nozzle of its size.
+    let args =
+        json!({ "project": id, "nozzle": 2, "rack": ["0.6", "0.4:High Flow", "0.4:Standard"] });
+    ask(&session, "nozzle_set", args);
+    let tile = shown(&session, id)["tiles"][1].clone();
+    assert_eq!(tile["flow"], "High Flow");
+    assert_eq!(
+        tile["rack"]["kinds"],
+        json!(["Standard", "High Flow", "Standard"])
+    );
+    let again = json!({ "project": id, "nozzle": 2, "rack": ["0.4"] });
+    ask(&session, "nozzle_set", again);
+    assert_eq!(
+        shown(&session, id)["tiles"][1]["rack"]["kinds"],
+        json!(["High Flow"])
+    );
 }
 
 /// One extruder with a rack, the H3C's: its places are shown and set, the
@@ -1402,7 +1424,8 @@ fn one_extruders_rack_is_set_and_filaments_go_on_its_places() {
     let mut kinds = vec!["Standard"; 9];
     kinds[7] = "TPU285";
     let takes = json!(["Standard", "High Flow"]);
-    let usual = json!({ "holds": 9, "sizes": vec!["0.4"; 9], "kinds": kinds, "takes": takes });
+    let none = vec![Vec::<usize>::new(); 9];
+    let usual = json!({ "holds": 9, "sizes": vec!["0.4"; 9], "kinds": kinds, "takes": takes, "filaments": none });
     assert_eq!(now["tiles"][0]["rack"], usual);
 
     for wrong in [
@@ -1414,7 +1437,8 @@ fn one_extruders_rack_is_set_and_filaments_go_on_its_places() {
         assert!(rack_of(wrong.clone()).is_err(), "{wrong}");
     }
     rack_of(json!({ "nozzle": 1, "rack": ["0.4", "0.6", "0.4:TPU285"] })).unwrap();
-    let set = json!({ "holds": 9, "sizes": ["0.4", "0.6", "0.4"], "kinds": ["Standard", "Standard", "TPU285"], "takes": takes });
+    // The filaments print from the one place of the printer's size.
+    let mut set = json!({ "holds": 9, "sizes": ["0.4", "0.6", "0.4"], "kinds": ["Standard", "Standard", "TPU285"], "takes": takes, "filaments": [[1, 2, 3, 4], [], []] });
     assert_eq!(shown(&session, id)["tiles"][0]["rack"], set);
 
     let pin = |place: Value| {
@@ -1445,6 +1469,7 @@ fn one_extruders_rack_is_set_and_filaments_go_on_its_places() {
     let fresh = self::session(&dir.path().join("other"));
     let read = ask(&fresh, "project_open", json!({ "path": file }))["id"].as_u64();
     let read = shown(&fresh, read.unwrap());
+    set["filaments"] = json!([[2, 3, 4], [1], []]);
     assert_eq!(read["tiles"][0]["rack"], set);
     assert_eq!(read["pins"][0], pinned);
 

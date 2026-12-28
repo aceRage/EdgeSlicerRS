@@ -433,12 +433,7 @@ impl Session {
                     (None, _) => format!("{}:{}", shown(first.size), set.flows[nozzle]),
                 })
                 .collect();
-            Self::rack_put(&mut next, &set, &basis, nozzle, &json!(places))?;
-            set.racks = next.racks.clone().unwrap_or_default();
-            set.racks.resize(set.preset.len(), String::new());
-            if let Some(own) = &next.sizes {
-                set.own.clone_from(own);
-            }
+            Self::rack_put(&mut next, &mut set, &basis, nozzle, &json!(places), true)?;
         }
         self.nozzles_fit(id, &choices, &basis, next, &set)?;
         Ok(())

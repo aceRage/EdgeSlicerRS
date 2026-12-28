@@ -175,6 +175,40 @@ fn a_slot_that_feeds_another_kind_of_nozzle_is_warned_of() {
     }
 }
 
+/// In a project whose rack holds both kinds, a filament set to no place is
+/// checked by the nozzle the slice put it on.
+#[test]
+fn a_mixed_racks_filament_goes_by_the_nozzle_it_was_sliced_for() {
+    let mut report = samples::h3c();
+    report["device"]["nozzle"]["info"][1]["type"] = json!("HH01");
+    let (_mock, probe) = with("N10", report);
+    let project = probe.sliced_for(H3C, PLA);
+    probe.ask(
+        "nozzle_set",
+        json!({ "project": project, "nozzle": 1, "rack": ["0.4", "0.4", "0.4:High Flow"] }),
+    );
+    for (kind, other) in [("High Flow", 28), ("Standard", 29)] {
+        probe.ask(
+            "filament_edit",
+            json!({ "project": project, "op": "nozzle", "filament": 1, "nozzle": 1, "kind": kind }),
+        );
+        probe.sliced_again(project);
+        for slot in [28, 29] {
+            let asked = probe.ask(
+                "bambu_send",
+                json!({ "project": project, "mapping": [slot] }),
+            );
+            assert_eq!(asked["confirm"]["blocking"], false, "{asked}");
+            let said = format!("feeds another kind of nozzle than the {kind} one");
+            assert_eq!(
+                asked["confirm"]["lines"].to_string().contains(&said),
+                slot == other,
+                "{kind} {slot}: {asked}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_printer_this_app_does_not_map_is_never_sent_to() {
     let refuses = |model: &str, report: Value, preset: &str, said: &str| {

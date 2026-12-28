@@ -965,8 +965,9 @@ impl Session {
         let own: Option<f64> = settings
             .texts("nozzle_diameter")
             .and_then(|all| all.first().and_then(|d| d.trim().parse().ok()));
-        // The flow of a filament set to no place: the rack's, where all its
-        // nozzles for 1.75 mm filament have the same.
+        // The flow of a filament set to no place, where the slice names no
+        // nozzle: the rack's, where all its nozzles for 1.75 mm filament
+        // have the same.
         let mut flows = (places.first().into_iter().flatten())
             .map(|place| place.kind)
             .filter(|kind| *kind != "TPU285");
@@ -978,9 +979,13 @@ impl Session {
                 (slots.get(*index)).is_some_and(|v| v.trim().parse::<f64>().is_ok_and(|v| v > 0.0))
             })
             .collect();
+        let printed = done.sliced.printed_nozzles();
         let rack_needs = used
             .iter()
             .map(|&index| {
+                // The nozzle the slice has it on; its place's kind is what
+                // it was laid for, in a rack of several.
+                let on = printed.iter().find(|nozzle| nozzle.filament == index);
                 let number = |all: &[String]| {
                     all.get(index)
                         .and_then(|v| v.trim().parse::<f64>().ok())
@@ -989,8 +994,12 @@ impl Session {
                 let place = number(&slots).and_then(|slot| places.first()?.get(slot as usize - 1));
                 (
                     number(&diameters).is_some_and(|d| d > 2.0),
-                    place.map(|p| p.size).or(number(&pins)).or(own),
-                    place.map(|p| p.kind).or(shared).map(str::to_owned),
+                    (on.map(|n| n.diameter).or(place.map(|p| p.size)))
+                        .or(number(&pins))
+                        .or(own),
+                    (on.map(|n| n.kind).or(place.map(|p| p.kind)))
+                        .or(shared)
+                        .map(str::to_owned),
                 )
             })
             .collect();
@@ -1042,7 +1051,7 @@ impl Session {
             sides: sides.filter(|_| extruders == 2),
             diameters,
             flows,
-            printed: done.sliced.printed_nozzles(),
+            printed,
             pinned,
         })
     }
