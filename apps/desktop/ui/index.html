@@ -698,6 +698,22 @@
   </form>
 </dialog>
 
+<!-- "Synchronize filament list from AMS": the project's filaments from a Bambu Lab printer's slots (Plater.cpp `sync_ams_list`). -->
+<dialog id="ams-sync-dialog" aria-labelledby="ams-title">
+  <form method="dialog">
+    <h2 id="ams-title"></h2>
+    <p id="ams-from" class="quiet"></p>
+    <p id="ams-ask"></p>
+    <table class="sync-map"><tbody id="ams-map"></tbody></table>
+    <p id="ams-warn" class="warn" hidden></p>
+    <div class="row end">
+      <button type="submit" value="cancel" id="ams-cancel"></button>
+      <button type="button" id="ams-all"></button>
+      <button type="submit" value="ok" class="primary" id="ams-ok"></button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Deleting a filament that is used: where, and what prints there then. -->
 <dialog id="filament-gone">
   <form method="dialog">

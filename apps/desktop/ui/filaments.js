@@ -220,6 +220,77 @@ const Filaments = (() => {
     say(t('Filament types and colors have been successfully synced from the printer.'));
   }
 
+  // ---- "Synchronize filament list from AMS" (Plater.cpp `sync_ams_list`) ----
+  //
+  // What the AMS of the Bambu Lab printer picked in Device holds, taken for
+  // the project's filaments. Shown before it is done: each slot and the
+  // preset it comes to, and the slots left out.
+
+  function amsDraw(answer) {
+    const again = answer.again;
+    $('ams-title').textContent = t('Sync filaments with AMS');
+    $('ams-from').textContent = answer.printer;
+    $('ams-ask').textContent = again
+      ? t('Already did a synchronization, do you want to sync only changes or resync all?')
+      : t('Sync filaments with AMS will drop all current selected filament presets and colors. Do you want to continue?');
+    const row = (slot, preset, note) => {
+      const chip = syncChip(slot.colour, slot.name);
+      if (slot.colours && slot.colours.length > 1) {
+        const step = 100 / slot.colours.length;
+        chip.querySelector('.swatch').style.background = `linear-gradient(90deg, ${slot.colours.map((colour, at) => `${plain(colour)} ${at * step}% ${(at + 1) * step}%`).join(', ')})`;
+      }
+      chip.title = slot.unit;
+      return el('tr', {}, el('td', {}, chip), el('td', { textContent: slot.type }), el('td', {}, preset, note ? el('div', { className: 'quiet', textContent: note }) : ''));
+    };
+    const note = (slot) => {
+      if (slot.stays) return t('No preset for it: the one there is stays');
+      if (slot.generic) return t('Unknown filament: the generic preset is used');
+      return again && slot.kept && slot.kept !== slot.preset ? fmt(t('"Sync" keeps %s'), slot.kept) : '';
+    };
+    $('ams-map').replaceChildren(
+      ...answer.slots.map((slot) => row(slot, slot.preset, note(slot))),
+      ...answer.left.map((slot) => {
+        const line = row({ ...slot, colour: '' }, t(slot.why), '');
+        line.className = 'quiet';
+        return line;
+      }),
+    );
+    $('ams-warn').hidden = !answer.unknowns;
+    $('ams-warn').textContent = t('There are some unknown filaments mapped to generic preset. Please update EdgeSlicer or restart EdgeSlicer to check if there is an update to system presets.');
+    $('ams-cancel').textContent = t('Cancel');
+    $('ams-all').hidden = !again;
+    $('ams-all').textContent = t('Resync');
+    $('ams-ok').textContent = again ? t('Sync') : t('Yes');
+  }
+
+  async function openAms() {
+    const project = state.project;
+    if (!project) return;
+    const answer = await call('ams_sync', { project: project.id });
+    if (answer.problem) {
+      await inform(t('Sync filaments with AMS'), answer.problem);
+      return;
+    }
+    amsDraw(answer);
+    const dialog = $('ams-sync-dialog');
+    let all = !answer.again;
+    const resync = () => { all = true; dialog.close('ok'); };
+    $('ams-all').addEventListener('click', resync);
+    try {
+      if (!(await modal(dialog))) return;
+    } finally {
+      $('ams-all').removeEventListener('click', resync);
+    }
+    if (!state.project || state.project.id !== project.id) return;
+    await edit({
+      op: 'sync',
+      override: true,
+      filaments: answer.slots.map((slot) => ({ preset: (!all && slot.kept) || slot.preset, colour: slot.colour, colours: slot.colours })),
+      ams: { dev_id: answer.dev_id, slots: answer.slots.map(({ name, id }) => ({ name, id })) },
+    });
+    say(fmt(t('Filaments synced from the AMS of %s.'), answer.printer));
+  }
+
   // ---- "Flushing volumes" (WipeTowerDialog.cpp `WipingDialog`) ----
   //
   // A box for each pair, from a filament (a row) to another (a column),
@@ -698,7 +769,7 @@ const Filaments = (() => {
     add.append(svg(PLUS));
     remove.append(svg(MINUS));
     $('filament-sync').append(svg(SYNC));
-    $('filament-sync').addEventListener('click', () => attempt(openSync));
+    $('filament-sync').addEventListener('click', () => attempt($('filament-sync').dataset.from === 'ams' ? openAms : openSync));
     for (const button of syncModes()) button.addEventListener('click', () => syncMode(button.dataset.mode === 'override'));
     $('sync-reset').addEventListener('click', () => { sync.mapping = sync.answer.mapping.slice(); syncDraw(); });
     add.addEventListener('click', () => attempt(() => edit({ op: 'add' })));

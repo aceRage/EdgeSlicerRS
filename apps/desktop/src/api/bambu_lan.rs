@@ -590,7 +590,7 @@ impl Session {
     }
 
     /// The printer models the reference knows (`resources/printers`).
-    fn bambu_models(&self) -> Vec<Model> {
+    pub(super) fn bambu_models(&self) -> Vec<Model> {
         let dir = lock(&self.state)
             .library
             .as_ref()
@@ -1927,3 +1927,7 @@ mod tests;
 #[cfg(test)]
 #[path = "bambu_rack_tests.rs"]
 mod rack_tests;
+
+#[cfg(test)]
+#[path = "ams_sync_tests.rs"]
+mod ams_sync_tests;

@@ -1481,7 +1481,8 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .menu button .swatch { margin-right: var(--space-2); vertical-align: -1px; }
 
 /* "Sync Filament Information": each filament and the toolhead it takes after. */
-#filament-sync-dialog { max-width: min(760px, 94vw); }
+#filament-sync-dialog, #ams-sync-dialog { max-width: min(760px, 94vw); }
+#ams-sync-dialog p { margin: 0 0 var(--space-2); }
 #filament-sync-dialog .segmented { display: flex; }
 #filament-sync-dialog .segmented > button { flex: 1; }
 .sync-map { border-collapse: collapse; width: 100%; }

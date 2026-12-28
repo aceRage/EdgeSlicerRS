@@ -15,6 +15,7 @@
 //! [`Session::call_bytes`], which is `call` in every other way.
 
 mod all_printers;
+mod ams_sync;
 mod arrange;
 mod bake;
 mod bambu_account;

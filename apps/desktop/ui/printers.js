@@ -113,9 +113,14 @@ function showPrinterBlock() {
   // The picture of the model the project is on, where it is known.
   const onModel = selected && selected.vendor && selected.model ? selected : null;
   showCover($('printer-cover'), onModel ? onModel.vendor : '', onModel ? onModel.model : '');
-  // The one printer whose toolheads say what they hold (Plater.cpp
-  // `m_bpButton_sync_filament`).
-  $('filament-sync').hidden = !(onModel && onModel.model === 'Snapmaker U1');
+  // The printers that say what they hold: a U1's toolheads, a Bambu Lab
+  // printer's AMS (Plater.cpp `update_filament_sync_button`).
+  const ams = Boolean(onModel && onModel.vendor === 'BBL');
+  const sync = $('filament-sync');
+  sync.hidden = !(ams || (onModel && onModel.model === 'Snapmaker U1'));
+  sync.dataset.from = ams ? 'ams' : 'heads';
+  sync.title = ams ? t('Synchronize filament list from AMS') : t('Sync Filament Information');
+  sync.setAttribute('aria-label', sync.title);
 
   // Nozzles: the sizes the model has presets for, which pick among them;
   // on a printer with several nozzles, each of them as the preset has it.

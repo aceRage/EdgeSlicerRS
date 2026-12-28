@@ -2302,3 +2302,9 @@ Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
 Slot %s feeds another kind of nozzle than the %s one its filament was sliced for.
 Nozzle rack
 In the extruder
+Unknown filament: name it on the printer first
+No preset of this printer is made for it
+Unknown filament: the generic preset is used
+"Sync" keeps %s
+Filaments synced from the AMS of %s.
+The printer selected on the Device page (%s) is not a %s. Select that printer on the Device page, or select its printer profile here, then sync again.
