@@ -8500,10 +8500,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     remarks.extend(beds.left_out_notes(&settings, names)?);
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
-    order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    order_notes.extend(crate::unfollowed::notes(&settings));
+    order_notes.extend(crate::unfollowed::even_notes(&settings, &tools));
     order_notes.extend(crate::object_values::notes(
         &valued,
-        print.even.is_some(),
+        (print.even).is_some_and(|even| !even.by_object && tools.len() == 1),
         names,
     )?);
     order_notes.append(&mut object_temperature.notes);

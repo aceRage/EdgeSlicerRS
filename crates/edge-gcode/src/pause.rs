@@ -171,6 +171,41 @@ impl Sites {
             .or_else(|| self.nearest_free(&beside, from))
     }
 
+    /// Where the head waits object by object: 10 mm off a corner or the
+    /// middle of a side of the copy being printed, the nearest of those the
+    /// head has room at beside the other copies and their `towers`, else the
+    /// one furthest from them (`wait_point_beside`).
+    pub fn beside(
+        &self,
+        copy: usize,
+        towers: &[[f64; 4]],
+        room: f64,
+        from: [f64; 2],
+    ) -> Option<[f64; 2]> {
+        let around = ring(inflated(*self.objects.get(copy)?, OBJECT_MARGIN));
+        let others = (self.objects.iter().enumerate())
+            .filter(|(at, _)| *at != copy)
+            .map(|(_, object)| object)
+            .chain(towers);
+        let off = |p: [f64; 2], b: &[f64; 4]| {
+            (p[0] - p[0].clamp(b[0], b[2])).hypot(p[1] - p[1].clamp(b[1], b[3]))
+        };
+        let clearance = |p: [f64; 2]| (others.clone().map(|b| off(p, b))).fold(f64::MAX, f64::min);
+        let mut clear = Vec::new();
+        let mut furthest = None;
+        let mut most = -1.0;
+        for p in around {
+            let own = clearance(p);
+            if own >= room {
+                clear.push(p);
+            }
+            if own > most + EPSILON && self.free(p) {
+                (furthest, most) = (Some(p), own);
+            }
+        }
+        self.nearest_free(&clear, from).or(furthest)
+    }
+
     /// Over the middle of the prime tower, where the head can wait for a
     /// layer on what is printed to be thrown away (`tower_wait_point`).
     pub fn over_tower(&self) -> Option<[f64; 2]> {
@@ -399,6 +434,33 @@ mod tests {
             tower,
             exclusions: Vec::new(),
         }
+    }
+
+    /// The figures of the reference's test_min_layer_time_pause.cpp kind: a
+    /// copy with another to its right, and a head that needs 40 mm.
+    #[test]
+    fn by_object_the_head_waits_beside_the_copy_clear_of_the_others() {
+        let mut sites = Sites {
+            bed: Some([0.0, 0.0, 200.0, 200.0]),
+            bed_outline: Vec::new(),
+            objects: vec![[90.0, 90.0, 110.0, 110.0], [140.0, 90.0, 160.0, 110.0]],
+            tower: None,
+            exclusions: Vec::new(),
+        };
+        // The right side is 20 mm from the other copy: the middle below is
+        // 41 mm off it diagonally.
+        let from = [111.0, 100.0];
+        assert_eq!(sites.beside(0, &[], 0.0, from), Some([120.0, 100.0]));
+        assert_eq!(sites.beside(0, &[], 40.0, from), Some([100.0, 80.0]));
+        // With no room anywhere the furthest: the first corner of the left.
+        assert_eq!(sites.beside(0, &[], 90.0, from), Some([80.0, 80.0]));
+        // Another copy's tower counts as the copy does.
+        let tower = [[90.0, 40.0, 110.0, 60.0]];
+        assert_eq!(sites.beside(0, &tower, 40.0, from), Some([100.0, 120.0]));
+        // Off the bed on every side there is nowhere.
+        sites.bed = Some([85.0, 85.0, 115.0, 115.0]);
+        assert_eq!(sites.beside(0, &[], 0.0, from), None);
+        assert_eq!(sites.beside(2, &[], 0.0, from), None);
     }
 
     #[test]
