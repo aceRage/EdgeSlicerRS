@@ -601,6 +601,17 @@ printers on 127.0.0.1. None was ever sent to a printer.
   to 20; below 170 °C the extruder asks the reference's question with
   "Still load" / "Still unload"; a jog on an axis not homed adds the
   RecenterDialog's sentence.
+- **A Snapmaker U1's page** has a layout of its own (`device.css` `.u1`),
+  with what the reference's bundled page has in Device: the camera and the
+  print first; the four toolheads, a card each (the filament's colour, type,
+  vendor and sub-type, the temperature and its target; the one in use framed
+  while a print runs or is paused, from Klipper's `toolhead.extruder`); then
+  "Control" (bed, fans, speed, lamp), the axes, and "Files", the four newest,
+  listed when "Status" is opened and when a print begins or ends. A file
+  picked there opens "Storage" on it, where it is printed or deleted.
+  Beside the camera from 1000 px of page, under it below that. The cards'
+  places are there before the readings, and nothing moves as they come. The
+  other families keep the template's layout.
 - **Bambu with two extruders (H2D, H2D Pro, X2D, H2C) or a rack (H3C,
   P3C)**: "Left extruder" and "Right extruder" with a target each
   (`set_nozzle_temp`, refused in the reference's words where no hotend is

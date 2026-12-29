@@ -681,7 +681,7 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                                 serde_json::json!({ "color_data": [[0.0, 0.0, 0.0, v]] })
                             }
                             "gcode_move" => serde_json::json!({ "speed_factor": u1.speed_factor }),
-                            "toolhead" => serde_json::json!({ "homed_axes": u1.homed }),
+                            "toolhead" => serde_json::json!({ "homed_axes": u1.homed, "extruder": "extruder1" }),
                             "configfile" => serde_json::json!({ "settings": {
                                 "extruder": { "max_temp": 285.0 }, "heater_bed": { "max_temp": 110.0 },
                                 "heater_generic chamber": { "max_temp": 65.0 },

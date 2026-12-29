@@ -57,7 +57,10 @@ function watchDevice(refresh = false) {
     return;
   }
   // Opened again: the camera is tried again too.
-  if (refresh) liveCamera.failed = '';
+  if (refresh) {
+    liveCamera.failed = '';
+    newestFiles.of = null;
+  }
   if (hostsState.deviceTab !== 'status') stopCamera();
   deviceState.timer = setTimeout(async () => {
     let answer;
@@ -191,10 +194,19 @@ function drawDevice(answer) {
   line.textContent = online ? [r.said, r.file].filter(Boolean).join(' · ') : answer.said;
   line.title = online ? (r.message || '') : (answer.error || '');
   $('device-native').classList.toggle('offline', !online);
+  $('device-native').classList.toggle('u1', isU1(caps));
   drawProgress(caps, r, answer);
   $('device-native').classList.toggle('waiting', !caps);
-  if (!caps) return;
+  if (!caps) {
+    // Where the camera of a U1 will be, so that nothing moves when it answers.
+    $('dv-camera-card').hidden = !isU1(caps);
+    $('device-native').classList.remove('no-camera');
+    if (isU1(caps)) cameraNote(answer.said);
+    $('dv-heads').hidden = true;
+    return;
+  }
   drawHeaters(caps, r);
+  drawHeads(caps, r);
   drawRack(r);
   drawFans(caps, r);
   drawSpeed(caps, r);
@@ -202,6 +214,7 @@ function drawDevice(answer) {
   if (caps.light && document.activeElement !== $('dv-light')) $('dv-light').checked = Boolean(r && r.light);
   drawAxes(caps, r);
   drawSlots(caps, r);
+  drawFiles(caps, r);
   drawCamera(caps, r);
   drawHms(r);
   drawVersions(r);
@@ -211,6 +224,7 @@ function drawDevice(answer) {
 
 function drawProgress(caps, r, answer) {
   $('dv-file').textContent = (r && r.file) || t('N/A');
+  $('dv-file').title = (r && r.file) || '';
   const percent = r && r.percent !== null && r.percent !== undefined ? r.percent : null;
   $('dv-bar').style.width = `${percent ?? 0}%`;
   $('dv-percent').textContent = percent === null ? t('N/A') : `${percent}%`;
@@ -233,38 +247,142 @@ function drawProgress(caps, r, answer) {
   $('dv-stop').disabled = deviceState.busy || !['printing', 'paused', 'preparing'].includes(state);
 }
 
+// A heater's reading, and where its target can be set the field for it.
+function heaterControls(heater) {
+  const now = el('span', { className: 'num dv-now' });
+  now.dataset.heater = heater.id;
+  if (!heater.settable) return [now];
+  const input = el('input', { type: 'number', min: 0, max: heater.max, step: 1, className: 'dv-control dv-target', title: `0 - ${heater.max} °C` });
+  input.dataset.heater = heater.id;
+  input.setAttribute('aria-label', heater.label);
+  input.addEventListener('change', () => attempt(async () => {
+    const target = Number(input.value);
+    input.blur();
+    await deviceCommand({ action: 'temperature', heater: heater.id, target });
+  }));
+  return [now, input, el('span', { className: 'quiet', textContent: '°C' })];
+}
+
+function drawHeater(box, heater, r) {
+  const reading = r ? r.heaters.find((h) => h.id === heater.id) : null;
+  const now = box.querySelector(`.dv-now[data-heater="${heater.id}"]`);
+  // A heater that is only read shows its target beside it.
+  if (now) now.textContent = reading ? (heater.settable || !reading.target ? `${Math.round(reading.now)} °C` : heaterText(reading)) : t('N/A');
+  const input = box.querySelector(`input[data-heater="${heater.id}"]`);
+  // As TempInput: the target is not written over while it is typed in.
+  if (input && document.activeElement !== input) input.value = reading ? Math.round(reading.target) : '';
+}
+
+// A Snapmaker U1's page has a layout of its own (device.css `.u1`), known
+// from the connection before the printer has answered.
+const isU1 = (caps) => (caps ? caps.family === 'u1' : !isBambu() && hostsState.info?.route === 'snapmaker');
+const isToolhead = (caps, heater) => isU1(caps) && heater.id !== 'heater_bed';
+
 function drawHeaters(caps, r) {
   const box = $('dv-heaters');
-  if (box.dataset.for !== JSON.stringify(caps.heaters)) {
-    box.dataset.for = JSON.stringify(caps.heaters);
-    box.replaceChildren(...caps.heaters.map((heater) => {
-      const now = el('span', { className: 'num dv-now' });
-      now.dataset.heater = heater.id;
-      const children = [el('span', { className: 'dv-label', textContent: heater.label }), now];
-      if (heater.settable) {
-        const input = el('input', { type: 'number', min: 0, max: heater.max, step: 1, className: 'dv-control dv-target', title: `0 - ${heater.max} °C` });
-        input.dataset.heater = heater.id;
-        input.setAttribute('aria-label', heater.label);
-        input.addEventListener('change', () => attempt(async () => {
-          const target = Number(input.value);
-          input.blur();
-          await deviceCommand({ action: 'temperature', heater: heater.id, target });
-        }));
-        children.push(input, el('span', { className: 'quiet', textContent: '°C' }));
-      }
-      return el('div', { className: 'dv-row' }, ...children);
+  const heaters = caps.heaters.filter((heater) => !isToolhead(caps, heater));
+  if (box.dataset.for !== JSON.stringify(heaters)) {
+    box.dataset.for = JSON.stringify(heaters);
+    box.replaceChildren(...heaters.map((heater) => el('div', { className: 'dv-row' },
+      el('span', { className: 'dv-label', textContent: heater.label }), ...heaterControls(heater))));
+  }
+  for (const heater of heaters) drawHeater(box, heater, r);
+}
+
+// A U1's toolheads: the cards stand as soon as the printer is known, and
+// only what is in them changes.
+function drawHeads(caps, r) {
+  const box = $('dv-heads');
+  const heads = caps.heaters.filter((heater) => isToolhead(caps, heater));
+  box.hidden = !heads.length;
+  box.setAttribute('aria-label', t('Toolheads'));
+  if (box.dataset.for !== JSON.stringify(heads)) {
+    box.dataset.for = JSON.stringify(heads);
+    box.replaceChildren(...heads.map((heater) => {
+      const card = el('section', { className: 'card dv-head' },
+        el('div', { className: 'dv-head-holds' },
+          el('span', { className: 'swatch' }),
+          el('h3', { className: 'caps', textContent: heater.label }),
+          el('span', { className: 'dv-head-type' })),
+        el('p', { className: 'quiet dv-head-detail' }),
+        el('div', { className: 'dv-head-temp' }, ...heaterControls(heater)));
+      card.dataset.head = heater.label;
+      return card;
     }));
   }
-  for (const heater of caps.heaters) {
-    const reading = r ? r.heaters.find((h) => h.id === heater.id) : null;
-    const now = box.querySelector(`.dv-now[data-heater="${heater.id}"]`);
-    // A heater that is only read shows its target beside it.
-    if (now) now.textContent = reading ? (heater.settable || !reading.target ? `${Math.round(reading.now)} °C` : heaterText(reading)) : t('N/A');
-    const input = box.querySelector(`input[data-heater="${heater.id}"]`);
-    // As TempInput: the target is not written over while it is typed in.
-    if (input && document.activeElement !== input) input.value = reading ? Math.round(reading.target) : '';
+  const slots = r ? r.slots.flatMap((group) => group.slots) : [];
+  for (const heater of heads) {
+    const card = box.querySelector(`[data-head="${heater.label}"]`);
+    const slot = slots.find((held) => held.name === heater.label);
+    const type = slot ? (slot.loaded ? slot.type || '?' : t('Empty')) : t('N/A');
+    const detail = slot && slot.loaded ? slot.detail : '';
+    card.classList.toggle('active', Boolean(slot && slot.active));
+    card.classList.toggle('empty', !(slot && slot.loaded));
+    card.title = [heater.label, type, detail].filter(Boolean).join(' ');
+    card.querySelector('.swatch').style.background = slot && slot.loaded ? slot.color : '';
+    card.querySelector('.dv-head-type').textContent = type;
+    card.querySelector('.dv-head-detail').textContent = detail;
+    drawHeater(box, heater, r);
   }
 }
+
+// A U1's newest files, listed when Status is opened and when a print begins
+// or ends; the rest of the page does not wait for them.
+const newestFiles = { of: null, files: [], note: '' };
+
+function drawFiles(caps, r) {
+  const shown = isU1(caps) && Boolean(hostsState.info && hostsState.info.storage);
+  $('dv-files-card').hidden = !shown;
+  if (!shown) return;
+  const on = onDevice();
+  const of = JSON.stringify([on.project, on.device, Boolean(r && ['printing', 'paused'].includes(r.state))]);
+  if (r && newestFiles.of !== of && hostsState.deviceTab === 'status') {
+    const other = !newestFiles.of || JSON.stringify(JSON.parse(newestFiles.of).slice(0, 2)) !== JSON.stringify(JSON.parse(of).slice(0, 2));
+    newestFiles.of = of;
+    if (other) Object.assign(newestFiles, { files: [], note: t('Loading...') });
+    readFiles(on, of);
+  }
+  renderNewest();
+}
+
+async function readFiles(on, of) {
+  let read;
+  try {
+    const { files } = await call('printer_files', on);
+    files.sort((a, b) => (b.modified || 0) - (a.modified || 0));
+    read = { files: files.slice(0, 4), note: files.length ? '' : t('There are no G-code files on the printer.') };
+  } catch (error) {
+    read = { files: [], note: `${t('The printer\'s files could not be listed.')}\n${error.message}` };
+  }
+  if (newestFiles.of !== of) return;
+  Object.assign(newestFiles, read);
+  renderNewest();
+}
+
+function renderNewest() {
+  const box = $('dv-files');
+  $('dv-files-note').textContent = newestFiles.note;
+  $('dv-files-note').hidden = !newestFiles.note;
+  const drawn = JSON.stringify(newestFiles.files);
+  if (box.dataset.for === drawn) return;
+  box.dataset.for = drawn;
+  box.replaceChildren(...newestFiles.files.map((file) => {
+    const button = el('button', { type: 'button', className: 'dv-file', title: file.name },
+      el('span', { className: 'dv-file-name', textContent: file.name }),
+      el('span', { className: 'quiet dv-file-more', textContent: [storageDuration(file.print_time), storageModified(file.modified)].filter(Boolean).join(' · ') }));
+    button.addEventListener('click', () => openStorage(file.name));
+    return button;
+  }));
+}
+
+// "Storage", with the file picked: printing and deleting it are there.
+function openStorage(name) {
+  if (name) storageSelected = name;
+  hostsState.deviceTab = 'storage';
+  showPrinterPage();
+}
+
+$('dv-files-all').addEventListener('click', () => openStorage(''));
 
 // A rack's nozzles (H3C, P3C, H2C): each with how warm it is, or what it is
 // where the printer tells no temperature, looked at only.
@@ -371,10 +489,12 @@ function drawAxes(caps, r) {
 }
 
 function drawSlots(caps, r) {
-  $('dv-slots-card').hidden = !caps.slots;
+  // A U1's toolheads have cards of their own.
+  const shown = caps.slots && !isU1(caps);
+  $('dv-slots-card').hidden = !shown;
   drawWithdraw(r);
   drawPanels(r);
-  if (!caps.slots) return;
+  if (!shown) return;
   $('dv-slots-title').textContent = caps.slots === 'ams' ? t('AMS') : t('Toolheads');
   const groups = r ? r.slots : [];
   const box = $('dv-slots');
@@ -772,6 +892,7 @@ function drawCamera(caps, r) {
   const url = caps.camera && r && r.camera && framable(r.camera) ? r.camera : null;
   const kind = caps.camera_frames ? 'frames' : url;
   $('dv-camera-card').hidden = !(caps.camera_frames || unavailable || url);
+  $('device-native').classList.toggle('no-camera', $('dv-camera-card').hidden);
   if (unavailable) {
     stopCamera();
     cameraNote(unavailable);

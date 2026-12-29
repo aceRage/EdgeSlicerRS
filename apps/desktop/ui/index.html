@@ -425,6 +425,8 @@
                 <button type="button" id="dv-stop" disabled>Stop</button>
               </div>
             </section>
+            <!-- A Snapmaker U1's toolheads, a card each: what it holds, how warm it is and its target. -->
+            <section id="dv-heads" class="dv-heads" hidden></section>
           </div>
           <div class="dv-column">
             <section class="card dv-card">
@@ -455,6 +457,12 @@
               <button type="button" id="dv-edit">Edit</button>
               <span id="dv-slot-why" class="quiet"></span>
             </div>
+          </section>
+          <!-- A Snapmaker U1's newest files; one picked opens "Storage" on it. -->
+          <section class="card dv-card" id="dv-files-card" hidden>
+            <div class="dv-card-head"><h3 class="caps">Files</h3><button type="button" id="dv-files-all">All files</button></div>
+            <div id="dv-files" class="dv-files"></div>
+            <p id="dv-files-note" class="quiet"></p>
           </section>
         </div>
       </div>

@@ -987,6 +987,14 @@ said in the well.
 Where a model has several printers, "Printer:" and its list stand after the
 tabs, each entry a name and its address.
 
+A Snapmaker U1's "Status" is laid out by the width of the page itself
+(`@container device`), in twelve columns: from 1000 px the camera over seven
+with the print and the toolheads (`.dv-head`, two by two) beside it and the
+rest in one row of three; from 620 px the toolheads in a row of four under
+both; one column below that. A toolhead's card is one thing: no hairlines
+between its lines, the border in the accent for the one in use. A line that
+may be empty keeps its height.
+
 ### Every printer (Printers)
 
 A grid of cards (`.ap-card`, 280 px and up) under a line with the counts and
