@@ -21,6 +21,7 @@ const bambuState = {
   task: null,
   // Device was looked at once with this printer: it was connected then.
   dialled: new Set(),
+  looks: 0,             // Device's looks at it, every third at the lists too
   // The account: its list refreshed once this run by itself, the wait for
   // the sign-in window, the account's printer the add dialog is for.
   accountRefreshed: false,
@@ -40,34 +41,69 @@ const trayColour = (colour) => (colour && colour.length >= 6 ? `#${colour.slice(
 // dialog's alike) lists "My Device" (`update_user_devices`). The cloud
 // gives no address: an account's printer is a choice `@<serial>` that asks
 // for it first (`pickBambuAccountPrinter`), after which it is a printer
-// added like any other (ULTRANET_BRIDGE.md section 16.5).
-function drawBambuPrinterChoices(select, printers, accountPrinters, selected) {
+// added like any other (ULTRANET_BRIDGE.md section 16.5). Last "Other
+// Device": those on the local network (`update_other_devices`), a choice
+// `@<serial>` too, whose access code alone is asked for.
+function drawBambuPrinterChoices(select, printers, accountPrinters, selected, nearby = []) {
   const added = (printers || []).map((p) => new Option(bambuPrinterLabel(p), p.dev_id));
   if (!added.length) added.push(new Option(t('No available printers'), ''));
   const mine = (accountPrinters || []).filter((p) => !p.added)
     .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
-    .map((p) => new Option(`${bambuPrinterLabel(p)}: ${t('Connect the printer using IP and access code')}`, `@${p.dev_id}`));
-  select.replaceChildren(...added, ...(mine.length ? [el('optgroup', { label: t('Bambu Lab') }, ...mine)] : []));
-  select.disabled = !(printers || []).length && !mine.length;
+    .map((p) => new Option(p.ip ? bambuPrinterLabel(p) : `${bambuPrinterLabel(p)}: ${t('Connect the printer using IP and access code')}`, `@${p.dev_id}`));
+  const others = nearby.map((p) => new Option(bambuPrinterLabel(p), `@${p.dev_id}`));
+  select.replaceChildren(...added, ...(mine.length ? [el('optgroup', { label: t('Bambu Lab') }, ...mine)] : []),
+    ...(others.length ? [el('optgroup', { label: t('Other Device') }, ...others)] : []));
+  select.disabled = !(printers || []).length && !mine.length && !others.length;
   // A selection no longer there (the printer removed): the first added, as
   // a list without a selection shows it.
   select.value = (printers || []).some((p) => p.dev_id === selected) ? selected : added[0].value;
-  return mine.length;
+  return mine.length + others.length;
 }
 
 // One of the account's chosen in such a list: the choice put back to
 // `selected`, and "Connect the printer using IP and access code" opened with
-// its serial, name and model filled in, the code left to the account's.
+// its serial, name and model filled in, the code left to the account's; one
+// of the local network's with its address as well. The account's that was
+// heard of there needs nothing more and is added at once.
 // Nothing is sent to it. null where the choice is not one of the account's;
 // otherwise the serial if it was added, or ''.
-async function pickBambuAccountPrinter(select, accountPrinters, selected) {
+async function pickBambuAccountPrinter(select, accountPrinters, selected, nearby = []) {
   const value = select.value;
   if (!value.startsWith('@')) return null;
-  const account = (accountPrinters || []).find((p) => `@${p.dev_id}` === value);
+  const account = [...(accountPrinters || []), ...nearby].find((p) => `@${p.dev_id}` === value);
   select.value = selected || '';
   if (!account) return '';
-  await openBambuAdd(account);
+  await addBambuPrinter(account);
   return (await bambuPrinters()).printers.some((p) => p.dev_id === account.dev_id) ? account.dev_id : '';
+}
+
+async function addBambuPrinter(printer) {
+  if (!printer.ip || !printer.has_access_code) {
+    await openBambuAdd(printer);
+    return;
+  }
+  const known = (await bambuPrinters()).models.some((m) => m.id === printer.model);
+  await call('bambu_printer_add', { ip: printer.ip, access_code: '', serial: printer.dev_id, model: known ? printer.model : '', name: printer.name || printer.dev_id });
+  bambuState.dialled.add(printer.dev_id);
+  await call('bambu_connect', { dev_id: printer.dev_id });
+}
+
+// "Other Device": the printers heard of on the local network that are
+// neither added nor the account's, each with "Connect".
+function drawBambuNearby(printers) {
+  const nearby = (printers && printers.nearby) || [];
+  const box = $('bambu-nearby');
+  const drawn = JSON.stringify(nearby);
+  if (box.dataset.of === drawn) return;
+  box.dataset.of = drawn;
+  box.hidden = !nearby.length;
+  $('bambu-nearby-list').replaceChildren(...nearby.map((p) => el('li', {},
+    el('span', { className: 'name', textContent: bambuPrinterLabel(p) }),
+    el('span', { className: 'quiet num', textContent: p.ip }),
+    el('button', { type: 'button', textContent: t('Connect'), title: t('Input access code'), onclick: () => attempt(async () => {
+      await addBambuPrinter(p);
+      await showBambuDevice();
+    }) }))));
 }
 
 async function bambuPrinters() {
@@ -105,7 +141,7 @@ function drawBambuAccount(printers) {
     el('span', { className: `quiet${p.online ? ' online' : ''}`, textContent: t(p.online ? 'Online' : 'Offline') }),
     el('span', { className: 'tag', textContent: t('Bambu Lab'), title: t('Sign in to your Bambu Lab account to see your cloud printers') }),
     p.added ? el('span', { className: 'quiet', textContent: p.dev_id })
-      : el('button', { type: 'button', textContent: t('Add'), onclick: () => attempt(() => openBambuAdd(p)) }))));
+      : el('button', { type: 'button', textContent: t('Add'), onclick: () => attempt(async () => { await addBambuPrinter(p); await showBambuDevice(); }) }))));
   // While the sign-in window is open, the system's browser is to bring one
   // back or the bridge is asked: looked at again.
   clearTimeout(bambuState.accountTimer);
@@ -173,7 +209,8 @@ async function showBambuDevice() {
     say(error.message, true);
     return;
   }
-  const offered = drawBambuPrinterChoices($('bambu-printer'), printers.printers, printers.account_printers, printers.selected);
+  const offered = drawBambuPrinterChoices($('bambu-printer'), printers.printers, printers.account_printers, printers.selected, printers.nearby);
+  drawBambuNearby(printers);
   const none = !printers.printers.length;
   $('bambu-none').hidden = !none || offered > 0;
   $('bambu-remove').disabled = none;
@@ -192,7 +229,11 @@ async function showBambuDevice() {
       await showBambuDevice();
     });
   }
-  if (none || state.tab !== 'device') return;
+  if (state.tab !== 'device') return;
+  if (none) {
+    watchBambu();
+    return;
+  }
   // Looked at: the printer is dialled, once, as the reference dials the
   // printer it selects. A bridge that is absent is not started. Only where
   // the code is at hand: the system's store is read at the person's first
@@ -221,12 +262,35 @@ function watchBambu() {
   if (state.tab !== 'device' || $('device-bambu').hidden) return;
   bambuState.timer = setTimeout(async () => {
     try {
-      drawBambu(await call('bambu_state', { redial: true }));
+      if ((bambuState.printers.printers || []).length) drawBambu(await call('bambu_state', { redial: true }));
     } catch (error) {
       $('bambu-session').textContent = error.message;
     }
+    // The printers on the network come and go.
+    bambuState.looks = (bambuState.looks + 1) % 3;
+    if (!bambuState.looks) await listBambuAgain();
     watchBambu();
   }, 2000);
+}
+
+// The lists drawn again where a printer was found or lost: not while the
+// choice is open or in the person's hands.
+async function listBambuAgain() {
+  const of = (printers) => JSON.stringify([printers.printers, printers.account_printers, printers.nearby]);
+  const before = of(bambuState.printers);
+  let printers;
+  try {
+    printers = await bambuPrinters();
+  } catch (error) {
+    return;
+  }
+  if (of(printers) === before || $('device-bambu').hidden) return;
+  drawBambuNearby(printers);
+  drawBambuAccount(printers);
+  const select = $('bambu-printer');
+  if (document.activeElement === select) select.blur();
+  const offered = drawBambuPrinterChoices(select, printers.printers, printers.account_printers, printers.selected, printers.nearby);
+  $('bambu-none').hidden = printers.printers.length > 0 || offered > 0;
 }
 
 const SESSION_WORDS = { idle: '', connecting: 'connecting...', connected: '', lost: 'Offline' };
@@ -247,7 +311,7 @@ function drawBambu(s) {
 
 $('bambu-printer').addEventListener('change', () => attempt(async () => {
   const known = bambuState.printers || {};
-  const picked = await pickBambuAccountPrinter($('bambu-printer'), known.account_printers, known.selected);
+  const picked = await pickBambuAccountPrinter($('bambu-printer'), known.account_printers, known.selected, known.nearby);
   if (picked !== null) {
     // Added (and selected, and dialled by the dialog), or not: shown again.
     await showBambuDevice();
@@ -291,8 +355,9 @@ function bambuAddReady() {
 }
 for (const id of ['bambu-ip', 'bambu-code', 'bambu-sn', 'bambu-name']) $(id).addEventListener('input', bambuAddReady);
 
-// `account`: a printer of the account, whose serial, name and model are
-// filled in (the cloud gives no address, DeviceManager.cpp l.8695).
+// `account`: a printer of the account or of the local network, whose
+// serial, name and model are filled in, and its address if it was heard of
+// (the cloud gives none, DeviceManager.cpp l.8695).
 async function openBambuAdd(account) {
   const printers = await bambuPrinters();
   bambuState.addingAccount = account && account.dev_id ? account : null;
@@ -302,6 +367,7 @@ async function openBambuAdd(account) {
   if (bambuState.addingAccount) {
     $('bambu-sn').value = account.dev_id;
     $('bambu-name').value = account.name || '';
+    $('bambu-ip').value = account.ip || '';
   }
   // Left empty, the code is the one the account gave (`bambuAddReady`).
   $('bambu-code').placeholder = bambuState.addingAccount && account.has_access_code ? t('From your Bambu Lab account') : '';
@@ -310,7 +376,7 @@ async function openBambuAdd(account) {
   const dialog = $('bambu-add-dialog');
   const done = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
   dialog.showModal();
-  $('bambu-ip').focus();
+  $(bambuState.addingAccount && account.ip ? 'bambu-code' : 'bambu-ip').focus();
   await done;
   // The code is taken out of the page as soon as the dialog closes.
   $('bambu-code').value = '';
@@ -422,7 +488,7 @@ async function refreshBambuSend(connect = false, devId = null) {
   if (number !== bambuState.asked || !dialog.open || bambuState.task) return;
   const first = !bambuState.dialog;
   bambuState.dialog = answer;
-  drawBambuPrinterChoices($('bambu-send-printer'), answer.printers, answer.account_printers, answer.printer);
+  drawBambuPrinterChoices($('bambu-send-printer'), answer.printers, answer.account_printers, answer.printer, answer.nearby);
   $('bambu-send-bed').textContent = answer.bed ? `${t('Plate')}: ${t(answer.bed)}` : '';
   bambuCodeButton(answer.refused, false);
   if (answer.options) {
@@ -492,7 +558,7 @@ function drawBambuFilaments(answer) {
 $('bambu-send-printer').addEventListener('change', () => attempt(async () => {
   bambuState.picked = null;
   const dialog = bambuState.dialog || {};
-  const picked = await pickBambuAccountPrinter($('bambu-send-printer'), dialog.account_printers, dialog.printer);
+  const picked = await pickBambuAccountPrinter($('bambu-send-printer'), dialog.account_printers, dialog.printer, dialog.nearby);
   if (picked !== null) {
     await refreshBambuSend(false, picked || null);
     return;

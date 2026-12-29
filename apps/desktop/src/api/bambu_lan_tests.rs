@@ -1389,3 +1389,51 @@ fn what_is_sent_to_a_printer_with_one_nozzle_stays_as_it_was() {
 }
 
 const SENT_TO_A_P1S: &str = r##"{"ams_mapping":"[1,-1]","ams_mapping2":"[{\"ams_id\":0,\"slot_id\":1},{\"ams_id\":255,\"slot_id\":255}]","ams_mapping_info":"[{\"ams\":1,\"filamentId\":\"GFA00\",\"filamentType\":\"PLA\",\"sourceColor\":\"#F2754E\",\"targetColor\":\"00FF00FF\"},{\"ams\":-1,\"filamentId\":\"\",\"filamentType\":\"\",\"targetColor\":\"\"}]","auto_bed_leveling":0,"auto_flow_cali":0,"auto_offset_cali":0,"comments":"","config_filename":"","connection_type":"lan","dev_id":"01P09C470100142","dev_ip":"192.168.1.20","dev_name":"Workshop P1S","dst_file":"","extra_options":"","extruder_cali_manual_mode":0,"filename":"","ftp_file":"","ftp_file_md5":"","ftp_folder":"sdcard/","nozzle_mapping_request":"","nozzles_info":"[]","origin_model_id":"","origin_profile_id":0,"password":"12345678","plate_index":1,"preset_name":"twopart_groups_plate_1","print_type":"from_normal","project_name":"twopart_groups","stl_design_id":0,"task_bed_leveling":true,"task_bed_type":"cool_plate","task_flow_cali":true,"task_layer_inspect":true,"task_name":"","task_record_timelapse":true,"task_use_ams":true,"task_vibration_cali":false,"use_ssl_for_ftp":true,"use_ssl_for_mqtt":true,"username":"bblp"}"##;
+
+#[test]
+fn printers_on_the_network_are_listed_and_followed_to_a_new_address() {
+    use crate::ultranet::nearby::{Listener, Place, tests::announcement};
+    let port = {
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let mock = Mock::new(Setup::default());
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::with_bridge(Some(dir.path().to_owned()), mock.launcher(), quick());
+    session.bambu.nearby = Listener::new(Place::Here(port));
+    let probe = Probe {
+        session: Arc::new(session),
+        answers: Mutex::new(Vec::new()),
+        _dir: dir,
+    };
+    // The first look begins to listen; none is there yet.
+    let nearby = |probe: &Probe| probe.ask("bambu_printers", json!({}))["nearby"].clone();
+    assert_eq!(nearby(&probe), json!([]));
+    let printer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let announce = |serial, name| {
+        let said = announcement(serial, "127.0.0.1", name, "lan", "free");
+        printer
+            .send_to(said.as_bytes(), ("127.0.0.1", port))
+            .unwrap();
+    };
+    announce(SERIAL, "Shop P1S");
+    let found = probe.until("the printer's announcement", || {
+        nearby(&probe).as_array().unwrap().first().cloned()
+    });
+    assert_eq!(found["dev_id"], SERIAL);
+    assert_eq!(found["name"], "Shop P1S");
+    assert_eq!(found["ip"], "127.0.0.1");
+    assert_eq!(found["model"], "C12");
+    assert!(mock.requests("connect").is_empty(), "nothing is sent to it");
+    // Added (at an address it had before): no longer "Other Device", and
+    // kept where it says it is.
+    probe.ask(
+        "bambu_printer_add",
+        json!({ "ip": "192.0.2.7", "access_code": CODE, "serial": SERIAL, "model": "", "name": "Mine" }),
+    );
+    let listed = probe.ask("bambu_printers", json!({}));
+    assert_eq!(listed["nearby"], json!([]));
+    assert_eq!(listed["printers"][0]["ip"], "127.0.0.1");
+    assert_eq!(listed["printers"][0]["name"], "Mine");
+    probe.never_said_a_code();
+}

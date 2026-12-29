@@ -31,6 +31,7 @@ use crate::ultranet::{
     client::{Client, Launcher, Remote, Session as Link, State, Timeouts, sequence},
     machine::{Machine, Nozzle, is_holder, time_dhm},
     mapping::{self, Filament, Mapped, Sides},
+    nearby::{Listener, Place},
     printers::{self, Kept, Model, Options, Printer},
     rack_request,
     send::{self, Plan, Progress},
@@ -67,6 +68,8 @@ pub(super) struct Bambu {
     next_task: AtomicU64,
     /// What the send dialog last asked a printer of its nozzles.
     asked: Mutex<Option<Asked>>,
+    /// The printers on the local network.
+    pub(super) nearby: Listener,
 }
 
 /// A `get_auto_nozzle_mapping` the send dialog asked.
@@ -97,6 +100,7 @@ impl Bambu {
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(1),
             asked: Mutex::default(),
+            nearby: Listener::new(Place::found()),
         }
     }
 
@@ -647,7 +651,26 @@ impl Session {
         // The account (section 16): who, and its printers without codes.
         let account = self.account_status();
         let account_printers = self.account_printers_json(&models);
+        self.bambu_moved();
         let kept = lock(&self.bambu.kept);
+        // "Other Device": those neither added nor in the account's list.
+        let nearby: Vec<Value> = (self.bambu.nearby.printers().into_iter())
+            .filter(|one| {
+                one.listed(kept.account.is_some())
+                    && kept.get(&one.dev_id).is_none()
+                    && kept.account_printer(&one.dev_id).is_none()
+            })
+            .map(|one| {
+                json!({
+                    "dev_id": one.dev_id,
+                    "name": one.name,
+                    "ip": one.ip,
+                    "model": one.model,
+                    "model_name": models.iter().find(|m| m.id == one.model).map(|m| m.name.clone()),
+                    "lan": one.lan,
+                })
+            })
+            .collect();
         let list: Vec<Value> = kept
             .printers
             .iter()
@@ -685,7 +708,37 @@ impl Session {
             "bridge": self.bridge_json(),
             "account": account,
             "account_printers": account_printers,
+            "nearby": nearby,
         }))
+    }
+
+    /// A printer added that announces another address (`on_machine_alive`:
+    /// "ip changed") is kept with it, but for one connected: that one is
+    /// where it was. Their serials.
+    fn bambu_moved(&self) -> Vec<String> {
+        let mut moved = Vec::new();
+        for one in self.bambu.nearby.printers() {
+            let mut kept = lock(&self.bambu.kept);
+            let Some(printer) = kept.get(&one.dev_id).filter(|p| p.ip != one.ip).cloned() else {
+                continue;
+            };
+            if self.bambu.client.remote(&one.dev_id).session == Link::Connected {
+                continue;
+            }
+            if kept
+                .put(
+                    Printer {
+                        ip: one.ip,
+                        ..printer
+                    },
+                    None,
+                )
+                .is_ok()
+            {
+                moved.push(one.dev_id);
+            }
+        }
+        moved
     }
 
     /// "Connect the printer using IP and access code", "Manual Setup": the
@@ -797,6 +850,7 @@ impl Session {
     /// Dials the printer (`MachineObject::connect`), starting the bridge if
     /// need be; answers as `bambu_state`.
     fn bambu_connect(&self, args: &Value) -> Result<Value, String> {
+        self.bambu_moved();
         let printer = self.bambu_printer(args)?;
         let Some(code) = self.bambu_code(&printer.dev_id)? else {
             return Err("Not sent: no access code has been entered for this printer.".into());
@@ -828,13 +882,17 @@ impl Session {
     /// of the bridge, but re-dials a session that was lost (the reference's
     /// reconnect, `LanReconnectLadder`) when `redial` is given.
     fn bambu_state(&self, args: &Value) -> Result<Value, String> {
+        let moved = self.bambu_moved();
         let printer = self.bambu_printer(args)?;
         let client = &self.bambu.client;
         let remote = client.remote(&printer.dev_id);
-        // A session lost was dialled with the code, which is at hand.
+        // A session lost was dialled with the code, which is at hand; one
+        // that failed is dialled again where the printer is now.
+        let elsewhere = moved.contains(&printer.dev_id)
+            && matches!(remote.session, Link::Failed(_) | Link::Lost);
         if args.get("redial").and_then(Value::as_bool) == Some(true)
-            && remote.session == Link::Lost
-            && remote.since.elapsed() > Duration::from_secs(10)
+            && (elsewhere
+                || remote.session == Link::Lost && remote.since.elapsed() > Duration::from_secs(10))
             && client.state() == State::Running
             && let Some(code) = self.bambu_code(&printer.dev_id)?
         {
@@ -1391,6 +1449,7 @@ impl Session {
         let Some(printer) = printer else {
             return Ok(json!({
                 "printers": printers_list["printers"], "account_printers": account_printers,
+                "nearby": printers_list["nearby"],
                 "printer": null, "bridge": self.bridge_json(),
                 "status": { "key": "invalid_printer", "message": tr("No available printers"), "warning": true, "can_send": false },
             }));
@@ -1480,6 +1539,7 @@ impl Session {
         Ok(json!({
             "printers": printers_list["printers"],
             "account_printers": account_printers,
+            "nearby": printers_list["nearby"],
             "printer": printer.dev_id,
             "ip": printer.ip,
             "bridge": self.bridge_json(),

@@ -470,6 +470,8 @@ impl Session {
                         "task_status": p.task_status,
                         "has_access_code": p.has_code,
                         "added": kept.get(&p.dev_id).is_some(),
+                        // Where it is, when it was heard of on the local network.
+                        "ip": self.bambu.nearby.address(&p.dev_id),
                     })
                 })
                 .collect(),
