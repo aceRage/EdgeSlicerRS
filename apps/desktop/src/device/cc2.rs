@@ -1,0 +1,294 @@
+//! The Elegoo Centauri Carbon 2 (and Centauri 2), as the fork's own C++
+//! reads and drives it (Utils/ElegooCc2Status.cpp, RemoteControl.cpp
+//! `prepare_cc2`): over the connection of `cc2_link`.
+//!
+//! Pause, stop and resume are all it is told. The temperatures, the fans
+//! and the light are readings only, as there: elegoo-link names methods
+//! for them and leaves them commented out. The print's speed is not read
+//! there either, so none is shown. It has no camera there: the reference's
+//! relay is the first Carbon's, and leaves this one out
+//! (GUI/ElegooCamRelay.hpp `is_cc2_name`).
+//!
+//! None of it was tried on a real one, by the reference or here; `RESUME`
+//! is the least sure, since elegoo-link lists the method commented out.
+//!
+//! **Differs**, on purpose: the reference calls a printer that is pausing
+//! or resuming "printing" and one that levels or heats by itself
+//! "standby", with the step beside it. Here the step is the state's own
+//! words, and what cannot be done meanwhile is not offered.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+
+pub use super::cc2_link::Links;
+use super::{
+    Caps, Command, Device, FanCap, Heater, HeaterCap, Reading,
+    cc2_link::{Link, Reach, Seen},
+};
+use crate::{
+    api::i18n::{fill, tr},
+    hosts::{Connection, Http, Timeouts},
+};
+
+/// The port of its broker (ElegooCc2.hpp `MQTT_PORT`).
+const PORT: u16 = 1883;
+/// The access code it comes with (`DEFAULT_TOKEN`), meant where the
+/// device has no key.
+const FACTORY: &str = "123456";
+
+const PAUSE: i64 = 1021;
+const STOP: i64 = 1022;
+/// Unverified on a real Centauri Carbon 2, as the reference says of it
+/// (ElegooCc2.hpp `METHOD_RESUME_PRINT`).
+const RESUME: i64 = 1023;
+
+const IDLE: i64 = 1;
+const PRINTING: i64 = 2;
+const EMERGENCY: i64 = 14;
+
+/// The tests' port of the broker while it is not 0; a test that sets it
+/// holds `hosts::elegoo::TEST_LOCK`.
+#[cfg(test)]
+pub(crate) static TEST_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+pub struct Cc2 {
+    reach: Reach,
+    link: Arc<Link>,
+}
+
+/// `cs_num_at`: a number, or one written as text.
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => text.parse().ok(),
+        other => other.as_f64(),
+    }
+    .filter(|n: &f64| n.is_finite())
+}
+
+fn whole(value: &Value) -> Option<i64> {
+    number(value).map(|n| n.round() as i64)
+}
+
+/// `Reading::state`, and the words for it where the printer is on a step
+/// (`hub_state`, `phase_text`, `can_pause`, `can_stop`).
+pub fn state_of(status: &Value) -> (&'static str, Option<String>) {
+    let machine = &status["machine_status"];
+    let step = |state, words: &str| (state, Some(tr(words)));
+    match (
+        whole(&machine["status"]),
+        whole(&machine["sub_status"]).unwrap_or(-1),
+    ) {
+        (None, _) => ("unknown", None),
+        (Some(IDLE), _) => ("idle", None),
+        (Some(PRINTING), sub) => match sub {
+            2502 | 2505 => ("paused", None),
+            2504 => ("cancelled", None),
+            2077 => ("finished", None),
+            // Can be stopped, not paused.
+            2501 => step("preparing", "Pausing"),
+            2401 => step("preparing", "Resuming"),
+            2503 => step("busy", "Stopping"),
+            1081 | 1082 | 1086 => step("printing", "Downloading the file"),
+            1045 | 1096 => step("printing", "Preheating the nozzle"),
+            1405 | 1906 => step("printing", "Preheating the bed"),
+            2801 | 2802 => step("printing", "Homing"),
+            2901 | 2902 => step("printing", "Auto-leveling"),
+            _ => ("printing", None),
+        },
+        (Some(EMERGENCY), _) => ("error", None),
+        // `state_name`.
+        (Some(other), _) => match other {
+            0 => step("busy", "Initializing"),
+            3 | 4 => step("busy", "Filament operation"),
+            5 => step("busy", "Auto-leveling"),
+            6 => step("busy", "PID calibration"),
+            7 => step("busy", "Resonance test"),
+            8 => step("busy", "Self-check"),
+            9 => step("busy", "Updating"),
+            10 => step("busy", "Homing"),
+            11 => step("busy", "Receiving a file"),
+            12 => step("busy", "Making a time-lapse video"),
+            13 => step("busy", "Extruder operation"),
+            15 => step("busy", "Power-loss recovery"),
+            _ => ("busy", None),
+        },
+    }
+}
+
+/// What each fan is called here and there (`caps`).
+const FANS: [(&str, &str); 3] = [("part", "fan"), ("aux", "aux_fan"), ("chamber", "box_fan")];
+const HEATERS: [(&str, &str, f64); 3] = [
+    ("nozzle", "extruder", 300.0),
+    ("bed", "heater_bed", 110.0),
+    ("chamber", "ztemperature_sensor", 60.0),
+];
+
+pub fn caps_of(status: &Value) -> Caps {
+    let label = |id: &str| match id {
+        "nozzle" => tr("Nozzle"),
+        "bed" => tr("Bed"),
+        _ => tr("Chamber"),
+    };
+    let fan = |id: &str| match id {
+        "part" => tr("Part"),
+        "aux" => tr("Aux"),
+        _ => tr("Cham"),
+    };
+    Caps {
+        family: "elegoo",
+        pause: true,
+        resume: true,
+        stop: true,
+        heaters: HEATERS
+            .iter()
+            .filter(|(_, key, _)| number(&status[*key]["temperature"]).is_some())
+            .map(|(id, _, max)| HeaterCap {
+                id: (*id).into(),
+                label: label(id),
+                max: *max,
+                settable: false,
+            })
+            .collect(),
+        fans: FANS
+            .iter()
+            .filter(|(_, key)| number(&status["fans"][*key]["speed"]).is_some())
+            .map(|(id, _)| FanCap {
+                id: (*id).into(),
+                label: fan(id),
+                settable: false,
+            })
+            .collect(),
+        light: number(&status["led"]["status"]).map(|_| "led".into()),
+        light_shown_only: true,
+        slots: Some("canvas"),
+        ..Caps::default()
+    }
+}
+
+pub fn reading_of(seen: Seen, caps: &Caps) -> Reading {
+    let s = &seen.status;
+    let print = &s["print_status"];
+    let (state, step) = state_of(s);
+    let on_job = matches!(state, "printing" | "paused" | "preparing")
+        || (state == "busy" && whole(&s["machine_status"]["status"]) == Some(PRINTING));
+    let done = state == "finished";
+    let shown = on_job || done;
+    let count = |key: &str, least: i64| {
+        whole(&print[key])
+            .filter(|n| shown && *n >= least)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    // `exception_status`: the first of its numbers.
+    let trouble = s["machine_status"]["exception_status"]
+        .as_array()
+        .and_then(|codes| codes.iter().find_map(Value::as_i64))
+        .filter(|_| on_job || state == "error");
+    Reading {
+        state: state.into(),
+        said: step.unwrap_or_else(|| super::state_said(state)),
+        file: print["filename"]
+            .as_str()
+            .filter(|_| shown || matches!(state, "cancelled" | "error"))
+            .unwrap_or_default()
+            .to_owned(),
+        percent: if done {
+            Some(100)
+        } else {
+            number(&s["machine_status"]["progress"])
+                .filter(|p| on_job && *p >= 0.0)
+                .map(|p| p.round().min(100.0) as u32)
+        },
+        left: count("remaining_time_sec", 0).map(|left| if done { 0 } else { left }),
+        layer: count("current_layer", 0),
+        total_layers: count("total_layer", 1),
+        message: match (state, trouble) {
+            ("error", _) => tr("The printer reports an emergency stop."),
+            (_, Some(code)) => fill(&tr("The printer reports exception %s."), &[&code]),
+            _ => String::new(),
+        },
+        heaters: caps
+            .heaters
+            .iter()
+            .filter_map(|cap| {
+                let (_, key, _) = HEATERS.iter().find(|(id, ..)| *id == cap.id)?;
+                Some(Heater {
+                    id: cap.id.clone(),
+                    now: number(&s[*key]["temperature"])?,
+                    target: number(&s[*key]["target"]).unwrap_or(0.0),
+                })
+            })
+            .collect(),
+        fans: caps
+            .fans
+            .iter()
+            .filter_map(|cap| {
+                let (_, key) = FANS.iter().find(|(id, _)| *id == cap.id)?;
+                let speed = number(&s["fans"][*key]["speed"])?;
+                Some((cap.id.clone(), speed.round().clamp(0.0, 100.0) as u32))
+            })
+            .collect(),
+        light: number(&s["led"]["status"]).map(|on| on > 0.0),
+        slots: seen.units,
+        ..Reading::default()
+    }
+}
+
+impl Cc2 {
+    pub fn new(
+        connection: &Connection,
+        timeouts: Timeouts,
+        links: Arc<Links>,
+    ) -> Result<Self, String> {
+        let code = connection.apikey.as_deref().unwrap_or_default().trim();
+        let code = if code.is_empty() { FACTORY } else { code }.to_owned();
+        // `net_connector`: 4 s to reach it, 8 s for the whole answer.
+        let timeouts = Timeouts {
+            connect: timeouts.connect.min(std::time::Duration::from_secs(4)),
+            ask: timeouts.ask.min(std::time::Duration::from_secs(8)),
+            ..timeouts
+        };
+        let asked = Connection {
+            apikey: None,
+            ..connection.clone()
+        };
+        #[cfg(not(test))]
+        let port = PORT;
+        #[cfg(test)]
+        let port = match TEST_PORT.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => PORT,
+            port => port,
+        };
+        let reach = Reach {
+            http: Http::new(&asked, timeouts)?,
+            port,
+            code,
+        };
+        let link = links.to(&reach);
+        Ok(Self { reach, link })
+    }
+}
+
+impl Device for Cc2 {
+    fn caps(&self) -> Result<Caps, String> {
+        Ok(caps_of(&self.link.see(&self.reach)?.status))
+    }
+
+    fn read(&self, caps: &Caps) -> Result<Reading, String> {
+        Ok(reading_of(self.link.see(&self.reach)?, caps))
+    }
+
+    fn command(&self, _caps: &Caps, command: &Command) -> Result<(), String> {
+        let method = match command {
+            Command::Pause => PAUSE,
+            Command::Resume => RESUME,
+            Command::Stop => STOP,
+            _ => return Err(tr(super::NOT_HERE)),
+        };
+        self.link.tell(&self.reach, method)
+    }
+}
+
+#[cfg(test)]
+#[path = "cc2_tests.rs"]
+mod tests;

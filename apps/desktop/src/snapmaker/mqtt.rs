@@ -83,11 +83,21 @@ fn packet(kind: u8, body: &[u8]) -> Vec<u8> {
 
 /// A clean session: nothing asked before is still to be answered.
 pub fn connect(client_id: &str, keep_alive: Duration) -> Vec<u8> {
+    connect_as(client_id, keep_alive, None)
+}
+
+/// The same with a user and a password, for a broker that wants them (a
+/// Centauri Carbon 2's own).
+pub fn connect_as(client_id: &str, keep_alive: Duration, login: Option<(&str, &str)>) -> Vec<u8> {
     let mut body = Vec::new();
     text(&mut body, "MQTT");
-    body.extend([4, 0b10]);
+    body.extend([4, if login.is_some() { 0b1100_0010 } else { 0b10 }]);
     body.extend((keep_alive.as_secs() as u16).to_be_bytes());
     text(&mut body, client_id);
+    if let Some((user, password)) = login {
+        text(&mut body, user);
+        text(&mut body, password);
+    }
     packet(0x10, &body)
 }
 
@@ -286,6 +296,13 @@ mod tests {
             connect("ab", Duration::from_secs(30)),
             [
                 0x10, 14, 0, 4, b'M', b'Q', b'T', b'T', 4, 2, 0, 30, 0, 2, b'a', b'b'
+            ]
+        );
+        assert_eq!(
+            connect_as("a", Duration::from_secs(30), Some(("u", "pw"))),
+            [
+                0x10, 20, 0, 4, b'M', b'Q', b'T', b'T', 4, 0xc2, 0, 30, 0, 1, b'a', 0, 1, b'u', 0,
+                2, b'p', b'w'
             ]
         );
         assert_eq!(subscribe(258, "t"), [0x82, 6, 1, 2, 0, 1, b't', 1]);

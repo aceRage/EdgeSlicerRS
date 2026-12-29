@@ -545,6 +545,9 @@ function drawLamp(caps, r) {
   const on = Boolean(r && r.light);
   monitorTile(button, 'lamp', t('Lamp'), '', on);
   button.setAttribute('aria-pressed', String(on));
+  // A lamp that is only shown is no button: never told to switch.
+  button.classList.toggle('dv-control', !caps.light_shown_only);
+  if (caps.light_shown_only) button.disabled = true;
 }
 
 // The card in the printer (`m_bitmap_sdcard_img`), where it says so.

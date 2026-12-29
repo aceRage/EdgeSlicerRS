@@ -27,7 +27,7 @@ use crate::hosts::{elegoo::ElegooLink, sdcp_files};
 const EVERY: Duration = Duration::from_secs(15);
 
 /// A unit's name and its slots, as `Reading::slots` has them.
-type Units = Vec<(String, Vec<Slot>)>;
+pub(super) type Units = Vec<(String, Vec<Slot>)>;
 
 /// What each printer's CANVAS last said, by the printer's host.
 #[derive(Default)]
@@ -65,7 +65,7 @@ impl Canvases {
 }
 
 /// The connected units of a `canvas_list`, each "CANVAS <its place>".
-fn units_of(answer: &Value) -> Option<Units> {
+pub(super) fn units_of(answer: &Value) -> Option<Units> {
     let list = answer["canvas_list"].as_array().filter(|l| !l.is_empty())?;
     let int = |object: &Value, key: &str| sdcp_files::int_at(object, key);
     let named = (

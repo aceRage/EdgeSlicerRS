@@ -520,3 +520,38 @@ Connect to the printer again now
 Bambu Lab account
 # The camera of a Bambu Lab printer (device-video.js).
 The camera's video could not be decoded.
+# The Centauri Carbon 2 (src/device/cc2.rs, cc2_link.rs): the steps and the
+# errors are the reference's phone hub's (ElegooCc2Status.cpp `phase_text`,
+# ElegooCc2.cpp `error_text`), which it does not translate.
+Pausing
+Resuming
+Downloading the file
+Preheating the nozzle
+Preheating the bed
+Homing
+Auto-leveling
+Initializing
+Filament operation
+PID calibration
+Resonance test
+Self-check
+Receiving a file
+Making a time-lapse video
+Extruder operation
+Power-loss recovery
+The printer reports an emergency stop.
+The printer reports exception %s.
+The printer does not answer.
+The printer refused the access code.
+The printer has too many connections open. Close the other programs connected to it (the Elegoo app, ElegooSlicer, its web page) and try again.
+The connection to the printer was lost.
+The printer is not connected, so it was not told.
+The printer did not answer, so whether it took the command is not known. Look at the printer.
+The printer reports a filament runout.
+The printer refused the request as invalid.
+The printer is busy and did not take the command.
+The printer answered error %s.
+The printer did not say whether it worked.
+The printer's answer could not be read.
+The printer did not report its status.
+The printer refused the connection.

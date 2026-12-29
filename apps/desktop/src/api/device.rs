@@ -50,6 +50,8 @@ pub(super) struct Devices {
     pub(super) relays: Arc<device::elegoo_camera::Relays>,
     /// What the CANVASes of Centauri Carbons last said (`elegoo_canvas`).
     pub(super) canvases: Arc<device::elegoo_canvas::Canvases>,
+    /// The connections to Centauri Carbon 2s (`cc2`), one a printer.
+    pub(super) cc2: Arc<device::cc2::Links>,
     /// What each printer of "Printers" last answered (`all_printers`).
     pub(super) board: Mutex<HashMap<String, super::all_printers::Known>>,
 }
@@ -142,13 +144,14 @@ impl Devices {
                     http: Http::new(&connection, timeouts)?,
                 }),
             },
-            "elegoolink" if !hosts::elegoo::is_cc2(&connection.printer_model) => {
-                Box::new(device::sdcp::Sdcp {
-                    link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
-                    relays: self.relays.clone(),
-                    canvases: self.canvases.clone(),
-                })
-            }
+            "elegoolink" if hosts::elegoo::is_cc2(&connection.printer_model) => Box::new(
+                device::cc2::Cc2::new(&connection, timeouts, self.cc2.clone())?,
+            ),
+            "elegoolink" => Box::new(device::sdcp::Sdcp {
+                link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
+                relays: self.relays.clone(),
+                canvases: self.canvases.clone(),
+            }),
             "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
                 http: Http::new(&connection, timeouts)?,
             }),
@@ -208,10 +211,12 @@ pub(super) fn cloud(args: &Value) -> Option<&str> {
 }
 
 impl Session {
-    /// The app ends: no printer is left with its camera running for it.
+    /// The app ends: no printer is left with its camera running for it, or
+    /// with a connection of the few it has.
     pub fn cameras_off(&self) {
         self.devices.monitors.end();
         self.devices.relays.end();
+        self.devices.cc2.end();
     }
 
     pub(super) fn device_json(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -340,7 +345,7 @@ impl Session {
         let family = match connection.host_type.as_str() {
             "octoprint" if snapmaker::is_u1(&connection.printer_model) => "u1",
             "octoprint" => "octo_klipper",
-            "elegoolink" if !hosts::elegoo::is_cc2(&connection.printer_model) => "elegoo",
+            "elegoolink" => "elegoo",
             "prusalink" | "prusaconnect" => "prusalink",
             _ => {
                 return Ok(

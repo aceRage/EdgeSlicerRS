@@ -2030,7 +2030,7 @@ fn centauri_socket(shared: Arc<Mutex<Centauri>>) -> hosts_mock::Socket {
 }
 
 /// The list at Device's left: whether each address answers, the Centauri
-/// Carbon 2's too, which has no native page.
+/// Carbon 2's too, without a connection to its broker.
 #[test]
 fn an_elegoo_that_is_not_looked_at_is_asked_for_its_address_alone() {
     let printer = hosts_mock::Printer::start(
@@ -2051,7 +2051,7 @@ fn an_elegoo_that_is_not_looked_at_is_asked_for_its_address_alone() {
     }
     assert_eq!(
         (host["route"].clone(), host["native"].clone()),
-        (json!("elegoolink"), json!(false))
+        (json!("elegoolink"), json!(true))
     );
     let online = |at: usize| {
         probe.ask(
@@ -2869,4 +2869,50 @@ fn a_calibration_and_a_nozzle_are_sent_only_once_confirmed() {
         "The printer is printing: it cannot be calibrated now."
     );
     assert_eq!(sent_as(&mock, "calibration").len(), 1);
+}
+
+/// The Centauri Carbon 2, over its own broker (`device::cc2`).
+#[test]
+fn a_centauri_carbon_2_is_drawn_and_told_to_pause() {
+    let _lock = sdcp_lock();
+    let mock = crate::device::cc2_mock::Mock::start(
+        "cc2-key-5519",
+        json!({
+            "machine_status": { "status": 2, "sub_status": 2075, "progress": 10 },
+            "print_status": { "filename": "cube.gcode" },
+            "extruder": { "temperature": 210, "target": 210 },
+            "led": { "status": 0 },
+        }),
+    );
+    mock.used();
+    let probe = Probe::plain();
+    probe.project("Elegoo", "Elegoo Centauri Carbon 2 0.4 nozzle");
+    probe.ask(
+        "print_host_set",
+        json!({ "host_type": "elegoolink", "print_host": mock.http.address(), "apikey": "cc2-key-5519" }),
+    );
+    let info = probe.ask("device_info", json!({}));
+    assert_eq!(
+        (info["native"].clone(), info["family"].clone()),
+        (json!(true), json!("elegoo"))
+    );
+    let read = probe.read();
+    assert_eq!(read["reading"]["file"], "cube.gcode", "{read}");
+    assert_eq!(read["caps"]["camera_frames"], false);
+    assert_eq!(read["caps"]["light_shown_only"], true);
+    assert!(
+        !probe
+            .refused(
+                "device_command",
+                json!({ "action": "light", "on": true, "confirmed": true })
+            )
+            .is_empty()
+    );
+    // Asked first: nothing sent until it is confirmed.
+    probe.ask("device_command", json!({ "action": "pause" }));
+    assert!(!mock.printer.lock().unwrap().methods.contains(&1021));
+    probe.confirmed(json!({ "action": "pause" }));
+    assert!(mock.printer.lock().unwrap().methods.contains(&1021));
+    probe.never_said("cc2-key-5519");
+    crate::device::cc2::TEST_PORT.store(0, std::sync::atomic::Ordering::SeqCst);
 }
