@@ -121,8 +121,8 @@ anywhere: a zip with the bundle on a Mac, with the program and its folder on
 Windows. `tools/check_package.py <zip>` starts one from a new folder, slices
 with it and opens its window. `.github/workflows/nightly.yml` does both each
 night `main` has changed, after the tests on both systems, and replaces the
-files of the `nightly` pre-release. Those are not signed, and hold no
-UltraNet bridge.
+files of the `nightly` pre-release. It signs them once that is set up
+(`.github/SIGNING.md`). They hold no UltraNet bridge.
 
 A first pass at the C++ application's main window, not yet the
 application: `apps/desktop/UI_PARITY.md` lists, for each of its tabs and
