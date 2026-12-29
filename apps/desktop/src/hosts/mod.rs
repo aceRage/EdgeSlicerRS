@@ -43,6 +43,7 @@ pub mod mock;
 pub mod moonraker;
 pub mod multiace;
 pub mod octoprint;
+pub mod over_rpc;
 pub mod queue;
 pub mod rpc;
 pub mod sdcp_files;
@@ -562,6 +563,8 @@ pub struct Http {
     api_key: Option<String>,
     tls: ureq::tls::TlsConfig,
     pub timeouts: Timeouts,
+    /// How it is reached where not at its address ([`over_rpc`]).
+    way: Option<Arc<dyn over_rpc::Way>>,
 }
 
 /// An answer: the status and the body as text.
@@ -587,6 +590,7 @@ impl Http {
             api_key: connection.apikey.clone().filter(|key| !key.is_empty()),
             tls: tls_config(&connection.printhost_cafile)?,
             timeouts,
+            way: None,
         })
     }
 
@@ -622,6 +626,9 @@ impl Http {
     }
 
     pub fn get(&self, path: &str) -> Result<Answer, String> {
+        if let Some(way) = &self.way {
+            return Self::by_way(way.as_ref(), "GET", path, self.timeouts.ask);
+        }
         let agent = self.agent(Some(self.timeouts.ask));
         read_answer(self.headers(agent.get(self.address.url(path))).call())
     }
@@ -676,6 +683,9 @@ impl Http {
     /// A POST with a JSON body of `{}` (Moonraker's commands take their
     /// arguments in the query), answered within `within`.
     pub fn post_empty(&self, path: &str, within: Duration) -> Result<Answer, String> {
+        if let Some(way) = &self.way {
+            return Self::by_way(way.as_ref(), "POST", path, within);
+        }
         let agent = self.agent(Some(within));
         let request = self
             .headers(agent.post(self.address.url(path)))

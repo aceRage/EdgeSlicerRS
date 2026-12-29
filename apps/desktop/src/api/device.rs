@@ -15,7 +15,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Session, all_printers::BAMBU, lock, print_host::Chosen};
+use super::{Session, all_printers::BAMBU, lock, print_host::Chosen, snapmaker_account::CLOUD};
 use crate::api::i18n::tr;
 use crate::device::{self, Caps, Command, Device};
 use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
@@ -43,7 +43,7 @@ pub(super) struct Devices {
     /// (ElegooSdcpFiles.cpp `m_confirmed_plan`).
     pub(super) confirmed: Mutex<HashMap<String, String>>,
     /// The cameras of U1s running (`u1_camera`).
-    monitors: Arc<device::u1_camera::Monitors>,
+    pub(super) monitors: Arc<device::u1_camera::Monitors>,
     /// What each printer of "Printers" last answered (`all_printers`).
     pub(super) board: Mutex<HashMap<String, super::all_printers::Known>>,
 }
@@ -193,6 +193,12 @@ impl Devices {
     }
 }
 
+/// The `deviceId` of a printer of the Snapmaker account, where `device`
+/// names one.
+fn cloud(args: &Value) -> Option<&str> {
+    args.get("device")?.as_str()?.strip_prefix(CLOUD)
+}
+
 impl Session {
     /// The app ends: no printer is left with its camera running for it.
     pub fn cameras_off(&self) {
@@ -229,6 +235,18 @@ impl Session {
     /// With `row`, that one of "Printers" instead, whatever the project.
     pub(super) fn found(&self, args: &Value) -> Result<Option<Found>, String> {
         let row = args.get("row").and_then(Value::as_str);
+        if let Some(id) = cloud(args) {
+            let (http, name) = self.snapmaker_printer(id)?;
+            return Ok(Some(Found {
+                device: Box::new(device::klipper::Klipper {
+                    http,
+                    u1: true,
+                    monitors: self.devices.monitors.clone(),
+                }),
+                key: format!("{CLOUD}{id}"),
+                name,
+            }));
+        }
         let bambu = match row.map(|row| row.strip_prefix(BAMBU)) {
             Some(Some(dev_id)) => Some(self.bambu_printer(&json!({ "dev_id": dev_id }))?),
             Some(None) => None,
@@ -291,6 +309,10 @@ impl Session {
     /// `native` false for a family drawn by the printer's own page alone.
     /// Asks the printer nothing, but which kind an "Octo/Klipper" host is.
     fn device_info(&self, args: &Value) -> Result<Value, String> {
+        if let Some(id) = cloud(args) {
+            let (_, name) = self.snapmaker_printer(id)?;
+            return Ok(json!({ "native": true, "family": "u1", "printer": name }));
+        }
         if self.is_bambu_project(args)? {
             return Ok(json!({ "native": true, "family": "bambu" }));
         }

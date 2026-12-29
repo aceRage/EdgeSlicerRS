@@ -38,6 +38,17 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 # Sending to printers (`src/hosts`): a small blocking HTTP client, with
 # time-outs of each kind and TLS through rustls, for "HTTPS CA File".
 ureq = { version = "3.5.1", default-features = false, features = ["rustls"] }
+# The Snapmaker account's broker (`src/snapmaker/mqtt.rs`): the TLS ureq
+# brings, on a socket of our own, with a client certificate; and Mozilla's
+# roots, as ureq takes them.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# What opens a cloud U1's camera picture (`src/device/sealed.rs`): ring's
+# PBKDF2 (rustls' own provider), and AES-256-CBC, which ring has not. All
+# are in the tree already; MIT OR Apache-2.0 (ring: Apache-2.0 AND ISC).
+ring = "0.17"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
 
 # The Bambu sign-in window's guard (`src/ultranet/account.rs`): the
 # addresses it may go to, read as a browser reads them. Already in the
@@ -63,6 +74,8 @@ windows-native-keyring-store = { version = "=1.1.0", default-features = false }
 zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
 
 [dev-dependencies]
+# Certificates for the test broker (`src/snapmaker/mock.rs`).
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # A folder of its own for each test's settings and profiles.
 tempfile = "3"
 # To read back the 3MF files the exports write.

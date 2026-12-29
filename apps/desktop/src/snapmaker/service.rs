@@ -8,6 +8,9 @@
 //! - The account's printers: `POST .../user/device/list`, `Bearer <token>`,
 //!   as Snapmaker's bundled page asks (main.*.js).
 //!
+//! - The way to its printers: `GET .../user/device/getMqttCert`, the same
+//!   way ([`super::broker`]).
+//!
 //! An answer is `{ code, msg, data }`: 200 or 0 is success, whatever the
 //! HTTP status; 401, 100110 and 100000 to 199999 mean that the session is
 //! over, as the bundled page reads them.
@@ -21,6 +24,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::account::{CloudPrinter, Sites, User};
+use super::broker::Pass;
 
 /// Why the service gave nothing.
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +141,20 @@ impl Service {
             Trouble::Said("Snapmaker's service answered without a list of printers.".into())
         })?;
         Ok(list.iter().filter_map(CloudPrinter::read).collect())
+    }
+}
+
+impl Service {
+    /// What the account signs in to its broker with. In memory only: it
+    /// holds a private key.
+    pub fn broker(&self, token: &str) -> Result<Pass, Trouble> {
+        let url = format!("{}/user/device/getMqttCert", self.sites.api);
+        let data = self
+            .ask(&url, Some(&format!("Bearer {token}")), &Ask::Get)
+            .map_err(|trouble| clean(trouble, token))?;
+        Pass::read(&data).ok_or_else(|| {
+            Trouble::Said("Snapmaker's service answered without a way to its broker.".into())
+        })
     }
 }
 

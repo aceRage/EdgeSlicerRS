@@ -11,7 +11,11 @@ use std::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::hosts::mock::{Got, Printer, Script};
+use crate::hosts::{
+    Connection,
+    mock::{Got, Printer, Script, U1Setup, u1},
+};
+use crate::snapmaker::mock::Broker;
 
 const TOKEN: &str = "T0KEN.of-the_test";
 
@@ -113,6 +117,21 @@ impl Probe {
                 assert!(!holds || entry.file_name() == crate::secrets::FILE);
                 holds
             })
+    }
+
+    /// A project on a U1.
+    fn open_u1(&self) {
+        let small = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../reference/EdgeSlicer/tests/data/support_corpus/twopart_groups.3mf");
+        let id = self.call("project_open", json!({ "path": small })).unwrap()["id"].clone();
+        let (vendor, machine) = ("Snapmaker", "Snapmaker U1 (0.4 nozzle)");
+        let of = json!({ "vendor": vendor, "machine": machine });
+        let presets = self.call("presets", of).unwrap();
+        let set = json!({
+            "project": id, "source": "presets", "vendor": vendor, "machine": machine,
+            "process": presets["processes"][0], "filaments": [presets["filaments"][0]], "initial": true,
+        });
+        self.call("project_set", set).unwrap();
     }
 
     fn never_said(&self) {
@@ -328,24 +347,235 @@ fn a_browser_cannot_sign_in() {
 fn a_printer_added_by_its_address_is_told_apart() {
     let side = side();
     let probe = Probe::signed_in(&side);
-    let small = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../reference/EdgeSlicer/tests/data/support_corpus/twopart_groups.3mf");
-    let id = probe
-        .call("project_open", json!({ "path": small }))
-        .unwrap()["id"]
-        .clone();
-    let (vendor, machine) = ("Snapmaker", "Snapmaker U1 (0.4 nozzle)");
-    let of = json!({ "vendor": vendor, "machine": machine });
-    let presets = probe.call("presets", of).unwrap();
-    let set = json!({
-        "project": id, "source": "presets", "vendor": vendor, "machine": machine,
-        "process": presets["processes"][0], "filaments": [presets["filaments"][0]], "initial": true,
-    });
-    probe.call("project_set", set).unwrap();
+    probe.open_u1();
     let host = json!({ "host_type": "octoprint", "print_host": "http://192.0.2.7", "name": "By the window" });
     probe.call("print_host_set", host).unwrap();
     let status = probe.ask("snapmaker_account");
     assert_eq!(status["for_u1"], true);
     assert_eq!(status["printers"][0]["by_address"], "By the window");
     assert_eq!(status["printers"][1]["by_address"], Value::Null);
+}
+
+// ---- status and control through the account's broker ----
+
+/// The two printers of `two`, the first a U1 on the stand-in for one on the
+/// local network (`hosts::mock::u1`), reached through a broker; the second
+/// silent.
+struct Cloud {
+    probe: Probe,
+    broker: Broker,
+    u1: Printer,
+    side: Printer,
+    /// The service takes the token no more.
+    over: Arc<Mutex<bool>>,
+}
+
+fn cloud() -> Cloud {
+    let (u1, _) = u1(U1Setup::default());
+    let connection = Connection {
+        print_host: u1.address(),
+        ..Connection::default()
+    };
+    let timeouts = crate::hosts::Timeouts::default();
+    let http = Http::new(&connection, timeouts).unwrap();
+    // JSON-RPC back into the HTTP call it is.
+    let broker = Broker::start(
+        crate::snapmaker::mock::HOST,
+        Arc::new(move |serial, request| {
+            if serial != "SN0001" {
+                return None;
+            }
+            let params = &request["params"];
+            let fields = params.get("objects").unwrap_or(params).as_object();
+            let query: Vec<String> = (fields.into_iter().flatten())
+                .map(|(key, value)| {
+                    let value = match value {
+                        Value::Null => String::new(),
+                        Value::Array(all) => {
+                            let all: Vec<&str> = all.iter().filter_map(Value::as_str).collect();
+                            format!("={}", all.join(","))
+                        }
+                        value => format!(
+                            "={}",
+                            crate::hosts::snapmaker::encode(value.as_str()?, false)
+                        ),
+                    };
+                    Some(crate::hosts::snapmaker::encode(key, false) + &value)
+                })
+                .collect::<Option<_>>()?;
+            let method = request["method"].as_str()?;
+            let path = format!("{}?{}", method.replace('.', "/"), query.join("&"));
+            let reads = method.contains("objects") || method.contains("metadata");
+            let answer = if reads {
+                http.get(&path)
+            } else {
+                http.post_empty(&path, http.timeouts.ask)
+            }
+            .unwrap();
+            let body = answer.json()?;
+            Some(match body.get("result") {
+                Some(result) => json!({ "result": result }),
+                None => json!({ "error": { "code": 400, "message": body.to_string() } }),
+            })
+        }),
+    );
+    let over: Arc<Mutex<bool>> = Arc::default();
+    let (pass, ended) = (broker.pass(), over.clone());
+    let side = Printer::start(
+        Box::new(move |got, _| {
+            if *ended.lock().unwrap() {
+                return (200, json!({ "code": 401 }).to_string());
+            }
+            let auth = got.header("Authorization").unwrap_or_default();
+            if got.url == "/api/user/device/getMqttCert" && auth == format!("Bearer {TOKEN}") {
+                return (200, json!({ "code": 200, "data": pass }).to_string());
+            }
+            answering(got, two())
+        }),
+        None,
+    );
+    let mut probe = Probe::new(&side);
+    let session = Arc::get_mut(&mut probe.session).unwrap();
+    session.snapmaker.trust = broker.trust.clone();
+    lock(&session.snapmaker.state).broker = Arc::new(crate::snapmaker::broker::Broker::trusting(
+        broker.trust.clone(),
+    ));
+    session.hosts.timeouts.ask = Duration::from_secs(3);
+    probe.ask("snapmaker_account_sign_in");
+    probe.session.snapmaker_token(TOKEN);
+    probe.open_u1();
+    Cloud {
+        probe,
+        broker,
+        u1,
+        side,
+        over,
+    }
+}
+
+impl Cloud {
+    fn asked(&self, path: &str) -> usize {
+        (self.side.asked().iter())
+            .filter(|asked| asked.contains(path))
+            .count()
+    }
+
+    /// The commands the U1 itself was given.
+    fn told(&self) -> Vec<String> {
+        (self.u1.asked().into_iter())
+            .filter(|asked| asked.starts_with("POST"))
+            .collect()
+    }
+}
+
+/// What the page is told of a U1 is the same through the account as on the
+/// local network, and so is what the U1 is told.
+#[test]
+fn a_u1_of_the_account_is_read_and_told_as_one_on_the_local_network() {
+    let cloud = cloud();
+    let probe = &cloud.probe;
+    let far = json!({ "device": "snapmaker:d1" });
+    // Nothing is asked of the broker's address until a printer is looked at.
+    assert_eq!(cloud.asked("getMqttCert"), 0);
+    let info = probe.call("device_info", far.clone()).unwrap();
+    assert_eq!(
+        info,
+        json!({ "native": true, "family": "u1", "printer": "Workshop" })
+    );
+    let mut there = probe.call("device_read", far.clone()).unwrap();
+    assert_eq!(there["printer"], "Workshop", "{there}");
+    let host =
+        json!({ "host_type": "octoprint", "print_host": cloud.u1.address(), "name": "Near" });
+    probe.call("print_host_set", host).unwrap();
+    let mut here = probe.call("device_read", json!({})).unwrap();
+    assert_eq!(here["printer"], "Near", "{here}");
+    // The camera is the printer's own page there, where it has one.
+    for read in [&mut here, &mut there] {
+        read["printer"].take();
+        for camera in ["camera", "camera_page", "camera_frames"] {
+            read["caps"][camera].take();
+        }
+        read["reading"]["camera"].take();
+    }
+    assert_eq!(here["reading"]["state"], there["reading"]["state"]);
+    assert_eq!(here, there);
+
+    // A command: asked about first, and not sent; then sent once.
+    let mut told = json!({ "action": "temperature", "heater": "heater_bed", "target": 60 });
+    let near = probe.call("device_command", told.clone()).unwrap();
+    told["device"] = far["device"].clone();
+    let asked = probe.call("device_command", told.clone()).unwrap();
+    assert_eq!(
+        asked.to_string().replace("Workshop", "Near"),
+        near.to_string()
+    );
+    assert_eq!(cloud.told(), Vec::<String>::new());
+    told["confirmed"] = json!(true);
+    probe.call("device_command", told).unwrap();
+    assert_eq!(cloud.told().len(), 1);
+    assert_eq!(cloud.asked("getMqttCert"), 1);
+    assert_eq!(
+        cloud
+            .broker
+            .connections
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    probe.never_said();
+    for answer in probe.answers.lock().unwrap().iter() {
+        assert!(!answer.contains("PRIVATE KEY") && !answer.contains("app-42"));
+    }
+}
+
+#[test]
+fn a_printer_that_is_offline_or_not_the_accounts_is_said() {
+    let cloud = cloud();
+    let read = |device: &str| {
+        let device = json!({ "device": device });
+        cloud.probe.call("device_read", device).unwrap()
+    };
+    let silent = read("snapmaker:d2");
+    assert_eq!(silent["online"], false);
+    let said = silent["error"].as_str().unwrap();
+    assert!(said.contains("did not answer"), "{said}");
+    let other = read("snapmaker:d9");
+    let said = other["error"].as_str().unwrap();
+    assert!(said.contains("not bound"), "{said}");
+    // The one that answers is not held up by it.
+    assert_eq!(read("snapmaker:d1")["printer"], "Workshop");
+}
+
+#[test]
+fn signed_out_no_printer_of_the_account_is_reached() {
+    let cloud = cloud();
+    let far = json!({ "device": "snapmaker:d1" });
+    let read = cloud.probe.call("device_read", far.clone()).unwrap();
+    assert_eq!(read["printer"], "Workshop");
+    let methods = cloud.broker.methods().len();
+    // Whoever still holds one of the printers, as a running camera does.
+    let (held, _) = cloud.probe.session.snapmaker_printer("d1").unwrap();
+    cloud.probe.ask("snapmaker_account_sign_out");
+    assert!(held.get("printer/objects/list").is_err());
+    let read = cloud.probe.call("device_read", far).unwrap();
+    assert_eq!(read["online"], false);
+    assert_eq!(cloud.broker.methods().len(), methods);
+}
+
+#[test]
+fn a_session_that_ended_is_found_out_when_a_printer_is_asked() {
+    let cloud = cloud();
+    *cloud.over.lock().unwrap() = true;
+    let far = json!({ "device": "snapmaker:d1" });
+    let read = cloud.probe.call("device_read", far).unwrap();
+    assert_eq!(
+        read["error"],
+        "Login information expired. Please login again."
+    );
+    let after = cloud.probe.ask("snapmaker_account");
+    assert_eq!(after["signed_in"], false);
+    assert_eq!(
+        after["said"],
+        "Login information expired. Please login again."
+    );
+    assert!(!cloud.probe.holds_token());
 }

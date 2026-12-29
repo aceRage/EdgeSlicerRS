@@ -16,15 +16,19 @@
 //! store, and it is read only when the person does something with the
 //! account, or opens Device once the store is at hand.
 
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use serde_json::{Value, json};
 
 use super::{Session, bambu_account::Opener, lock};
 use crate::api::i18n::tr;
-use crate::hosts::{Address, kept::write_whole, snapmaker::is_u1};
+use crate::hosts::{Address, Http, kept::write_whole, snapmaker::is_u1};
 use crate::snapmaker::{
     account::{self, CloudPrinter, Region, Sites, User},
+    broker::{Broker, Printer, Trust},
     service::{Service, Timeouts, Trouble},
 };
 
@@ -37,6 +41,10 @@ pub(super) const JSON: [&str; 4] = [
 ];
 
 /// The token's id in `crate::secrets`. No serial begins with `@`.
+/// One of the account's printers, where a device is named: this and its
+/// `deviceId`.
+pub(super) const CLOUD: &str = "snapmaker:";
+
 const TOKEN_ID: &str = "@snapmaker-account";
 /// Who is signed in and the account's printers, without the token.
 pub(super) const FILE: &str = "snapmaker_account.json";
@@ -63,6 +71,8 @@ struct State {
     region: Region,
     user: Option<User>,
     printers: Vec<CloudPrinter>,
+    /// The way to the printers; another for each sign-in.
+    broker: Arc<Broker>,
     /// Counts sign-ins and sign-outs: an answer to a question from before
     /// one is dropped (GUI_App.cpp `m_sm_signin_gen`).
     turn: u64,
@@ -75,6 +85,8 @@ pub(super) struct Snapmaker {
     /// A stand-in for the account's side (`account::OVERRIDE`).
     stand_in: Option<String>,
     timeouts: Timeouts,
+    /// Whose certificates a broker's own may be from.
+    pub(super) trust: Trust,
 }
 
 impl Snapmaker {
@@ -102,6 +114,7 @@ impl Snapmaker {
             path,
             stand_in: std::env::var(account::OVERRIDE).ok(),
             timeouts: Timeouts::default(),
+            trust: Trust::default(),
         }
     }
 
@@ -179,7 +192,11 @@ impl Session {
             _ => Vec::new(),
         };
         let at_hand = lock(&self.bambu.kept).codes_at_hand();
-        let state = lock(&self.snapmaker.state);
+        let mut state = lock(&self.snapmaker.state);
+        // Found out while a printer was asked something.
+        if state.user.is_some() && state.broker.refused() {
+            self.snapmaker_ended(&mut state);
+        }
         let printers: Vec<Value> = (state.printers.iter())
             .map(|printer| {
                 let by_address = (devices.iter())
@@ -351,7 +368,46 @@ impl Session {
         state.phase = Phase::Idle;
         state.user = None;
         state.printers = Vec::new();
+        state.broker.end();
+        state.broker = Arc::new(Broker::trusting(self.snapmaker.trust.clone()));
         self.snapmaker.keep(state)
+    }
+
+    /// One of the account's printers, asked through the account's broker, and
+    /// its name. Reads the token where the way there is not known yet.
+    pub(super) fn snapmaker_printer(&self, id: &str) -> Result<(Http, String), String> {
+        let (region, broker, printer) = {
+            let state = lock(&self.snapmaker.state);
+            if state.user.is_none() {
+                return Err(tr("Login information expired. Please login again."));
+            }
+            let printer = (state.printers.iter().find(|printer| printer.id == id))
+                .ok_or("This printer is not bound to the Snapmaker account any more.")?;
+            (state.region, state.broker.clone(), printer.clone())
+        };
+        let token = match broker.has_pass() {
+            true => None,
+            false => Some(self.snapmaker_token_kept(region)?),
+        };
+        let service = self.snapmaker.service(region)?;
+        let source = Arc::new(move || match &token {
+            Some(Some(token)) => service.broker(token),
+            Some(None) => Err(Trouble::Ended),
+            // The way known a moment ago is over: the next question has the
+            // token with it.
+            None => Err(Trouble::Unreachable),
+        });
+        let name = if printer.name.is_empty() {
+            printer.sn.clone()
+        } else {
+            printer.name
+        };
+        let way = Printer {
+            broker,
+            source,
+            serial: printer.sn,
+        };
+        Ok((Http::over(Arc::new(way), self.hosts.timeouts), name))
     }
 
     /// The account's printers asked for again. Reads the token.
@@ -385,6 +441,8 @@ impl Session {
     /// that fails the person is told, and is still signed in), then ended
     /// at the service, which nothing here waits for.
     fn snapmaker_sign_out(&self) -> Result<(), String> {
+        // While there is still a way to them.
+        self.devices.monitors.end_far();
         let mut state = lock(&self.snapmaker.state);
         let region = state.region;
         let token = self.snapmaker_token_kept(region).ok().flatten();

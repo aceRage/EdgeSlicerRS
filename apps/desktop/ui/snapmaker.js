@@ -2,7 +2,8 @@
 
 // The Snapmaker account in Device, for a project on a U1 (MainFrame.cpp's
 // Account menu): who is signed in, signing in and out, and the account's
-// U1s with whether each is online. The sign-in page is a window of its own
+// U1s with whether each is online; one pressed is the one Status is on,
+// asked through the account. The sign-in page is a window of its own
 // and the token stays with the session (src/api/snapmaker_account.rs): this
 // page is only told whose account it is.
 
@@ -12,7 +13,18 @@ const snapmakerState = {
   // The list asked for once a run by itself, where the token can be read
   // without the system asking the person.
   refreshed: false,
+  // The account's printers as last told, and which of them each project's
+  // Status is on (its id): none, and it is on the printer added by hand.
+  printers: [],
+  on: new Map(),
 };
+
+// What hosts.js asks: the printer picked for this project, named as the
+// session takes it.
+function snapmakerPicked() {
+  const printer = snapmakerState.printers.find((one) => one.id === snapmakerState.on.get(activeId()));
+  return printer ? { device: `snapmaker:${printer.id}`, name: printer.name || printer.sn } : null;
+}
 
 const snapmakerParts = (() => {
   const button = (id, text, title = '') => el('button', { type: 'button', id, textContent: t(text), title: title && t(title) });
@@ -39,8 +51,16 @@ const snapmakerParts = (() => {
 // A U1 of the account: its name and serial, which tell two apart, whether
 // it is online, and the device added by hand that is at its address.
 function snapmakerPrinter(printer) {
+  const picked = snapmakerState.on.get(activeId()) === printer.id;
+  const name = el('button', { type: 'button', className: 'name', textContent: printer.name || printer.sn, title: t(picked ? 'Back to the printer added by its address' : 'Show and control this printer through the Snapmaker account') });
+  name.setAttribute('aria-pressed', String(picked));
+  name.addEventListener('click', () => {
+    if (picked) snapmakerState.on.delete(activeId());
+    else snapmakerState.on.set(activeId(), printer.id);
+    showPrinterPage();
+  });
   return el('li', {},
-    el('span', { className: 'name', textContent: printer.name || printer.sn }),
+    name,
     el('span', { className: 'quiet num', textContent: printer.sn }),
     printer.by_address ? el('span', { className: 'quiet', textContent: fmt(t('Also added by its address: %1%'), printer.by_address) }) : '',
     el('span', { className: `quiet${printer.online ? ' online' : ''}`, textContent: t(printer.online ? 'Online' : 'Offline') }),
@@ -50,6 +70,10 @@ function snapmakerPrinter(printer) {
 function drawSnapmakerAccount(account) {
   const parts = snapmakerParts;
   $('snapmaker-account').hidden = !account || !account.for_u1;
+  const before = snapmakerPicked();
+  snapmakerState.printers = $('snapmaker-account').hidden ? [] : account.printers;
+  // Signed out, or not bound any more: back to the printer added by hand.
+  if (before && !snapmakerPicked()) showPrinterPage();
   if ($('snapmaker-account').hidden) return;
   const busy = account.phase !== 'idle';
   parts.who.textContent = `${t('Snapmaker')}: ${account.signed_in ? account.name || '' : t('signed out')}`;

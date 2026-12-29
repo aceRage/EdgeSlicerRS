@@ -31,7 +31,9 @@ const hostsState = {
 // The project and the printer of its model that Device shows: what every
 // call about that printer is made with, so that it goes to the one looked at
 // whatever is picked elsewhere meanwhile.
-const onDevice = () => ({ project: activeId(), device: (!isBambu() && hostsState.info && hostsState.info.device) || undefined });
+// One of the Snapmaker account's printers where one is picked (snapmaker.js).
+const accountPrinter = () => (typeof snapmakerPicked === 'function' ? snapmakerPicked() : null);
+const onDevice = () => ({ project: activeId(), device: (accountPrinter() || {}).device || (!isBambu() && hostsState.info && hostsState.info.device) || undefined });
 const deviceLabel = (device) => (device.name && device.name !== device.print_host ? `${device.name}  ${device.print_host}` : device.print_host);
 
 // The printer's address may be framed in this document: the served page
@@ -761,10 +763,11 @@ function showPrinterPage() {
   if (bambu) showBambuDevice();
   else if (typeof hideBambuDevice === 'function') hideBambuDevice();
   if (typeof showSnapmakerAccount === 'function') showSnapmakerAccount();
-  const url = !bambu && info && info.printer ? info.device_url : null;
-  const native = bambu || Boolean(url && info.native);
+  const cloud = !bambu && accountPrinter();
+  const url = !bambu && !cloud && info && info.printer ? info.device_url : null;
+  const native = bambu || Boolean(cloud) || Boolean(url && info.native);
   const has = { status: native, storage: Boolean(url) || bambu, hms: bambu, update: bambu, page: Boolean(url) };
-  const shown = bambu || Boolean(url);
+  const shown = bambu || Boolean(cloud) || Boolean(url);
   hostsState.native = native;
   $('device-bar').hidden = !shown;
   $('device-view').hidden = !shown;
@@ -781,7 +784,7 @@ function showPrinterPage() {
   const several = Boolean(url) && info.devices.length > 1;
   $('device-pick').hidden = !several;
   if (several) fill($('device-choice'), info.devices.map((device) => device.id), info.device, info.devices.map(deviceLabel));
-  $('device-address').textContent = several ? '' : url || '';
+  $('device-address').textContent = cloud ? cloud.name : several ? '' : url || '';
   $('device-address').title = url ? (info.from === 'kept' ? info.target : 'As the printer preset gives it') : '';
   $('device-reload').hidden = !url;
   $('device-connect').hidden = !url;

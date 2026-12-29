@@ -331,7 +331,7 @@ function drawHeads(caps, r) {
 const newestFiles = { of: null, files: [], note: '' };
 
 function drawFiles(caps, r) {
-  const shown = isU1(caps) && Boolean(hostsState.info && hostsState.info.storage);
+  const shown = isU1(caps) && !accountPrinter() && Boolean(hostsState.info && hostsState.info.storage);
   $('dv-files-card').hidden = !shown;
   if (!shown) return;
   const on = onDevice();

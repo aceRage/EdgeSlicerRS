@@ -12,4 +12,8 @@
 //! says, so that all of it is tested without a window.
 
 pub mod account;
+pub mod broker;
+#[cfg(test)]
+pub mod mock;
+pub mod mqtt;
 pub mod service;

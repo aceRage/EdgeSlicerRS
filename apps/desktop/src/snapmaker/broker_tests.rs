@@ -1,0 +1,199 @@
+//! A printer over the broker, against one on 127.0.0.1 (`super::super::mock`).
+
+use super::*;
+use crate::snapmaker::mock;
+
+const SERIAL: &str = "SN0001";
+
+fn times() -> Times {
+    Times {
+        connect: Duration::from_secs(8),
+        unused: Duration::from_secs(20),
+        again: Duration::from_millis(100),
+    }
+}
+
+fn answering() -> Arc<mock::Answers> {
+    Arc::new(|serial, request| match request["method"].as_str()? {
+        "printer.info" => Some(json!({ "result": { "serial": serial } })),
+        "none.such" => Some(json!({ "error": { "code": -32601, "message": "Method not found" } })),
+        "refused" => Some(json!({ "error": { "code": 400, "message": "too hot" } })),
+        _ => None,
+    })
+}
+
+fn printer(mock: &mock::Broker, trust: Trust, times: Times, serial: &str) -> Printer {
+    let pass = Pass::read(&mock.pass()).unwrap();
+    Printer {
+        broker: Arc::new(Broker::with(trust, times)),
+        source: Arc::new(move || Ok(pass.clone())),
+        serial: serial.into(),
+    }
+}
+
+fn ask(printer: &Printer, method: &str) -> Result<Value, Failure> {
+    printer.ask(method, &json!({ "a": 1 }), Duration::from_secs(8))
+}
+
+#[test]
+fn a_printer_answers_over_the_broker() {
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let printer = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    let serial = json!({ "serial": SERIAL });
+    assert_eq!(ask(&printer, "printer.info"), Ok(serial.clone()));
+    assert_eq!(ask(&printer, "printer.info"), Ok(serial));
+    assert_eq!(ask(&printer, "none.such"), Err(Failure::NoSuchMethod));
+    let refused = Failure::Error("The printer refused: too hot".into());
+    assert_eq!(ask(&printer, "refused"), Err(refused));
+    let got = mock.got.lock().unwrap().clone();
+    assert_eq!(got[0]["params"], json!({ "a": 1 }));
+    assert_eq!(got[0]["jsonrpc"], "2.0");
+    assert_ne!(got[0]["id"], got[1]["id"]);
+    // The printer's clock is not known at first, and then it is.
+    assert_eq!(got[0]["dev_time"], -1);
+    let theirs = got[1]["dev_time"].as_i64().unwrap();
+    assert!((998..1010).contains(&theirs), "{theirs}");
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_silent_printer_and_one_not_the_accounts_are_said() {
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let printer = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    let silent = printer.ask("silence", &json!({}), Duration::from_millis(700));
+    let Err(Failure::Error(said)) = silent else {
+        panic!("{silent:?}");
+    };
+    assert!(said.contains("did not answer"), "{said}");
+    // The connection stands.
+    assert!(ask(&printer, "printer.info").is_ok());
+    let other = Printer {
+        broker: printer.broker.clone(),
+        source: printer.source.clone(),
+        serial: mock::FORBIDDEN.into(),
+    };
+    let Err(Failure::Error(said)) = ask(&other, "printer.info") else {
+        panic!("heard");
+    };
+    assert!(said.contains("does not let"), "{said}");
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_certificate_that_is_not_the_brokers_is_refused() {
+    let not_trusted = |mock: &mock::Broker, trust: Trust| {
+        let printer = printer(mock, trust, times(), SERIAL);
+        let Err(Failure::Error(said)) = ask(&printer, "printer.info") else {
+            panic!("trusted");
+        };
+        assert!(said.contains("not trusted"), "{said}");
+        assert_eq!(mock.connections.load(Ordering::Relaxed), 0);
+    };
+    // From an authority nobody knows.
+    let mock = mock::Broker::start(mock::HOST, answering());
+    not_trusted(&mock, Trust::default());
+    // From a known one, for another name: the reference takes it.
+    let other = mock::Broker::start("broker.example.com", answering());
+    not_trusted(&other, other.trust.clone());
+}
+
+#[test]
+fn a_cut_line_is_made_again_and_nothing_is_sent_twice() {
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let printer = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    assert!(ask(&printer, "printer.info").is_ok());
+    // Cut while a question is open: said at once, not after its time.
+    let began = Instant::now();
+    let failed = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| printer.ask("silence", &json!({}), Duration::from_secs(30)));
+        while mock.got.lock().unwrap().len() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        mock.cut();
+        asking.join().unwrap()
+    });
+    assert_eq!(failed, Err(Failure::Error(broke())));
+    assert!(began.elapsed() < Duration::from_secs(15));
+    let until = Instant::now() + Duration::from_secs(10);
+    while ask(&printer, "printer.info").is_err() {
+        assert!(Instant::now() < until, "not made again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(mock.methods(), ["printer.info", "silence", "printer.info"]);
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn it_is_not_tried_again_at_once_nor_kept_unused() {
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    let printer = Printer {
+        broker: Arc::new(Broker::with(
+            mock.trust.clone(),
+            Times {
+                again: Duration::from_secs(60),
+                ..times()
+            },
+        )),
+        source: Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            Err(Trouble::Said("no pass".into()))
+        }),
+        serial: SERIAL.into(),
+    };
+    for _ in 0..3 {
+        let failed = ask(&printer, "printer.info");
+        assert_eq!(failed, Err(Failure::Error("no pass".into())));
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+    let short = Times {
+        unused: Duration::from_millis(300),
+        ..times()
+    };
+    let printer = super::tests::printer(&mock, mock.trust.clone(), short, SERIAL);
+    assert!(ask(&printer, "printer.info").is_ok());
+    let link = lock(&printer.broker.now).link.clone().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !link.broken.load(Ordering::Acquire) {
+        assert!(Instant::now() < until, "still connected");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Not a failure: asked again, it is there again.
+    assert!(ask(&printer, "printer.info").is_ok());
+}
+
+#[test]
+fn a_pass_is_read_by_either_name() {
+    let pass = Pass::read(&json!({
+        "ip": "b.example.com", "clientid": "c", "secretId": "C", "secretKey": "K",
+        "publishTopics": ["/config", "/request/v2"], "topics": { "subscribe": ["/response"] },
+    }))
+    .unwrap();
+    assert_eq!((pass.host.as_str(), pass.port), ("b.example.com", 8883));
+    assert_eq!((pass.cert.as_str(), pass.key.as_str()), ("C", "K"));
+    assert_eq!(pass.request, "/request/v2");
+    assert_eq!(pass.response, "/response");
+    let shown = format!("{pass:?}");
+    assert!(
+        !shown.contains('K') && !shown.contains("example"),
+        "{shown}"
+    );
+    assert_eq!(Pass::read(&json!({ "endpoint": "b", "cert": "C" })), None);
+}
+
+#[test]
+fn signed_out_there_is_no_way_back() {
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let printer = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    assert!(ask(&printer, "printer.info").is_ok());
+    printer.broker.end();
+    assert!(!printer.broker.has_pass());
+    for _ in 0..2 {
+        assert!(ask(&printer, "printer.info").is_err());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 1);
+    assert_eq!(mock.methods(), ["printer.info"]);
+}
