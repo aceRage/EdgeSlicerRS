@@ -50,6 +50,25 @@ const snapmakerParts = (() => {
 
 // A U1 of the account: its name and serial, which tell two apart, whether
 // it is online, and the device added by hand that is at its address.
+// For "Print": the account's printers, named as the session takes them.
+const snapmakerDevices = () => snapmakerState.printers.map((printer) => ({
+  device: `snapmaker:${printer.id}`, name: printer.name || printer.sn, online: Boolean(printer.online),
+}));
+
+// The printers as the session has them, without Device being looked at.
+// Nothing outside the app is asked.
+async function readSnapmakerPrinters(project) {
+  const account = await call('snapmaker_account', { project });
+  if (activeId() === project) snapmakerState.printers = account.for_u1 ? account.printers : [];
+}
+
+// A plate went to `device`: Status is on that printer.
+function snapmakerSentTo(device) {
+  const printer = snapmakerDevices().find((one) => one.device === device);
+  if (printer) snapmakerState.on.set(activeId(), device.slice('snapmaker:'.length));
+  else snapmakerState.on.delete(activeId());
+}
+
 function snapmakerPrinter(printer) {
   const picked = snapmakerState.on.get(activeId()) === printer.id;
   const name = el('button', { type: 'button', className: 'name', textContent: printer.name || printer.sn, title: t(picked ? 'Back to the printer added by its address' : 'Show and control this printer through the Snapmaker account') });
@@ -72,6 +91,8 @@ function drawSnapmakerAccount(account) {
   $('snapmaker-account').hidden = !account || !account.for_u1;
   const before = snapmakerPicked();
   snapmakerState.printers = $('snapmaker-account').hidden ? [] : account.printers;
+  // "Print" can send where the account has a printer.
+  showButtons();
   // Signed out, or not bound any more: back to the printer added by hand.
   if (before && !snapmakerPicked()) showPrinterPage();
   if ($('snapmaker-account').hidden) return;

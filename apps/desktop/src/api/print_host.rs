@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use edge_engine::PrintAction;
 
 use super::print_history::{Way, way_to};
-use super::{Session, lock, needed};
+use super::{Session, device::cloud, lock, needed, snapmaker_account::CLOUD};
 use crate::api::i18n::tr;
 use crate::hosts::{
     self, Connection, HOST_TYPES, Options, Toolhead, Upload, elegoo,
@@ -98,12 +98,18 @@ pub(super) struct Chosen {
     pub(super) device: Option<Device>,
     /// What to call it: the device's name, else the preset's.
     pub(super) name: String,
+    /// A printer of the Snapmaker account, by its `deviceId`; then there is
+    /// neither a device nor an address.
+    pub(super) cloud: Option<String>,
 }
 
 impl Chosen {
     /// The id its jobs and its kept facts go by.
     pub(super) fn id(&self) -> Option<String> {
-        self.device.as_ref().map(|device| device.id.clone())
+        match &self.cloud {
+            Some(id) => Some(format!("{CLOUD}{id}")),
+            None => self.device.as_ref().map(|device| device.id.clone()),
+        }
     }
 }
 
@@ -258,6 +264,21 @@ impl Session {
     /// Asks no store for a secret.
     pub(super) fn chosen(&self, args: &Value, printer: &Printer) -> Result<Chosen, String> {
         let model = printer.model();
+        if let Some(id) = cloud(args) {
+            if !snapmaker::is_u1(&model) {
+                return Err("The project is not for a Snapmaker U1.".into());
+            }
+            return Ok(Chosen {
+                connection: Connection {
+                    host_type: "octoprint".into(),
+                    printer_model: model,
+                    ..Connection::default()
+                },
+                device: None,
+                name: self.snapmaker_name(id)?,
+                cloud: Some(id.to_owned()),
+            });
+        }
         let key = kept::model_key(&model, &printer.name);
         let device = {
             let mut kept = lock(&self.hosts.kept);
@@ -279,11 +300,13 @@ impl Session {
                 },
                 name: device.shown().to_owned(),
                 device: Some(device),
+                cloud: None,
             },
             None => Chosen {
                 connection: printer.preset(),
                 device: None,
                 name: printer.name.clone(),
+                cloud: None,
             },
         })
     }
@@ -346,7 +369,15 @@ impl Session {
     /// The host for the project's printer.
     pub(super) fn host(&self, args: &Value) -> Result<Box<dyn hosts::Host>, String> {
         let (_, chosen) = self.target(args)?;
-        hosts::make(&self.with_secrets(&chosen)?, self.hosts.timeouts)
+        self.host_of(&chosen)
+    }
+
+    /// The host for a printer chosen, with its secrets.
+    fn host_of(&self, chosen: &Chosen) -> Result<Box<dyn hosts::Host>, String> {
+        match &chosen.cloud {
+            Some(id) => Ok(Box::new(self.snapmaker_host(id)?)),
+            None => hosts::make(&self.with_secrets(chosen)?, self.hosts.timeouts),
+        }
     }
 
     /// `{ multiace, printer, model, from ("kept", "preset"), device (its id),
@@ -389,7 +420,12 @@ impl Session {
         let built = HOST_TYPES
             .iter()
             .any(|(key, _, built)| *built && *key == connection.host_type);
-        let made = hosts::make(connection, self.hosts.timeouts);
+        let far = chosen.cloud.is_some();
+        let made = if far {
+            self.host_of(&chosen)
+        } else {
+            hosts::make(connection, self.hosts.timeouts)
+        };
         let route = match connection.host_type.as_str() {
             "octoprint" if snapmaker::is_u1(&model) => "snapmaker",
             other => other,
@@ -407,13 +443,14 @@ impl Session {
         });
         // Tools that multiACE feeds: the plate goes to its inbox first
         // (Plater.cpp `send_gcode_legacy`, `has_virtual_tools`).
-        let multiace = route == "snapmaker" && has_virtual_tools(&printer.settings);
+        let multiace = !far && route == "snapmaker" && has_virtual_tools(&printer.settings);
         Ok(json!({
             "multiace": multiace,
             "printer": printer.name,
             "model": model,
             "from": if chosen.device.is_some() { "kept" } else { "preset" },
             "device": chosen.id(),
+            "account": far,
             "target": chosen.name,
             "devices": devices,
             "connection": {
@@ -433,8 +470,9 @@ impl Session {
             "can_start": made.as_ref().is_ok_and(|host| host.can_start()),
             // Storage (PrinterStorage.cpp `target_for_host`): Moonraker's
             // file API for "Octo/Klipper"; else the reference's reason.
-            "storage": matches!(route, "snapmaker" | "octoprint")
-                || (route == "elegoolink" && sdcp_files::is_cc1(&model)),
+            "storage": !far
+                && (matches!(route, "snapmaker" | "octoprint")
+                    || (route == "elegoolink" && sdcp_files::is_cc1(&model))),
             "storage_reason": storage_reason(&connection.host_type, &model),
             // The U1's toolhead map; the printer's state in Device.
             "toolheads": route == "snapmaker",
@@ -606,7 +644,10 @@ impl Session {
     }
 
     fn used(&self, printer: &Printer, chosen: &Chosen) -> Result<(), String> {
-        let Some(id) = chosen.id() else { return Ok(()) };
+        // The last used of the account's is not kept: it may leave it.
+        let Some(id) = chosen.id().filter(|_| chosen.cloud.is_none()) else {
+            return Ok(());
+        };
         let key = kept::model_key(&printer.model(), &printer.name);
         lock(&self.hosts.kept).used(&key, &printer.name, &id)
     }
@@ -737,10 +778,16 @@ impl Session {
                 &connection.printhost_cafile,
                 self.hosts.timeouts,
             )?),
-            None => hosts::make(&connection, self.hosts.timeouts)?,
+            None => self.host_of(&chosen)?,
         };
+        if inbox.is_some() && chosen.cloud.is_some() {
+            return Err("multiACE's inbox is reached by its address only.".into());
+        }
         if start && !host.can_start() {
             return Err("This printer cannot be started from here.".into());
+        }
+        if start && args["options"]["unload_at_end"] == true && !host.unloads()? {
+            return Err(hosts::NO_UNLOAD.into());
         }
         let (name, address) = match inbox {
             Some(typed) => (
@@ -749,7 +796,10 @@ impl Session {
             ),
             None => (name, connection.print_host.clone()),
         };
-        let shown = hosts::Address::parse(&address)?.shown().to_owned();
+        let shown = match chosen.cloud {
+            Some(_) => tr("Snapmaker cloud"),
+            None => hosts::Address::parse(&address)?.shown().to_owned(),
+        };
         let flag = |key: &str| args["options"][key].as_bool().unwrap_or(false);
         let filaments = printed_in(&done.sliced);
         // "Upload and Print" to a U1: the toolhead of each filament, as
@@ -805,6 +855,7 @@ impl Session {
             action: PrintAction::UploadedOnly,
             connection: match inbox {
                 Some(_) => "multiace",
+                None if chosen.cloud.is_some() => "snapmaker_cloud",
                 None => way_to(&connection.host_type, &connection.printer_model),
             },
             printer: match inbox {
@@ -837,14 +888,14 @@ impl Session {
     /// What the U1's toolheads hold, set against the plate's filaments:
     /// `{ printer, state, toolheads [{ index, type, sub_type, vendor, color,
     /// loaded, nozzle }], filaments [{ index, number, color, type, used }], mapping,
-    /// own_tools, warnings, problem }`. `mapping` given is checked; else the
+    /// own_tools, unloads, warnings, problem }`. `mapping` given is checked; else the
     /// first offer is answered: by colour among the nozzles that fit, or, with
     /// filaments put on tools by hand (`own_tools`), each on its own tool. A filament's `index` is the G-code's,
     /// its `number` the project's.
     fn printer_toolheads(&self, args: &Value) -> Result<Value, String> {
         let (done, _) = self.done(args)?;
         let (_, chosen) = self.target(args)?;
-        let host = hosts::make(&self.with_secrets(&chosen)?, self.hosts.timeouts)?;
+        let host = self.host_of(&chosen)?;
         let mut heads = host
             .toolheads()
             .ok_or("This printer does not say what its toolheads hold.")??;
@@ -870,6 +921,7 @@ impl Session {
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
             "own_tools": done.sliced.tools.is_some(),
+            "unloads": host.unloads()?,
             "problem": send_problem(&file, &mapping, &heads, &chosen.name, force, &done.sliced.settings),
         }))
     }

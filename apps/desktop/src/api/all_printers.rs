@@ -75,6 +75,7 @@ impl Session {
             connection: connection_of(device),
             name: device.shown().to_owned(),
             device: Some(device.clone()),
+            cloud: None,
         })
     }
 

@@ -29,6 +29,7 @@ use crate::hosts::{Address, Http, kept::write_whole, snapmaker::is_u1};
 use crate::snapmaker::{
     account::{self, CloudPrinter, Region, Sites, User},
     broker::{Broker, Printer, Trust},
+    send::{self, SnapmakerCloud},
     service::{Service, Timeouts, Trouble},
 };
 
@@ -76,6 +77,17 @@ struct State {
     /// Counts sign-ins and sign-outs: an answer to a question from before
     /// one is dropped (GUI_App.cpp `m_sm_signin_gen`).
     turn: u64,
+}
+
+impl State {
+    /// One of the account's printers.
+    fn bound(&self, id: &str) -> Result<&CloudPrinter, String> {
+        if self.user.is_none() {
+            return Err(tr("Login information expired. Please login again."));
+        }
+        (self.printers.iter().find(|printer| printer.id == id))
+            .ok_or_else(|| "This printer is not bound to the Snapmaker account any more.".into())
+    }
 }
 
 /// The account as the app keeps it.
@@ -373,17 +385,32 @@ impl Session {
         self.snapmaker.keep(state)
     }
 
+    /// What one of the account's printers is called.
+    pub(super) fn snapmaker_name(&self, id: &str) -> Result<String, String> {
+        let state = lock(&self.snapmaker.state);
+        Ok(state.bound(id)?.shown().to_owned())
+    }
+
+    /// One of the account's printers, to send a print to. Reads the token.
+    pub(super) fn snapmaker_host(&self, id: &str) -> Result<SnapmakerCloud, String> {
+        let (http, _) = self.snapmaker_printer(id)?;
+        let region = lock(&self.snapmaker.state).region;
+        let token = (self.snapmaker_token_kept(region)?)
+            .ok_or_else(|| tr("Login information expired. Please login again."))?;
+        Ok(SnapmakerCloud {
+            lan: send::lan(http),
+            service: self.snapmaker.service(region)?,
+            token,
+            id: id.to_owned(),
+        })
+    }
+
     /// One of the account's printers, asked through the account's broker, and
     /// its name. Reads the token where the way there is not known yet.
     pub(super) fn snapmaker_printer(&self, id: &str) -> Result<(Http, String), String> {
         let (region, broker, printer) = {
             let state = lock(&self.snapmaker.state);
-            if state.user.is_none() {
-                return Err(tr("Login information expired. Please login again."));
-            }
-            let printer = (state.printers.iter().find(|printer| printer.id == id))
-                .ok_or("This printer is not bound to the Snapmaker account any more.")?;
-            (state.region, state.broker.clone(), printer.clone())
+            (state.region, state.broker.clone(), state.bound(id)?.clone())
         };
         let token = match broker.has_pass() {
             true => None,
@@ -397,11 +424,7 @@ impl Session {
             // token with it.
             None => Err(Trouble::Unreachable),
         });
-        let name = if printer.name.is_empty() {
-            printer.sn.clone()
-        } else {
-            printer.name
-        };
+        let name = printer.shown().to_owned();
         let way = Printer {
             broker,
             source,

@@ -25,7 +25,8 @@ pub trait Way: Send + Sync {
 }
 
 /// The calls that go over it: the method, the path, the RPC method.
-const CALLS: [(&str, &str, &str); 9] = [
+const CALLS: [(&str, &str, &str); 10] = [
+    ("GET", "machine/system_info", "machine.system_info"),
     ("GET", "printer/info", "printer.info"),
     ("GET", "printer/objects/list", "printer.objects.list"),
     ("GET", "printer/objects/query", "printer.objects.query"),

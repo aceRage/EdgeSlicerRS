@@ -368,10 +368,33 @@ struct Cloud {
     side: Printer,
     /// The service takes the token no more.
     over: Arc<Mutex<bool>>,
+    /// The U1's side of a sending.
+    far: Arc<Mutex<FarSide>>,
+}
+
+/// What the U1 answers to the calls it has only through the account, and
+/// what it was told.
+struct FarSide {
+    firmware: &'static str,
+    answer: Value,
+    orders: Vec<(String, Value)>,
+    /// How the storage answers a `PUT` whose address ends so.
+    storage: (&'static str, u16),
 }
 
 fn cloud() -> Cloud {
-    let (u1, _) = u1(U1Setup::default());
+    cloud_with(U1Setup::default())
+}
+
+fn cloud_with(setup: U1Setup) -> Cloud {
+    let far = Arc::new(Mutex::new(FarSide {
+        firmware: "1.3.0",
+        answer: json!({ "state": "success" }),
+        orders: Vec::new(),
+        storage: ("", 200),
+    }));
+    let (printer_side, storage) = (far.clone(), far.clone());
+    let (u1, _) = u1(setup);
     let connection = Connection {
         print_host: u1.address(),
         ..Connection::default()
@@ -386,6 +409,17 @@ fn cloud() -> Cloud {
                 return None;
             }
             let params = &request["params"];
+            let method = request["method"].as_str()?;
+            let mut far = printer_side.lock().unwrap();
+            if method == "machine.system_info" {
+                let info = json!({ "product_info": { "firmware_version": far.firmware } });
+                return Some(json!({ "result": { "system_info": info } }));
+            }
+            if ["server.files.start_cloud_print", "server.files.pull"].contains(&method) {
+                far.orders.push((method.into(), params.clone()));
+                return Some(json!({ "result": far.answer }));
+            }
+            drop(far);
             let fields = params.get("objects").unwrap_or(params).as_object();
             let query: Vec<String> = (fields.into_iter().flatten())
                 .map(|(key, value)| {
@@ -403,7 +437,6 @@ fn cloud() -> Cloud {
                     Some(crate::hosts::snapmaker::encode(key, false) + &value)
                 })
                 .collect::<Option<_>>()?;
-            let method = request["method"].as_str()?;
             let path = format!("{}?{}", method.replace('.', "/"), query.join("&"));
             let reads = method.contains("objects") || method.contains("metadata");
             let answer = if reads {
@@ -430,6 +463,9 @@ fn cloud() -> Cloud {
             if got.url == "/api/user/device/getMqttCert" && auth == format!("Bearer {TOKEN}") {
                 return (200, json!({ "code": 200, "data": pass }).to_string());
             }
+            if let Some(answer) = storing(got, storage.lock().unwrap().storage) {
+                return answer;
+            }
             answering(got, two())
         }),
         None,
@@ -450,14 +486,74 @@ fn cloud() -> Cloud {
         u1,
         side,
         over,
+        far,
     }
 }
+
+/// The service's uploads and its storage, both on the stand-in.
+fn storing(got: &Got, storage: (&str, u16)) -> Option<(u16, String)> {
+    if got.method == "PUT" {
+        let refused = !storage.0.is_empty() && got.url.ends_with(storage.0);
+        return Some((if refused { storage.1 } else { 200 }, String::new()));
+    }
+    let what = got.url.strip_prefix("/api/user/device/upload/")?;
+    let at = format!("http://{}/store", got.header("Host")?);
+    let body: Value = serde_json::from_slice(&got.body).ok()?;
+    let data = match what {
+        "create" => match body["uploadParts"].as_array() {
+            None => json!({ "url": format!("{at}/whole?{SIGNED}"), "method": "PUT" }),
+            Some(parts) => {
+                let parts = parts.iter().map(
+                    |part| json!({ "partNumber": part["partNumber"], "url": format!("{at}/part{}", part["partNumber"]) }),
+                );
+                json!({ "uploadId": "up-1", "method": "PUT", "uploadParts": parts.collect::<Vec<_>>() })
+            }
+        },
+        "completed" => json!({ "url": format!("{at}/plate.gcode?{SIGNED}") }),
+        _ => Value::Null,
+    };
+    Some((200, json!({ "code": 200, "data": data }).to_string()))
+}
+
+const SIGNED: &str = "sign=s1gned";
 
 impl Cloud {
     fn asked(&self, path: &str) -> usize {
         (self.side.asked().iter())
             .filter(|asked| asked.contains(path))
             .count()
+    }
+
+    /// The project's plate sliced and sent to the account's first printer:
+    /// what the queue says of it at the end.
+    fn sent(&self, start: bool, options: Value) -> Result<Value, String> {
+        let ask = |name: &str, args: Value| self.probe.call(name, args);
+        ask("slice", json!({}))?;
+        while ask("status", json!({}))?["state"] == "slicing" {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ask(
+            "print_send",
+            json!({ "device": "snapmaker:d1", "name": "plate.gcode", "start": start, "options": options }),
+        )?;
+        loop {
+            let queue = ask("print_queue", json!({}))?;
+            if queue["busy"] == false {
+                return Ok(queue["jobs"][0].clone());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn orders(&self) -> Vec<(String, Value)> {
+        self.far.lock().unwrap().orders.clone()
+    }
+
+    /// What the service was asked of uploads, and what was stored.
+    fn uploads(&self) -> Vec<Got> {
+        let got = self.side.got().into_iter();
+        got.filter(|got| got.method == "PUT" || got.url.contains("/upload/"))
+            .collect()
     }
 
     /// The commands the U1 itself was given.
@@ -578,4 +674,224 @@ fn a_session_that_ended_is_found_out_when_a_printer_is_asked() {
         "Login information expired. Please login again."
     );
     assert!(!cloud.probe.holds_token());
+}
+
+// ---- sending a print ----
+
+fn body(got: &Got) -> Value {
+    serde_json::from_slice(&got.body).unwrap()
+}
+
+fn checksum(bytes: &[u8]) -> String {
+    crate::hosts::base64(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
+/// The file goes to the service's storage and the printer is told where it
+/// is, on which toolheads and with which preferences.
+#[test]
+fn a_plate_is_sent_through_the_account_and_started() {
+    let cloud = cloud();
+    let far = json!({ "device": "snapmaker:d1" });
+    let info = cloud.probe.call("print_host", far.clone()).unwrap();
+    assert_eq!(
+        (&info["device"], &info["target"]),
+        (&json!("snapmaker:d1"), &json!("Workshop"))
+    );
+    for (key, is) in [
+        ("can_send", true),
+        ("can_start", true),
+        ("toolheads", true),
+        ("account", true),
+        ("storage", false),
+        ("multiace", false),
+    ] {
+        assert_eq!(info[key], is, "{key}");
+    }
+    let options = json!({ "force": true, "bed_level": true, "time_lapse": true });
+    let job = cloud.sent(true, options).unwrap();
+    assert_eq!(job["said"], "Completed", "{job}");
+    assert_eq!(job["progress"], 100);
+    let heads = cloud.probe.call("printer_toolheads", far).unwrap();
+    assert_eq!(heads["unloads"], false);
+
+    let uploads = cloud.uploads();
+    let urls: Vec<&str> = uploads.iter().map(|got| got.url.as_str()).collect();
+    let whole = format!("/store/whole?{SIGNED}");
+    assert_eq!(
+        urls,
+        [
+            "/api/user/device/upload/create",
+            whole.as_str(),
+            "/api/user/device/upload/completed"
+        ]
+    );
+    let file = &uploads[1];
+    let sum = checksum(&file.body);
+    assert!(String::from_utf8_lossy(&file.body).contains("G1 "));
+    assert_eq!(file.header("x-amz-checksum-sha256"), Some(sum.as_str()));
+    // Nothing of the account goes to the storage.
+    assert_eq!(file.header("Authorization"), None);
+    assert_eq!(
+        body(&uploads[0]),
+        json!({
+            "fileName": "plate.gcode", "checkSum": sum, "deviceId": "d1",
+            "contentType": "application/octet-stream",
+        })
+    );
+    let table: Vec<Value> = (heads["mapping"].as_array().unwrap().iter().enumerate())
+        .filter(|(_, head)| head.as_i64() >= Some(0))
+        .map(|(filament, head)| json!([filament, head]))
+        .collect();
+    assert!(!table.is_empty());
+    let orders = cloud.orders();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].0, "server.files.start_cloud_print");
+    let order = &orders[0].1;
+    assert_eq!(
+        *order,
+        json!({
+            "type": "gcode", "url": order["url"], "auto_start": true,
+            "checksum": sum, "size": file.body.len(),
+            "options": { "map_table": table, "bed_level": 1, "flow_calibrate": 0, "time_lapse_camera": 1 },
+        })
+    );
+    assert!(
+        order["url"]
+            .as_str()
+            .unwrap()
+            .contains("/store/plate.gcode?")
+    );
+    // Neither the token nor an address that is as good as one is told.
+    cloud.probe.never_said();
+    let answers = cloud.probe.answers.lock().unwrap();
+    assert!(!answers.iter().any(|answer| answer.contains(SIGNED)));
+}
+
+/// Older firmware has the toolheads and the preferences as the G-code a U1
+/// on the local network has them, then the file.
+#[test]
+fn older_firmware_is_told_as_on_the_local_network() {
+    let cloud = cloud();
+    cloud.far.lock().unwrap().firmware = "1.2.9";
+    let options = json!({ "force": true, "bed_level": true, "unload_at_end": true });
+    let job = cloud.sent(true, options).unwrap();
+    assert_eq!(job["said"], "Completed", "{job}");
+    let far = json!({ "device": "snapmaker:d1" });
+    let heads = cloud.probe.call("printer_toolheads", far).unwrap();
+    assert_eq!(heads["unloads"], true);
+    let mapping: Vec<i32> = serde_json::from_value(heads["mapping"].clone()).unwrap();
+    let preferences = crate::hosts::snapmaker::Preferences {
+        bed_level: true,
+        flow_calibrate: false,
+        time_lapse: false,
+    };
+    let script = crate::hosts::snapmaker::mapping_script(&mapping, preferences, true);
+    let script = crate::hosts::snapmaker::encode(&script, false);
+    let told = cloud.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].ends_with(&format!("script={script}")), "{told:?}");
+    let orders = cloud.orders();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].0, "server.files.pull");
+    assert_eq!(orders[0].1["auto_start"], true);
+    assert_eq!(orders[0].1.get("options"), None);
+}
+
+#[test]
+fn a_plate_only_uploaded_starts_nothing() {
+    let cloud = cloud();
+    let job = cloud.sent(false, json!({})).unwrap();
+    assert_eq!(job["said"], "Completed", "{job}");
+    let orders = cloud.orders();
+    assert_eq!(orders[0].1["auto_start"], false);
+    assert_eq!(orders[0].1.get("options"), None);
+    assert_eq!(cloud.told(), Vec::<String>::new());
+}
+
+/// What cannot be is said, and nothing is sent.
+#[test]
+fn a_sending_that_cannot_be_is_refused_before_anything_is_sent() {
+    let new = cloud();
+    let unload = json!({ "force": true, "unload_at_end": true });
+    let why = new.sent(true, unload).unwrap_err();
+    assert!(why.contains("unload"), "{why}");
+    assert!(new.uploads().is_empty());
+
+    let busy = cloud_with(U1Setup {
+        state: "printing",
+        ..U1Setup::default()
+    });
+    let job = busy.sent(true, json!({ "force": true })).unwrap();
+    assert_eq!(job["state"], "error", "{job}");
+    assert!(busy.uploads().is_empty());
+
+    // Signed out, the printer is the account's no more.
+    new.probe.ask("snapmaker_account_sign_out");
+    assert!(new.sent(false, json!({})).is_err());
+    assert!(new.uploads().is_empty() && new.orders().is_empty());
+}
+
+/// A storage or a printer that refuses the file is said.
+#[test]
+fn a_refused_file_is_said() {
+    let cloud = cloud();
+    cloud.far.lock().unwrap().storage = (SIGNED, 403);
+    let job = cloud.sent(false, json!({})).unwrap();
+    assert_eq!(job["state"], "error");
+    let said = job["message"].as_str().unwrap();
+    assert!(said.contains("403") && !said.contains(SIGNED), "{said}");
+    assert!(cloud.orders().is_empty());
+
+    let cloud = self::cloud();
+    cloud.far.lock().unwrap().answer = json!({ "state": "error", "message": "disk full" });
+    let job = cloud.sent(false, json!({})).unwrap();
+    assert_eq!(job["state"], "error");
+    assert!(job["message"].as_str().unwrap().contains("disk full"));
+}
+
+/// A long file goes in parts; where one cannot be stored, the upload is
+/// called off and the printer told nothing.
+#[test]
+fn a_long_file_goes_in_parts() {
+    use crate::hosts::{Host, Options, Progress, Upload};
+    let cloud = cloud();
+    let host = cloud.probe.session.snapmaker_host("d1").unwrap();
+    let size = 5 * 1024 * 1024 + 1000;
+    let upload = Upload {
+        name: "long.gcode".into(),
+        data: crate::hosts::mock::gcode(size),
+        start: false,
+        options: Options::default(),
+    };
+    let progress = Progress::default();
+    host.upload(&upload, &progress).unwrap();
+    assert_eq!(
+        progress.sent.load(std::sync::atomic::Ordering::Relaxed),
+        size as u64
+    );
+    let uploads = cloud.uploads();
+    assert_eq!(uploads.len(), 4);
+    let (one, two) = (&uploads[1].body, &uploads[2].body);
+    assert_eq!((one.len(), two.len()), (size - 1000, 1000));
+    assert!([one.as_slice(), two].concat() == *upload.data);
+    let created = body(&uploads[0]);
+    assert_eq!(created["checkSum"], checksum(&upload.data));
+    assert_eq!(
+        created["uploadParts"],
+        json!([
+            { "partNumber": 1, "checkSum": checksum(one) },
+            { "partNumber": 2, "checkSum": checksum(two) },
+        ])
+    );
+    let done = body(&uploads[3]);
+    assert_eq!(done["uploadId"], "up-1");
+    assert_eq!(done["uploadParts"][1]["etag"], "");
+    assert_eq!(cloud.orders()[0].1["checksum"], checksum(&upload.data));
+
+    cloud.far.lock().unwrap().storage = ("part2", 403);
+    assert!(host.upload(&upload, &Progress::default()).is_err());
+    let last = cloud.uploads().pop().unwrap();
+    assert_eq!(last.url, "/api/user/device/upload/cancel");
+    assert_eq!(body(&last), json!({ "uploadId": "up-1" }));
+    assert_eq!(cloud.orders().len(), 1);
 }

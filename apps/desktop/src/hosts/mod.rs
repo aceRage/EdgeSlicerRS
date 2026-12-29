@@ -223,7 +223,7 @@ impl Progress {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn set_stage(&self, text: &str) {
+    pub(crate) fn set_stage(&self, text: &str) {
         *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = text.to_owned();
     }
 }
@@ -303,6 +303,9 @@ pub fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Said when [`Host::unloads`] is not so and it was asked for.
+pub const NO_UNLOAD: &str = "This printer cannot be told through the account to unload the filaments after the print. Untick \"Unload filaments after print\" and send again.";
+
 /// One kind of print host.
 pub trait Host: Send + Sync {
     /// "Test": whether the printer answers as this kind of host.
@@ -313,6 +316,10 @@ pub trait Host: Send + Sync {
     /// Whether "Upload and Print" is offered.
     fn can_start(&self) -> bool {
         true
+    }
+    /// Whether it can be told to unload the filaments after a print.
+    fn unloads(&self) -> Result<bool, String> {
+        Ok(true)
     }
     /// Sends the file, and starts it when asked.
     fn upload(&self, upload: &Upload, progress: &Progress) -> Result<(), Failure>;
@@ -351,6 +358,10 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// What to say of a print this host has just started.
+    fn started(&self) -> String {
+        "The print was started.".into()
+    }
     /// What to say of a file this host has just taken, and the page to go
     /// on in, if there is one.
     fn uploaded(&self) -> (String, Option<String>) {

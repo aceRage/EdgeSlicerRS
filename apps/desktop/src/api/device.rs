@@ -195,7 +195,7 @@ impl Devices {
 
 /// The `deviceId` of a printer of the Snapmaker account, where `device`
 /// names one.
-fn cloud(args: &Value) -> Option<&str> {
+pub(super) fn cloud(args: &Value) -> Option<&str> {
     args.get("device")?.as_str()?.strip_prefix(CLOUD)
 }
 

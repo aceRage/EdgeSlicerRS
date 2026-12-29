@@ -16,4 +16,5 @@ pub mod broker;
 #[cfg(test)]
 pub mod mock;
 pub mod mqtt;
+pub mod send;
 pub mod service;

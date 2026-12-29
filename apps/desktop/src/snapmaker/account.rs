@@ -232,6 +232,15 @@ impl CloudPrinter {
             .then_some(printer)
     }
 
+    /// Its name, or its serial where it has none.
+    pub fn shown(&self) -> &str {
+        if self.name.is_empty() {
+            &self.sn
+        } else {
+            &self.name
+        }
+    }
+
     pub fn json(&self) -> Value {
         json!({
             "deviceId": self.id, "sn": self.sn, "name": self.name,

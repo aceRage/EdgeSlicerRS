@@ -145,6 +145,14 @@ impl Service {
 }
 
 impl Service {
+    /// One step of a file's way to the storage (`create`, `completed`,
+    /// `cancel`; [`super::send`]).
+    pub fn upload(&self, token: &str, what: &str, body: &Value) -> Result<Value, Trouble> {
+        let url = format!("{}/user/device/upload/{what}", self.sites.api);
+        self.ask(&url, Some(&format!("Bearer {token}")), &Ask::Json(body))
+            .map_err(|trouble| clean(trouble, token))
+    }
+
     /// What the account signs in to its broker with. In memory only: it
     /// holds a private key.
     pub fn broker(&self, token: &str) -> Result<Pass, Trouble> {

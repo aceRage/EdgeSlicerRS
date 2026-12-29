@@ -33,6 +33,7 @@ const hostsState = {
 // whatever is picked elsewhere meanwhile.
 // One of the Snapmaker account's printers where one is picked (snapmaker.js).
 const accountPrinter = () => (typeof snapmakerPicked === 'function' ? snapmakerPicked() : null);
+const accountDevices = () => (typeof snapmakerDevices === 'function' ? snapmakerDevices() : []);
 const onDevice = () => ({ project: activeId(), device: (accountPrinter() || {}).device || (!isBambu() && hostsState.info && hostsState.info.device) || undefined });
 const deviceLabel = (device) => (device.name && device.name !== device.print_host ? `${device.name}  ${device.print_host}` : device.print_host);
 
@@ -59,6 +60,8 @@ async function refreshPrintHost() {
       const info = await call('print_host', { project: project.id });
       if (!state.project || state.project.id !== project.id) return;
       hostsState.info = info;
+      // "Print" offers the Snapmaker account's U1s too.
+      if (typeof readSnapmakerPrinters === 'function') await readSnapmakerPrinters(project.id).catch(() => {});
     } catch {
       hostsState.info = null;
     }
@@ -73,7 +76,7 @@ async function refreshPrintHost() {
 function canSend() {
   const info = hostsState.info;
   if (!info || !info.printer) return [false, 'No printer is chosen for the project.'];
-  if (!info.can_send) return [false, info.why_not || 'Please set up your printer connection to view the device.'];
+  if (!info.can_send && !accountDevices().length) return [false, info.why_not || 'Please set up your printer connection to view the device.'];
   return [true, ''];
 }
 
@@ -422,10 +425,17 @@ async function openSend() {
   $('send-device').checked = remembered.get('open_device_tab_post_upload') !== '0';
   for (const id of ['send-bed-level', 'send-flow', 'send-time-lapse']) $(id).checked = false;
   // The printer first (`build_device_ui`): the one last used is offered.
-  const { devices, device } = hostsState.info;
-  $('send-printer-row').hidden = devices.length < 2;
-  fill($('send-printer'), devices.map((one) => one.id), device, devices.map(deviceLabel));
-  showSend(hostsState.info, project);
+  // Then the Snapmaker account's; first the one Status is on.
+  const { devices, device, can_send: byAddress, target } = hostsState.info;
+  const far = accountDevices();
+  const own = devices.length || !byAddress ? devices.map((one) => [one.id, deviceLabel(one)]) : [['', target]];
+  const offered = [...own, ...far.map((one) => [one.device, `${one.name} · ${t('Snapmaker account')}${one.online ? '' : ` · ${t('Offline')}`}`])];
+  const first = accountPrinter() || (!byAddress && (far.find((one) => one.online) || far[0]));
+  const chosen = first ? first.device : device || '';
+  const shown = first ? await call('print_host', { project: project.id, device: chosen }) : hostsState.info;
+  $('send-printer-row').hidden = offered.length < 2;
+  fill($('send-printer'), offered.map(([id]) => id), chosen, offered.map(([, label]) => label));
+  showSend(shown, project);
 
   const dialog = $('send-dialog');
   dialog.returnValue = 'cancel';
@@ -491,7 +501,9 @@ function showSend(info, project) {
   $('send-snapmaker').onclick = () => route(false);
   route(Boolean(info.multiace));
   $('send-to').className = info.can_send ? 'quiet' : 'error';
-  $('send-to').textContent = info.can_send ? `To ${info.target}, at ${info.connection.print_host}.` : info.why_not;
+  if (!info.can_send) $('send-to').textContent = info.why_not;
+  else if (info.account) $('send-to').textContent = `To ${info.target}, through the Snapmaker account: the file is sent to Snapmaker's service, and the printer fetches it there.`;
+  else $('send-to').textContent = `To ${info.target}, at ${info.connection.print_host}.`;
 }
 
 // The inbox last typed for this printer, else its own address. The one
@@ -508,7 +520,7 @@ $('send-printer').addEventListener('change', () => attempt(async () => {
   // Nothing is sent while the dialog still shows the printer before.
   hostsState.send = null;
   for (const id of ['send-ace', 'send-upload', 'send-print']) $(id).disabled = true;
-  const info = await call('print_host', { project: project.id, device });
+  const info = await call('print_host', { project: project.id, device: device || undefined });
   if ($('send-printer').value === device) showSend(info, project);
 }));
 
@@ -540,6 +552,11 @@ async function loadToolheads(project, plate, mapping) {
   if (turn !== toolheadTurn) return;
   hostsState.toolheads = answer;
   hostsState.mapping = answer.mapping;
+  // A printer that cannot be told to unload is not asked to.
+  if (!answer.unloads) {
+    $('send-unload-row').hidden = true;
+    $('send-unload').checked = false;
+  }
   showToolheads();
 }
 
@@ -568,6 +585,7 @@ function showToolheads() {
   }));
   const note = $('send-map-note');
   const lines = [...answer.warnings];
+  if (!answer.unloads) lines.push('The filaments stay loaded after the print: this printer cannot be told through the account to unload them.');
   if (answer.problem) lines.unshift(answer.problem);
   if (answer.state === 'printing' || answer.state === 'paused') lines.unshift(`${answer.printer} is ${answer.state === 'paused' ? 'paused mid-print' : 'printing'}.`);
   note.className = answer.problem ? 'warn' : 'quiet';
@@ -645,6 +663,7 @@ $('send-form').addEventListener('submit', (event) => {
     say([`${start ? 'Uploading and printing' : 'Uploading'} ${name}…`, ...sent.notes].join(' '));
     watchQueue();
     // Device goes to the printer it was sent to.
+    if (typeof snapmakerSentTo === 'function') snapmakerSentTo(info.device);
     await refreshPrintHost();
     if (toDevice) await selectTab('device');
     else await openQueue();
