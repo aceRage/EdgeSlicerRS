@@ -2898,7 +2898,7 @@ fn a_centauri_carbon_2_is_drawn_and_told_to_pause() {
     );
     let read = probe.read();
     assert_eq!(read["reading"]["file"], "cube.gcode", "{read}");
-    assert_eq!(read["caps"]["camera_frames"], false);
+    assert_eq!(read["caps"]["camera_frames"], true);
     assert_eq!(read["caps"]["light_shown_only"], true);
     assert!(
         !probe
