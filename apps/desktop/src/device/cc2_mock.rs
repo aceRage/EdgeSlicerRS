@@ -31,6 +31,8 @@ pub struct Printer {
     /// Changes to be told, each once.
     pub changes: Vec<Value>,
     pub methods: Vec<i64>,
+    /// What came with the last command.
+    pub params: Value,
     pub ids: Vec<String>,
     pub beats: usize,
     pub open: usize,
@@ -59,6 +61,7 @@ impl Mock {
             takes: Some(0),
             changes: Vec::new(),
             methods: Vec::new(),
+            params: Value::Null,
             ids: Vec::new(),
             beats: 0,
             open: 0,
@@ -183,7 +186,10 @@ fn serve(mut socket: TcpStream, printer: &Mutex<Printer>) -> Option<()> {
                         1002 => printer.status.clone(),
                         2005 => json!({ "canvas_info": printer.canvas }),
                         1042 => json!({ "url": printer.video }),
-                        _ => json!({}),
+                        _ => {
+                            printer.params = asked["params"].clone();
+                            json!({})
+                        }
                     };
                     result["error_code"] = match method {
                         1002 | 2005 => json!(0),

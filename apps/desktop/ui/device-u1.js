@@ -97,7 +97,7 @@ function drawU1Readings(caps, r) {
         const on = tick.checked;
         // Shown as it is until the printer says otherwise.
         tick.checked = !on;
-        await deviceCommand({ action: 'light', on });
+        await deviceCommand({ action: 'light', on }, { confirmed: true });
       }));
       lamp = [el('label', { className: 'switch u1-reading', title: t('Lamp') }, u1Svg('0 0 20 20', u1Icons.lamp()), tick)];
     }

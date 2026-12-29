@@ -226,14 +226,15 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   "HMS" and "Update"), drawn from what each family's API has: Bambu
   through UltraNet, a Snapmaker U1 and any Klipper printer (Moonraker),
   OctoPrint, the Elegoo Centauri Carbon (SDCP), the Centauri Carbon 2
-  (its own MQTT: readings, its camera, the CANVAS, pause, stop and
-  resume; not tried on a real one; no print is sent to it yet), PrusaLink (readings
-  only). The Elegoo printers of a model stand in a list at the left, as
+  (its own MQTT: readings, its camera, the CANVAS, nozzle and bed heat,
+  the lamp, pause, stop and resume; not tried on a real one; no print is
+  sent to it yet), PrusaLink (readings only). The Elegoo printers of a model stand in a list at the left, as
   Bambu's do. A Bambu printer with two extruders or a nozzle rack, or
   both (H2C), shows each nozzle, unit and spool holder. What a Bambu
   printer last reported can be taken for the project: its AMS slots as
   the filaments, its nozzles and rack as the project's (the sync buttons
-  of "Filament Management" and "Printer"). Every command is asked first.
+  of "Filament Management" and "Printer"). Every command but the lamp's is
+  asked first.
   The printer's own page stays as
   "Printer page" in an isolated frame, without the key, and its files
   as "Storage" (sort, print time, filament, "Print", "Delete"); without

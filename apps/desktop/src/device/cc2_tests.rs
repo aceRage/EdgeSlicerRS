@@ -19,7 +19,7 @@ fn printing() -> Value {
         "extruder": { "temperature": 219.8, "target": 220 },
         "heater_bed": { "temperature": 60.1, "target": 60 },
         "ztemperature_sensor": { "temperature": 34 },
-        "fans": { "fan": { "speed": 100, "rpm": 5000 }, "aux_fan": { "speed": 40 }, "box_fan": { "speed": 0 }, "heater_fan": { "speed": 100 } },
+        "fans": { "fan": { "speed": 255.0, "rpm": 5000 }, "aux_fan": { "speed": 102 }, "box_fan": { "speed": 0 }, "heater_fan": { "speed": 100 } },
         "led": { "status": 1 },
     })
 }
@@ -46,7 +46,8 @@ fn read(status: Value) -> Reading {
 fn a_status_is_read_as_the_reference_reads_it() {
     let caps = caps_of(&printing());
     assert_eq!(caps.heaters.len(), 3);
-    assert!(caps.heaters.iter().all(|h| !h.settable));
+    let settable: Vec<bool> = caps.heaters.iter().map(|h| h.settable).collect();
+    assert_eq!(settable, [true, true, false]);
     assert!(caps.fans.iter().all(|f| !f.settable));
     let r = read(printing());
     assert_eq!(
@@ -107,13 +108,12 @@ fn what_can_be_done_goes_by_the_step() {
         assert_eq!(asked, can, "{status} {sub}");
         // Never the rest, whatever it does.
         for mut command in [
-            Command::Light(false),
             Command::Fan {
                 fan: "part".into(),
                 percent: 10,
             },
             Command::Temperature {
-                heater: "bed".into(),
+                heater: "chamber".into(),
                 target: 50.0,
             },
             Command::Speed(100),
@@ -289,7 +289,21 @@ fn a_command_is_sent_once_and_its_answer_is_said() {
         told.copied().collect()
     };
     assert_eq!(told(&mock.printer.lock().unwrap()), [1021, 1023, 1022]);
-    assert!(device.command(&caps, &Command::Light(true)).is_err());
+    let heat = |heater: &str, target| Command::Temperature {
+        heater: heater.into(),
+        target,
+    };
+    for (command, method, params) in [
+        (heat("nozzle", 220.0), 1028, json!({ "extruder": 220 })),
+        (heat("bed", 0.0), 1028, json!({ "heater_bed": 0 })),
+        (Command::Light(false), 1029, json!({ "power": 0 })),
+    ] {
+        device.command(&caps, &command).unwrap();
+        let printer = mock.printer.lock().unwrap();
+        assert!(printer.methods.contains(&method));
+        assert_eq!(printer.params, params);
+    }
+    assert!(device.command(&caps, &heat("chamber", 40.0)).is_err());
     mock.printer.lock().unwrap().takes = Some(1009);
     device.read(&caps).unwrap();
     assert_eq!(

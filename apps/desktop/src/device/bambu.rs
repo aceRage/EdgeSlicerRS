@@ -411,7 +411,6 @@ impl Device for Bambu {
                 (4, tr("Ludicrous")),
             ])),
             light: Some("chamber_light".into()),
-            light_shown_only: false,
             jog: Some(JogCap {
                 // `is_core_xy`: every printer the bridge reaches but the A1
                 // series (whose serials start "039" and "030").
