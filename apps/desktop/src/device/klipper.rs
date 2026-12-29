@@ -248,6 +248,7 @@ impl Device for Klipper {
                 extrude: extruders > 0,
             }),
             fine: self.u1,
+            timelapse: self.u1,
             tools: if self.u1 { extruders } else { 0 },
             slots: objects
                 .iter()
@@ -326,6 +327,7 @@ impl Device for Klipper {
                     // The field and its word are the U1's own page's, which
                     // offers "Park Extruder" by them.
                     held: s[moonraker::extruder_key(head.index).as_str()]["state"] == "ACTIVATE",
+                    edit: s["print_task_config"]["filament_edit"][head.index] == true,
                     name: format!("T{}", head.index + 1),
                     kind: head.filament_type.clone(),
                     color: head.color.clone(),
@@ -448,7 +450,16 @@ impl Device for Klipper {
             // reference has no other Klipper page, so every Klipper gets
             // the U1's.
             Command::Extrude(mm) => self.script(&format!("M83\nG1 E{mm} F300")),
+            Command::Filament { index, filament } => self.script(&filament.script(*index)),
             Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
+        }
+    }
+
+    fn files(&self, kind: &str) -> Result<Vec<super::DeviceFile>, String> {
+        if self.u1 && kind == "timelapse" {
+            super::u1_timelapse::list(&self.http)
+        } else {
+            Err(tr(super::NOT_HERE))
         }
     }
 

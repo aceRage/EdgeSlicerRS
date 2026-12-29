@@ -259,7 +259,9 @@ impl Device for Octo {
                 "api/printer/tool",
                 json!({ "command": "extrude", "amount": mm }),
             ),
-            Command::Tool { .. } | Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
+            Command::Tool { .. }
+ | Command::Filament { .. }
+ | Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
         }
     }
 }

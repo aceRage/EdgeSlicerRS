@@ -55,6 +55,7 @@ function watchDevice(refresh = false) {
   const looking = () => state.tab === 'device' && hostsState.native && activeId() === project && onDevice().device === device;
   if (!looking()) {
     stopCamera();
+    closeU1Film();
     return;
   }
   // Opened again: the camera is tried again too.
@@ -62,7 +63,10 @@ function watchDevice(refresh = false) {
     liveCamera.failed = '';
     u1Files.of = null;
   }
-  if (hostsState.deviceTab !== 'status') stopCamera();
+  if (hostsState.deviceTab !== 'status') {
+    stopCamera();
+    closeU1Film();
+  }
   deviceState.timer = setTimeout(async () => {
     let answer;
     try {
@@ -82,6 +86,7 @@ function watchDevice(refresh = false) {
 function stopDevice() {
   clearTimeout(deviceState.timer);
   stopCamera();
+  closeU1Film();
 }
 
 // The camera is let go as soon as Status is not looked at: the frame is
@@ -806,6 +811,9 @@ function drawCamera(caps, r) {
   if (unavailable) {
     stopCamera();
     cameraNote(unavailable);
+  } else if (isU1(caps) && u1Page.camera !== 'live') {
+    stopCamera();
+    cameraNote('');
   } else if (!kind || !r || document.hidden || hostsState.deviceTab !== 'status') {
     stopCamera();
     cameraNote(r ? (isU1(caps) && !kind ? t('N/A') : '') : t('Offline'));

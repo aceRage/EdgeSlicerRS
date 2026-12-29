@@ -57,6 +57,7 @@ fn extruder_name(id: i64) -> String {
 fn slot(name: String, active: bool, tray: &Tray) -> Slot {
     Slot {
         held: false,
+        edit: false,
         name,
         kind: tray.display_type(),
         // Seen through is a colour the printer does not know.
@@ -396,6 +397,7 @@ impl Device for Bambu {
         Ok(Caps {
             fine: false,
             tools: 0,
+            timelapse: false,
             family: "bambu",
             pause: true,
             resume: true,
@@ -709,7 +711,7 @@ impl Device for Bambu {
             // the reference's `command_upgrade_confirm` (DeviceManager.cpp
             // l.2095) only to a printer that offers that version and is
             // not printing. Never through `send_message_to_printer`.
-            Command::Tool { .. } => Err(tr(super::NOT_HERE)),
+            Command::Tool { .. } | Command::Filament { .. } => Err(tr(super::NOT_HERE)),
             Command::Update { version } => {
                 if !self.client.offers(&UPDATE) {
                     return Err(self.needs(&UPDATE));
@@ -775,6 +777,7 @@ impl Device for Bambu {
                     path: path.to_owned(),
                     time: file["time"].as_f64().filter(|t| *t > 0.0),
                     size: file["size"].as_u64(),
+                    ..super::DeviceFile::default()
                 })
             })
             .collect())

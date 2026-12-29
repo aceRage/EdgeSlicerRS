@@ -462,8 +462,14 @@
              bundled one in their places. -->
         <div id="u1" class="u1-grid" hidden>
           <section class="card u1-panel" id="u1-camera" aria-labelledby="u1-camera-name">
-            <header class="u1-bar"><h3 id="u1-camera-name">Camera</h3><div role="tablist" aria-labelledby="u1-camera-name"><button type="button" role="tab" class="icon u1-tab" id="u1-tab-live" aria-selected="true" title="Camera" aria-label="Camera"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5.5" width="10" height="9" rx="1.5"/><path d="M12.5,9.2l5-2.7v7l-5-2.7"/><circle cx="6" cy="8.5" r="0.7"/></svg></button></div></header>
-            <div id="u1-live" class="u1-live"></div>
+            <header class="u1-bar"><h3 id="u1-camera-name">Camera</h3><div role="tablist" aria-labelledby="u1-camera-name"><button type="button" role="tab" class="icon u1-tab" id="u1-tab-live" aria-selected="true" title="Camera" aria-label="Camera"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5.5" width="10" height="9" rx="1.5"/><path d="M12.5,9.2l5-2.7v7l-5-2.7"/><circle cx="6" cy="8.5" r="0.7"/></svg></button><button type="button" role="tab" class="icon u1-tab" id="u1-tab-lapse" aria-selected="false" title="Time-lapse" aria-label="Time-lapse"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="1.5"/><path class="solid" d="M8.2,7.2l5,2.8-5,2.8z"/></svg></button></div></header>
+            <div id="u1-live" class="u1-live" role="tabpanel" aria-labelledby="u1-tab-live"></div>
+            <div id="u1-lapse" class="u1-lapse" role="tabpanel" aria-labelledby="u1-tab-lapse" hidden>
+              <div id="u1-films"></div>
+              <p id="u1-films-note" class="quiet" role="status"></p>
+              <!-- The film picked, played from the printer itself: another origin, sandboxed, without scripts. -->
+              <div id="u1-film" hidden><iframe id="u1-film-frame" title="Time-lapse" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe><p><button type="button" id="u1-film-back">Back</button><span id="u1-film-name"></span></p></div>
+            </div>
           </section>
           <section class="card u1-panel" id="u1-control" aria-labelledby="u1-control-name">
             <header class="u1-bar"><h3 id="u1-control-name">Control</h3><button type="button" class="icon u1-tab u1-refresh" id="u1-refresh-control" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5,10A6.5,6.5,0,1,1,14.6,5.4M15.2,2.3v3.4h-3.4"/></svg></button></header>
@@ -728,6 +734,21 @@
       <button type="button" id="slot-reset" class="aside">Reset</button>
       <button type="submit" id="slot-ok" class="primary">Confirm</button>
       <button type="button" id="slot-cancel">Close</button>
+    </div>
+  </form>
+</dialog>
+<!-- What a Snapmaker U1's toolhead holds (device-u1.js), as its own page's "Edit Filament". -->
+<dialog id="u1-filament-dialog" aria-labelledby="u1-filament-title">
+  <form method="dialog">
+    <h2 id="u1-filament-title">Edit Filament</h2>
+    <p id="u1-filament-head" class="quiet"></p>
+    <label class="fill-row"><span>Vendor</span><select id="u1-filament-vendor"></select></label>
+    <label class="fill-row"><span>Filament</span><select id="u1-filament-type"></select></label>
+    <label class="fill-row"><span>Color</span><input type="color" id="u1-filament-color"></label>
+    <div id="u1-filament-colors" class="dv-swatches"></div>
+    <div class="row end">
+      <button type="submit" value="ok" class="primary">Confirm</button>
+      <button type="submit" value="cancel" formnovalidate>Cancel</button>
     </div>
   </form>
 </dialog>

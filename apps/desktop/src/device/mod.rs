@@ -30,6 +30,8 @@ pub mod sdcp;
 #[cfg(test)]
 mod tests;
 pub mod u1_camera;
+pub mod u1_filament;
+pub mod u1_timelapse;
 
 /// One heater: a toolhead, the bed, the chamber.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +93,8 @@ pub struct Caps {
     pub fine: bool,
     /// How many toolheads can be picked up and put back (a U1's).
     pub tools: usize,
+    /// The time-lapses it keeps, through `Device::files` ("timelapse").
+    pub timelapse: bool,
     /// "ams" or "toolheads".
     pub slots: Option<&'static str>,
     pub camera: bool,
@@ -135,6 +139,8 @@ pub struct Slot {
     pub detail: String,
     /// A toolhead that is on the carriage, where the printer says so.
     pub held: bool,
+    /// What a toolhead holds can be changed from here (`Command::Filament`).
+    pub edit: bool,
     /// What can be done with it: a Bambu Lab printer's AMS.
     pub can: Option<bambu_ams::Allowed>,
 }
@@ -244,6 +250,11 @@ pub enum Command {
         index: usize,
         park: bool,
     },
+    /// What the toolhead of this number (from 0) is said to hold.
+    Filament {
+        index: usize,
+        filament: u1_filament::Filament,
+    },
     /// Millimetres of filament, negative to draw it back.
     Extrude(f64),
     /// "Update firmware" to the version the person was shown.
@@ -256,13 +267,18 @@ pub enum Command {
 }
 
 /// A file on the printer as `Device::files` lists it (Bambu's storage).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct DeviceFile {
     pub name: String,
     pub path: String,
     /// Seconds since 1970.
     pub time: Option<f64>,
     pub size: Option<u64>,
+    /// Where a frame plays it, how long it is in the printer's words, and
+    /// its picture as data: a U1's time-lapse.
+    pub url: Option<String>,
+    pub length: String,
+    pub picture: Option<String>,
 }
 
 /// One family's printers.
@@ -376,6 +392,14 @@ pub fn command_of(args: &Value) -> Result<Command, String> {
                 .and_then(|index| usize::try_from(index).ok())
                 .ok_or("index was not given")?,
             park: args.get("park").and_then(Value::as_bool) == Some(true),
+        },
+        "filament" => Command::Filament {
+            index: args
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or("index was not given")?,
+            filament: u1_filament::Filament::read(args)?,
         },
         "extrude" => {
             let mm = number("mm")?;
@@ -618,6 +642,32 @@ pub fn gate(
                 )
             }
         }
+        // Nor what one holds: the print was started with it.
+        Command::Filament { index, filament } => {
+            if *index >= caps.tools {
+                return refuse(&tr(NOT_HERE));
+            }
+            if on_job(state) {
+                return refuse(&tr(CHANGING));
+            }
+            let head = format!("T{}", *index + 1);
+            let slot = reading.slots.iter().flat_map(|(_, slots)| slots);
+            if !slot.clone().any(|slot| slot.name == head && slot.loaded) {
+                return refuse(&tr(
+                    "Current filament not loaded, please load filament first",
+                ));
+            }
+            if !slot.clone().any(|slot| slot.name == head && slot.edit) {
+                return refuse(&tr(
+                    "The printer has read this spool itself: what it holds is not changed from here.",
+                ));
+            }
+            confirm(
+                tr("Edit Filament"),
+                set(&head, format!("{}, #{}", filament.name(), filament.color)),
+                false,
+            )
+        }
         Command::Extrude(mm) => {
             if !caps.jog.as_ref().is_some_and(|jog| jog.extrude) {
                 return refuse(&tr(NOT_HERE));
@@ -747,6 +797,8 @@ pub fn caps_json(caps: &Caps) -> Value {
         "jog": caps.jog.as_ref().map(|jog| json!({ "z_label": jog.z_label, "extrude": jog.extrude })),
         "fine": caps.fine,
         "tools": caps.tools,
+        "filaments": if caps.tools > 0 { u1_filament::list() } else { Value::Null },
+        "timelapse": caps.timelapse,
         "slots": caps.slots,
         "camera": caps.camera,
         "camera_page": caps.camera_page,
@@ -786,7 +838,7 @@ pub fn reading_json(reading: &Reading) -> Value {
             "name": name,
             "slots": slots.iter().map(|s| json!({
                 "name": s.name, "type": s.kind, "color": s.color, "loaded": s.loaded,
-                "active": s.active, "held": s.held, "remain": s.remain, "detail": s.detail,
+                "active": s.active, "held": s.held, "edit": s.edit, "remain": s.remain, "detail": s.detail,
                 "can": s.can.as_ref().map(bambu_ams::Allowed::json),
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),

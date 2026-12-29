@@ -1001,15 +1001,14 @@ fn every_u1_command_is_asked_first_and_sent_as_the_fork_sends_it() {
     probe.confirmed(json!({ "action": "jog", "axis": "x", "mm": 10 }));
     probe.confirmed(json!({ "action": "jog", "axis": "z", "mm": -1 }));
     probe.confirmed(json!({ "action": "home" }));
-    // The toolhead in use is the one that is moved, and it is cold (25 °C):
-    // the reference's warning first.
+    // T2 is the toolhead in use, and it was heated above: asked plainly.
     let asked = probe.ask("device_command", json!({ "action": "extrude", "mm": 10 }));
     assert_eq!(
         (
             asked["confirm"]["title"].clone(),
             asked["confirm"]["ok"].clone()
         ),
-        (json!("Warning"), json!("Still load"))
+        (json!("Extruder"), json!("Confirm"))
     );
     probe.confirmed(json!({ "action": "extrude", "mm": 10 }));
     assert_eq!(
@@ -1117,6 +1116,106 @@ fn a_u1_s_fine_steps_and_its_toolheads_are_sent_as_its_own_page_sends_them() {
             "There is a print on the printer: its toolheads cannot be changed now."
         );
     }
+}
+
+#[test]
+fn what_a_u1_s_toolhead_holds_is_changed_only_where_the_printer_lets_it() {
+    let (printer, shared) = hosts_mock::u1(U1Setup::default());
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    let read = probe.read();
+    assert!(
+        read["caps"]["filaments"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+    );
+    let heads = read["reading"]["slots"][0]["slots"].as_array().unwrap();
+    let edit: Vec<bool> = heads.iter().map(|head| head["edit"] == true).collect();
+    assert_eq!(edit, [true, false, true, false]);
+    let holds = |index: u64| {
+        json!({
+            "action": "filament", "index": index, "vendor": "Generic", "type": "PLA",
+            "sub": "Silk", "color": "#e26228",
+        })
+    };
+    let asked = probe.confirmed(holds(2));
+    assert_eq!(
+        (&asked["title"], &asked["lines"][0]),
+        (
+            &json!("Edit Filament"),
+            &json!(format!("Set T3 to Generic Silk PLA, #E26228 on {U1}?"))
+        )
+    );
+    assert_eq!(
+        shared.lock().unwrap().scripts,
+        [
+            "SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER='2' FILAMENT_TYPE='PLA' FILAMENT_SUBTYPE='Silk' FILAMENT_COLOR_RGBA='E26228FF' SAVE='1' VENDOR='Generic'"
+        ]
+    );
+    assert_eq!(
+        probe.refused("device_command", holds(1)),
+        "The printer has read this spool itself: what it holds is not changed from here."
+    );
+    assert_eq!(
+        probe.refused("device_command", holds(3)),
+        "Current filament not loaded, please load filament first"
+    );
+    shared.lock().unwrap().state = "paused".into();
+    assert_eq!(
+        probe.refused("device_command", holds(2)),
+        "There is a print on the printer: its toolheads cannot be changed now."
+    );
+}
+
+#[test]
+fn a_u1_s_time_lapses_are_listed_as_its_page_asks_for_them() {
+    let (printer, shared) = hosts_mock::u1(U1Setup::default());
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    assert_eq!(probe.read()["caps"]["timelapse"], true);
+    let files = probe.ask("device_files", json!({ "kind": "timelapse" }))["files"].clone();
+    // The newest first; one that is not on the printer is left out.
+    assert_eq!(ids(&files, "name"), ["boat 2.gcode", "boat 1.gcode"]);
+    assert_eq!(
+        files[0]["picture"],
+        Value::Null,
+        "no picture, not handed on"
+    );
+    assert_eq!(
+        (&files[1]["length"], &files[1]["size"], &files[1]["time"]),
+        (&json!("00:12"), &json!(1000), &json!(100.0))
+    );
+    assert_eq!(
+        files[1]["url"],
+        format!(
+            "http://{}/server/files/camera/b%20oat.mp4",
+            printer.address()
+        )
+    );
+    assert!(
+        files[1]["picture"]
+            .as_str()
+            .is_some_and(|data| data.starts_with("data:image/png;base64,iVBOR"))
+    );
+    let calls = shared.lock().unwrap().camera_calls.clone();
+    assert_eq!(
+        calls,
+        [1, 2].map(|page| (
+            "camera.get_timelapse_instance".to_owned(),
+            json!({ "page_index": page, "page_rows": 20, "thumbnail_direct": true })
+        ))
+    );
+    let (printer, _) = hosts_mock::u1(U1Setup {
+        camera: hosts_mock::Camera::Unknown,
+        ..U1Setup::default()
+    });
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    assert_eq!(
+        probe.refused("device_files", json!({ "kind": "timelapse" })),
+        "This printer's firmware does not offer its time-lapses on the local network."
+    );
+    assert_eq!(
+        probe.refused("device_files", json!({ "kind": "model" })),
+        "This printer cannot do that from here."
+    );
 }
 
 #[test]

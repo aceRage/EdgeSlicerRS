@@ -24,6 +24,7 @@ fixed-width face for values.
 | `settings.css` | The pages of settings (`settings.js`; the process's, a filament's, the printer's): the switch and the box of text, which came with them, the option row, the pages' tabs, the search's list, the panel a filament's or the printer's pages open in; and the sidebar's width |
 | `gl/gl.css` | What lies over the 3D views that `gl/` draws: the navigator, the sliders, the position window, the labels |
 | `hosts.css` | Sending to printers (`hosts.js`): "Physical Printer" and "Send G-code to printer host" (`dialog.host-dialog`), the tick with its words (`label.tick`), the upload queue, and Device with a printer's page and its files |
+| `device-u1.css` | The "Status" of a Snapmaker U1 (`device-u1.js`): its four panels, readings, pads and drawn toolheads |
 | `presets.css` | A person's own presets (`presets.js`): the preset row with its cog, the dialog that asks for a name, "Transfer or discard changes" and "Compare presets" |
 | `edit.css` | Prepare as an editor: where its toolbar and the number fields stand over the stage, the object list; a plate's own tools, its lock mark and "Plate Settings" (`plates.js`) |
 | `objsettings.js` | The Process section's "Global" / "Objects" and an item's pages (drawn by `settings.js`); its rules are in `settings.css` and `edit.css` |
@@ -987,13 +988,19 @@ said in the well.
 Where a model has several printers, "Printer:" and its list stand after the
 tabs, each entry a name and its address.
 
-A Snapmaker U1's "Status" is laid out by the width of the page itself
-(`@container device`), in twelve columns: from 1000 px the camera over seven
-with the print and the toolheads (`.dv-head`, two by two) beside it and the
-rest in one row of three; from 620 px the toolheads in a row of four under
-both; one column below that. A toolhead's card is one thing: no hairlines
-between its lines, the border in the accent for the one in use. A line that
-may be empty keeps its height.
+A Snapmaker U1's "Status" is a page of its own (`device-u1.css`), arranged as
+the page people know from the reference: four panels, "Camera" and "Control"
+over "Printing Task" and "Filament", in twos from 700 px of the page itself
+(`@container device`), one under the other below that. A panel's bar holds its
+name, its tabs as icons with a line in the accent under the open one, and
+"Refresh". Each reading stands after its icon; one that can be set is a button
+and opens its setting in a small popover beside it, closed by Escape, a click
+elsewhere or a new width. Steps and toolheads are `.joined.segmented`; the
+moves are round buttons about a round pad. A toolhead is drawn, its number on
+the filament's colour in the ink that reads on it, the one in use in the
+accent. The icons are the app's: 20 px, one line, no fill but in arrows and
+signs of play. An icon that acts has a name and a tooltip. A line that may be
+empty keeps its height, and what is missing keeps its place.
 
 ### Every printer (Printers)
 

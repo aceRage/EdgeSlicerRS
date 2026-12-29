@@ -509,6 +509,27 @@ fn camera_answer(u1: &mut U1State, camera: Camera, message: &Value) -> Option<Va
     }
     u1.camera_calls
         .push((method.clone(), message["params"].clone()));
+    if method == "camera.get_timelapse_instance" {
+        // Three films, two to an answer; the last names one elsewhere.
+        let film = |n: u64, suffix: &str| {
+            serde_json::json!({
+                "date_index": n.to_string(), "gcode_name": format!("boat {n}.gcode"), "video_duration": "00:12",
+                "video_file_size": 1000 * n, "unix_timestamp_s": 100 * n, "video_local_url_suffix": suffix,
+                "thumbnail_base64": if n == 1 { super::base64(&PNG) } else { "<svg/>".into() },
+            })
+        };
+        let films = match message["params"]["page_index"].as_u64() {
+            Some(1) => vec![
+                film(1, "/files/camera/b oat.mp4"),
+                film(2, "/files/camera/two.mp4"),
+            ],
+            _ => vec![film(3, "http://elsewhere/three.mp4")],
+        };
+        return answer(
+            "result",
+            serde_json::json!({ "state": "success", "total_count": 21, "count": films.len(), "instances": films }),
+        );
+    }
     if method == "camera.stop_monitor" {
         u1.monitor = false;
         return answer("result", serde_json::json!({ "state": "success" }));
@@ -662,6 +683,8 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                                 "filament_type": setup.toolheads.iter().map(|t| t.0).collect::<Vec<_>>(),
                                 "filament_color_rgba": setup.toolheads.iter().map(|t| t.1).collect::<Vec<_>>(),
                                 "filament_exist": setup.toolheads.iter().map(|t| t.2).collect::<Vec<_>>(),
+                                // The second toolhead's spool was read by the printer.
+                                "filament_edit": [true, false, true, false],
                             }),
                             extruder if extruder.starts_with("extruder") => {
                                 let target = u1.targets.get(extruder).copied().unwrap_or(0.0);

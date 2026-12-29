@@ -7,7 +7,7 @@
 // icons are drawn for it. Every command goes through `deviceCommand`: asked
 // first, sent once confirmed.
 
-const u1Page = { tool: 0, step: 10, task: 'info', setting: null };
+const u1Page = { tool: 0, step: 10, camera: 'live', setting: null };
 
 const u1Svg = (box, drawing, className = '') => {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -24,20 +24,41 @@ const u1Icons = {
   lamp: () => '<path d="M7.6,13.6c0-1.9-2.3-2.7-2.3-5.6a4.7,4.7,0,0,1,9.4,0c0,2.9-2.3,3.7-2.3,5.6zM7.8,15.6h4.4M8.6,17.5h2.8"/>',
   fan: () => '<circle cx="10" cy="10" r="1.6"/><path d="M10,8.4C7.4,6.6,8,2.7,10.8,2.7c2.6,0,2.6,3.4.6,5.9M11.4,10.8c2.9-1.3,6,1.2,4.6,3.6-1.3,2.3-4.2.6-5.4-2.4M8.6,10.8c-.3,3.2-4,4.6-5.4,2.2C1.9,10.8,4.8,9.1,8.4,9.6"/>',
   dial: () => '<circle cx="10" cy="10" r="7"/><path d="M10,10l3.2-3.2M5.8,12.5a4.9,4.9,0,0,1,6.3-6.9"/><circle cx="10" cy="10" r="0.8"/>',
+  edit: () => '<path d="M4,16l.8-3.4L13.2,4.2l2.6,2.6L7.4,15.2zM11.6,5.8l2.6,2.6"/>',
   more: () => '<path d="M8,5.5l4.5,4.5L8,14.5"/>',
   head: () => '<path class="cable" d="M24,1h12v13H24z"/><rect class="body" x="4" y="13" width="52" height="86" rx="7"/><path class="edge" d="M4,86h52"/><path class="tip" d="M23,99h14v5l-4.5,5h-5l-4.5-5z"/>',
 };
 
 // ---- the four panels ----
 
-function drawU1(caps, r, answer) {
-  drawU1Task(caps, r, answer);
-  if (!caps) return;
+// The places of a printer that has not answered yet: each reading says so.
+const u1Places = () => ({
+  heaters: [
+    ...['', '1', '2', '3'].map((n, index) => ({ id: `extruder${n}`, label: `T${index + 1}` })),
+    { id: 'heater_bed', label: t('Bed') },
+  ],
+  fans: [{ id: 'fan', label: t('Fan') }],
+  light: true,
+  speed: {},
+});
+
+function drawU1(known, r, answer) {
+  // Another printer: nothing of the one before is left standing.
+  const on = JSON.stringify(onDevice());
+  if (u1Page.on !== on) {
+    Object.assign(u1Page, { on, tool: 0 });
+    closeU1Setting();
+    closeU1Film();
+    if (u1Page.camera === 'lapse') readU1Films();
+  }
+  const caps = known || u1Places();
+  drawU1Task(known, r, answer);
   drawU1Readings(caps, r);
   drawU1Setting(caps, r);
   drawU1Moves(caps, r);
   drawU1Heads(caps, r);
   drawU1Files(r);
+  if (!known) for (const control of $('u1').querySelectorAll('.dv-control')) control.disabled = true;
 }
 
 const u1Heads = (caps) => caps.heaters.filter((heater) => heater.id !== 'heater_bed' && heater.id.startsWith('extruder'));
@@ -335,17 +356,71 @@ function openU1Storage(name) {
 }
 $('u1-files-all').addEventListener('click', () => openU1Storage(''));
 
-function u1Tabs(tabs) {
+function u1Tabs(tabs, opened = () => {}) {
   for (const [id, pane] of tabs) {
     $(id).addEventListener('click', () => {
       for (const [other, shown] of tabs) {
         $(other).setAttribute('aria-selected', String(other === id));
         $(shown).hidden = shown !== pane;
       }
+      opened(pane);
     });
   }
 }
 u1Tabs([['u1-tab-info', 'u1-info'], ['u1-tab-files', 'u1-files-pane']]);
+u1Tabs([['u1-tab-live', 'u1-live'], ['u1-tab-lapse', 'u1-lapse']], (pane) => {
+  u1Page.camera = pane === 'u1-live' ? 'live' : 'lapse';
+  closeU1Film();
+  if (deviceState.caps) drawCamera(deviceState.caps, deviceState.reading);
+  if (pane === 'u1-lapse') readU1Films();
+});
+
+// "Camera", second tab: the time-lapses the printer keeps, asked for when
+// the tab is opened; the one picked is played from the printer.
+const u1Films = { turn: 0 };
+
+async function readU1Films() {
+  const turn = ++u1Films.turn;
+  const said = (text) => {
+    $('u1-films-note').textContent = text;
+    $('u1-films-note').hidden = !text;
+  };
+  $('u1-films').replaceChildren();
+  said(t('Loading file list...'));
+  let files;
+  try {
+    ({ files } = await call('device_files', { ...onDevice(), kind: 'timelapse' }));
+  } catch (error) {
+    if (turn === u1Films.turn) said(error.message);
+    return;
+  }
+  if (turn !== u1Films.turn) return;
+  said(files.length ? '' : t('No files'));
+  $('u1-films').replaceChildren(...files.map((film) => {
+    const button = el('button', { type: 'button', className: 'u1-film', title: `${t('Play')}: ${film.name}` },
+      el('span', { className: 'u1-film-picture' }, film.picture ? el('img', { src: film.picture, alt: '' }) : ''),
+      el('span', { className: 'u1-file-name', textContent: film.name }),
+      el('span', { className: 'quiet u1-file-more', textContent: [film.length, storageModified(film.time), film.size ? sizeText(film.size) : ''].filter(Boolean).join(' · ') }));
+    button.disabled = !framable(film.url);
+    button.addEventListener('click', () => {
+      $('u1-film-name').textContent = film.name;
+      $('u1-film-frame').src = film.url;
+      $('u1-film').hidden = false;
+      $('u1-film-back').focus();
+    });
+    return button;
+  }));
+}
+
+function closeU1Film() {
+  if ($('u1-film').hidden) return;
+  $('u1-film').hidden = true;
+  $('u1-film-frame').removeAttribute('src');
+}
+$('u1-film-back').addEventListener('click', () => {
+  closeU1Film();
+  $('u1-films').querySelector('button')?.focus();
+});
 
 // "Filament": the toolheads drawn as toolheads. They stand as soon as the
 // printer is known, and only what is on them changes.
@@ -355,10 +430,13 @@ function drawU1Heads(caps, r) {
   if (box.dataset.for !== JSON.stringify(heads)) {
     box.dataset.for = JSON.stringify(heads);
     box.replaceChildren(...heads.map((heater, index) => {
+      const edit = el('button', { type: 'button', className: 'icon tool u1-head-edit', hidden: true, title: `${t('Edit Filament')}: ${heater.label}` }, u1Svg('0 0 20 20', u1Icons.edit()));
+      edit.setAttribute('aria-label', edit.title);
+      edit.addEventListener('click', () => attempt(() => editU1Filament(index)));
       const head = el('figure', { className: 'u1-head' },
         el('div', { className: 'u1-head-drawn' }, u1Svg('0 0 60 110', u1Icons.head()),
           el('span', { className: 'u1-head-number', textContent: index + 1 }),
-          el('span', { className: 'u1-head-type' })),
+          el('span', { className: 'u1-head-type' }), edit),
         el('figcaption', { className: 'quiet' }));
       head.dataset.head = heater.label;
       return head;
@@ -372,6 +450,9 @@ function drawU1Heads(caps, r) {
     head.classList.toggle('active', Boolean(slot && slot.active));
     head.classList.toggle('empty', !loaded);
     head.title = [heater.label, type, loaded ? slot.detail : ''].filter(Boolean).join(' ');
+    // Not on a spool the printer has read itself, nor on an empty toolhead,
+    // nor while a print is on the printer: the session refuses those.
+    head.querySelector('.u1-head-edit').hidden = !(loaded && slot.edit) || ['printing', 'paused', 'preparing'].includes(r.state);
     const number = head.querySelector('.u1-head-number');
     const color = loaded ? slot.color : '';
     number.style.background = color;
@@ -379,4 +460,36 @@ function drawU1Heads(caps, r) {
     head.querySelector('.u1-head-type').textContent = type;
     head.querySelector('figcaption').textContent = loaded ? slot.detail : '';
   }
+}
+
+// The page's "Edit Filament": its makers, types and kinds, and its colours.
+const u1Colours = ['FFFFFF', 'E0E0E0', '8C9099', '000000', '6F4C2F', 'FEE5A5', 'F4C032', 'F8F81C', 'BEC9A5', '2D9E59', '39FF14', '1B5E20', '8BD5EE', '4DB6AC', '1E88E5', '003776', '6C5BB1', '8E24AA', 'D81B60', 'F55A7C', 'E72F1D', 'F3D6E5', 'F78E0E'];
+
+async function editU1Filament(index) {
+  const { caps, reading } = deviceState;
+  const head = u1Heads(caps)[index];
+  const slot = u1Slot(reading, head.label);
+  if (!slot) return;
+  const list = caps.filaments;
+  const name = (one) => `${one.vendor} ${one.sub}`.trim();
+  const now = list.find((one) => one.type === slot.type && name(one) === slot.detail) || list.find((one) => one.vendor === 'Generic' && one.type === slot.type) || list[0];
+  const vendor = $('u1-filament-vendor');
+  const type = $('u1-filament-type');
+  vendor.replaceChildren(...[...new Set(list.map((one) => one.vendor))].map((one) => new Option(one, one)));
+  vendor.value = now.vendor;
+  const types = () => type.replaceChildren(...list.filter((one) => one.vendor === vendor.value).map((one) => new Option(one.name, list.indexOf(one))));
+  types();
+  type.value = list.indexOf(now);
+  vendor.onchange = types;
+  $('u1-filament-head').textContent = [head.label, slot.type, slot.detail].filter(Boolean).join(' ');
+  $('u1-filament-color').value = slot.color || '#ffffff';
+  $('u1-filament-colors').replaceChildren(...u1Colours.map((code) => {
+    const swatch = el('button', { type: 'button', className: 'swatch', style: `background:#${code}`, title: `#${code}` });
+    swatch.setAttribute('aria-label', swatch.title);
+    swatch.addEventListener('click', () => { $('u1-filament-color').value = `#${code.toLowerCase()}`; });
+    return swatch;
+  }));
+  if (!await modal($('u1-filament-dialog'))) return;
+  const one = list[Number(type.value)];
+  await deviceCommand({ action: 'filament', index, vendor: one.vendor, type: one.type, sub: one.sub, color: $('u1-filament-color').value });
 }
