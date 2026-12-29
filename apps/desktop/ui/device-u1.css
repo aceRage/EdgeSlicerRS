@@ -1,0 +1,142 @@
+/* A Snapmaker U1's "Status" (device-u1.js): four panels, "Camera" and
+   "Control" over "Printing Task" and "Filament", in twos where the page
+   itself has room, one under the other where it has not. Every panel keeps
+   its size as readings arrive. No colour or size here that is not a token. */
+
+#device-native.u1 { container: device / inline-size; }
+.u1-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); max-width: 1680px; margin-inline: auto; }
+.u1-grid[hidden] { display: none; }
+.u1-panel { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: clip; }
+.u1-panel > * + * { border-top: 0; }
+#device-native.offline .u1-panel > :not(.u1-bar) { opacity: 0.75; }
+.u1-grid svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.u1-grid svg .solid { fill: currentColor; stroke: none; }
+
+/* A panel's head: its name, then its icon tabs or "Refresh". */
+.u1-bar { display: flex; align-items: stretch; flex: none; height: var(--bar-height); padding-left: var(--space-3); border-bottom: 1px solid var(--line-1); background: var(--surface-panel); }
+.u1-bar h3 { align-self: center; text-transform: none; letter-spacing: 0; margin: 0; padding-right: var(--space-3); color: var(--text-2); font-size: var(--size-label); font-weight: 500; }
+.u1-bar [role="tablist"] { display: flex; align-items: stretch; padding: 0; border: 0; border-left: 1px solid var(--line-1); background: none; }
+button.icon.u1-tab { display: grid; place-items: center; width: 44px; height: auto; border-radius: 0; color: var(--text-3); }
+button.icon.u1-tab:hover { background: var(--fill-hover); color: var(--text-1); }
+button.icon.u1-tab[aria-selected="true"] { background: var(--surface-raised); box-shadow: inset 0 -2px var(--accent); color: var(--text-1); }
+button.icon.u1-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.u1-refresh { border-left: 1px solid var(--line-1); }
+
+.u1-live { flex: 1; display: grid; align-content: center; background: var(--surface-well); }
+.u1-live[hidden] { display: none; }
+.u1-live .dv-picture { border-radius: 0; }
+
+/* The time-lapses; the one picked over the list. */
+.u1-lapse { position: relative; flex: 1 1 auto; aspect-ratio: 16 / 9; min-height: 0; overflow: auto; padding: var(--space-2); }
+.u1-lapse[hidden], #u1-film[hidden], #u1-films-note[hidden] { display: none; }
+#u1-films { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-2); }
+#u1-films-note { margin: 0; padding: var(--space-2); white-space: pre-line; }
+.u1-film { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; height: auto; padding: var(--space-1); text-align: left; }
+.u1-film-picture { aspect-ratio: 16 / 9; border-radius: var(--radius-s); background: var(--surface-well); overflow: hidden; }
+.u1-film-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+#u1-film { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--surface-well); }
+#u1-film-frame { flex: 1; width: 100%; min-height: 0; border: 0; }
+#u1-film p { display: flex; align-items: center; gap: var(--space-3); min-width: 0; margin: 0; padding: var(--space-2); }
+#u1-film-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* What it reads, an icon each; then the moves. */
+.u1-control { flex: 1; display: grid; grid-template-columns: max-content minmax(0, 1fr); min-height: 292px; }
+.u1-readings { position: relative; border-right: 1px solid var(--line-1); }
+.u1-list { display: flex; flex-direction: column; justify-content: center; gap: 2px; height: 100%; min-width: 132px; padding: var(--space-2); }
+.u1-reading { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; height: 30px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-m); background: none; color: var(--text-1); font-size: var(--size-label); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button.u1-reading:hover:not(:disabled), button.u1-reading[aria-expanded="true"] { background: var(--fill-hover); }
+.u1-reading svg { width: 20px; height: 20px; color: var(--text-2); }
+.u1-reading.on svg:first-child { color: var(--accent); }
+.u1-reading svg text { fill: currentColor; stroke: none; font-size: 8.5px; font-weight: 700; text-anchor: middle; }
+.u1-reading svg.more { width: 14px; height: 14px; margin-left: auto; color: var(--text-3); }
+.u1-reading .num:empty { display: none; }
+.u1-setting { position: absolute; left: calc(100% - var(--space-2)); z-index: var(--z-overlay); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-3); border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-float); box-shadow: var(--shadow-float); }
+.u1-setting[hidden] { display: none; }
+.u1-setting .dv-row { grid-template-columns: minmax(44px, max-content) 52px 76px 16px; }
+
+.u1-moves { display: flex; flex-direction: column; justify-content: space-between; gap: var(--space-3); min-width: 0; padding: var(--space-3); }
+.u1-picks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.u1-picks .segmented > button { height: var(--control-m); }
+.u1-home { display: grid; place-items: center; width: 40px; height: var(--control-m); padding: 0; }
+.u1-pads { display: flex; align-items: center; justify-content: space-evenly; gap: var(--space-2); }
+.u1-pair { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--size-small); text-align: center; }
+.u1-round { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: 50%; }
+.u1-pad { position: relative; flex: none; width: 128px; height: 128px; border: 1px solid var(--line-2); border-radius: 50%; background: var(--surface-well); }
+.u1-pad > button { position: absolute; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; }
+.u1-pad > button:hover:not(:disabled) { background: var(--fill-active); }
+.u1-pad > .up { top: 1px; left: 43px; }
+.u1-pad > .down { bottom: 1px; left: 43px; }
+.u1-pad > .left { left: 1px; top: 43px; }
+.u1-pad > .right { right: 1px; top: 43px; }
+.u1-pad > .middle { left: 43px; top: 43px; border: 1px solid var(--line-2); background: var(--surface-float); font-weight: 600; }
+.u1-pick { align-self: flex-start; min-width: 148px; }
+.u1-moves.off .dv-control { opacity: 0.5; }
+
+/* The job: the plate's picture, its name, how far it is. */
+.u1-info { flex: 1; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); }
+.u1-info[hidden], .u1-files[hidden] { display: none; }
+.u1-info p { margin: 0; }
+.u1-who { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.u1-who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u1-state { flex: none; padding: 2px var(--space-2); border: 1px solid currentColor; border-radius: var(--radius-m); color: var(--text-3); font-size: var(--size-small); font-weight: 600; }
+.u1-state.idle, .u1-state.finished { color: var(--ok); }
+.u1-state.printing, .u1-state.preparing, .u1-state.busy { color: var(--accent); }
+.u1-state.paused { color: var(--warn); }
+.u1-state.error { color: var(--danger); }
+#u1-message { white-space: pre-line; overflow-wrap: anywhere; }
+#u1-message[hidden] { display: none; }
+.u1-job { display: grid; grid-template: "plate file" auto "plate percent" 1fr "plate rest" auto / 132px minmax(0, 1fr); gap: var(--space-1) var(--space-4); }
+.u1-plate { grid-area: plate; display: grid; place-items: center; width: 132px; height: 132px; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); overflow: hidden; }
+.u1-plate img { width: 100%; height: 100%; object-fit: contain; }
+.u1-plate svg { width: 52px; height: 52px; stroke-width: 0.6; color: var(--text-off); }
+.u1-plate > [hidden] { display: none; }
+#u1-file { grid-area: file; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 2.8em; line-height: 1.4; overflow: hidden; overflow-wrap: anywhere; }
+#u1-percent { grid-area: percent; align-self: center; font-size: 32px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.u1-rest { grid-area: rest; display: flex; justify-content: space-between; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.u1-info.none #u1-file, .u1-info.none #u1-percent, .u1-info.none .u1-rest { color: var(--text-off); }
+.u1-info > .queue-bar { flex: none; height: 6px; }
+.u1-act { display: flex; justify-content: center; gap: var(--space-4); margin-top: auto; }
+#u1-pause.paused .pause, #u1-pause:not(.paused) .play { display: none; }
+
+.u1-files { flex: 1 1 0; display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; padding: var(--space-2); }
+#u1-files { flex: 1 1 200px; min-height: 0; overflow: auto; }
+.u1-file { display: flex; flex-direction: column; align-items: stretch; justify-content: center; width: 100%; height: auto; min-height: var(--control-m); padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-m); background: none; text-align: left; }
+.u1-file:hover { background: var(--fill-hover); }
+.u1-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u1-file-more { font-size: var(--size-small); font-variant-numeric: tabular-nums; }
+#u1-files-note { margin: 0; padding: 0 var(--space-2); white-space: pre-line; overflow-wrap: anywhere; }
+#u1-files-all { align-self: flex-start; }
+
+/* The toolheads, drawn; the number in the filament's colour, its type in a
+   band. */
+.u1-heads { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: var(--space-2); min-height: 236px; padding: var(--space-3); }
+.u1-head { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; }
+.u1-head-drawn { position: relative; width: 84px; height: 154px; }
+.u1-head-drawn > svg { display: block; width: 100%; height: 100%; stroke-width: 1; }
+.u1-head svg .body { fill: var(--surface-float); stroke: var(--line-3); }
+.u1-head svg .edge, .u1-head svg .cable { stroke: var(--line-2); }
+.u1-head svg .tip { fill: var(--line-3); stroke: var(--line-3); }
+.u1-head.active svg .body { stroke: var(--accent); stroke-width: 1.5; }
+.u1-head.active svg .tip { fill: var(--accent); stroke: var(--accent); }
+.u1-head-number { position: absolute; top: 28px; left: 26px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-swatch); color: var(--ink-on-dark); font-weight: 700; }
+.u1-head-number.on-light { color: var(--ink-on-light); }
+.u1-head.empty .u1-head-number { color: var(--text-3); }
+.u1-head-type { position: absolute; top: 68px; left: 6px; width: 72px; padding: 2px 3px; overflow: hidden; background: var(--line-2); color: var(--text-1); font-size: var(--size-small); font-weight: 600; line-height: 1.3; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.u1-head.empty .u1-head-type { color: var(--text-3); font-weight: 400; }
+.u1-head-edit { position: absolute; top: 94px; left: 31px; }
+button.u1-head-edit[hidden] { display: none; }
+#u1-filament-dialog { width: min(440px, calc(100vw - 32px)); }
+#u1-filament-dialog select { width: 100%; min-width: 0; }
+.u1-head figcaption { max-width: 100%; height: 1.5em; overflow: hidden; font-size: var(--size-small); line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+
+@container device (min-width: 700px) {
+  .u1-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* Two narrow panels side by side: the moves drawn closer. */
+@container device (min-width: 700px) and (max-width: 900px) {
+  .u1-list { min-width: 112px; padding-inline: var(--space-1); }
+  .u1-reading { padding-inline: var(--space-1); }
+  .u1-moves { padding: var(--space-2); }
+  .u1-pads { gap: 2px; }
+  .u1-head-drawn { zoom: 0.85; }
+}

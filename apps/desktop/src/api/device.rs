@@ -356,11 +356,14 @@ impl Session {
         let found = self.found(args)?.ok_or_else(|| tr(device::NOT_HERE))?;
         let files = found.device.files(super::needed(args, "kind")?)?;
         Ok(json!({
-            "files": files
-                .iter()
-                .map(|f| json!({ "name": f.name, "path": f.path, "time": f.time, "size": f.size }))
-                .collect::<Vec<_>>(),
+                   "files": files
+                       .iter()
+                       .map(|f| json!({
+        "name": f.name, "path": f.path, "time": f.time, "size": f.size,
+        "url": f.url, "length": f.length, "picture": f.picture,
         }))
+                       .collect::<Vec<_>>(),
+               }))
     }
 
     /// "Delete" in Bambu's "Storage": without `confirmed` the reference's

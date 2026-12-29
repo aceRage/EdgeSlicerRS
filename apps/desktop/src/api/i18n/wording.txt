@@ -283,6 +283,19 @@ Pause the print on %s?
 Resume the print on %s?
 Move %s by %s mm on %s?
 Home all axes on %s?
+# A Snapmaker U1's page, in the words of the reference's bundled one
+# (resources/web/flutter_web), which are not in its catalog, and the
+# questions and refusals of this app before what that page sends at once.
+XY
+Printing Task
+Heated Bed
+Pick Extruder
+Park Extruder
+Current filament not loaded, please load filament first
+Home X and Y on %s?
+Pick up toolhead %s on %s?
+Put toolhead %s back on %s?
+The printer has read this spool itself: what it holds is not changed from here.
 Push %s mm of filament through the nozzle on %s?
 Draw %s mm of filament back from the nozzle on %s?
 The printer is not printing, so there is nothing to pause.

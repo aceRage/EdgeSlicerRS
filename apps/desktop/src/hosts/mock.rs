@@ -468,6 +468,8 @@ impl Default for U1Setup {
 #[derive(Debug, Default)]
 pub struct U1State {
     pub state: String,
+    /// The toolhead on the carriage (`T<n> A0`, `PARK_EXTRUDER<n>`).
+    pub held: Option<usize>,
     /// The file it holds and prints, with its size.
     pub files: Vec<(String, usize)>,
     pub printing: Option<String>,
@@ -507,6 +509,27 @@ fn camera_answer(u1: &mut U1State, camera: Camera, message: &Value) -> Option<Va
     }
     u1.camera_calls
         .push((method.clone(), message["params"].clone()));
+    if method == "camera.get_timelapse_instance" {
+        // Three films, two to an answer; the last names one elsewhere.
+        let film = |n: u64, suffix: &str| {
+            serde_json::json!({
+                "date_index": n.to_string(), "gcode_name": format!("boat {n}.gcode"), "video_duration": "00:12",
+                "video_file_size": 1000 * n, "unix_timestamp_s": 100 * n, "video_local_url_suffix": suffix,
+                "thumbnail_base64": if n == 1 { super::base64(&PNG) } else { "<svg/>".into() },
+            })
+        };
+        let films = match message["params"]["page_index"].as_u64() {
+            Some(1) => vec![
+                film(1, "/files/camera/b oat.mp4"),
+                film(2, "/files/camera/two.mp4"),
+            ],
+            _ => vec![film(3, "http://elsewhere/three.mp4")],
+        };
+        return answer(
+            "result",
+            serde_json::json!({ "state": "success", "total_count": 21, "count": films.len(), "instances": films }),
+        );
+    }
     if method == "camera.stop_monitor" {
         u1.monitor = false;
         return answer("result", serde_json::json!({ "state": "success" }));
@@ -560,8 +583,14 @@ fn run_script(u1: &mut U1State, script: &str) {
             u1.speed_factor = number("S") / 100.0;
         } else if line.starts_with("SET_LED") {
             u1.led = number("WHITE=") > 0.0;
+        } else if line == "G28 X Y" {
+            u1.homed = "xy".into();
         } else if line.starts_with("G28") {
             u1.homed = "xyz".into();
+        } else if line.starts_with("PARK_EXTRUDER") {
+            u1.held = None;
+        } else if let Some(head) = line.strip_prefix('T') {
+            u1.held = head.split(' ').next().and_then(|n| n.parse().ok());
         }
     }
 }
@@ -654,6 +683,8 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                                 "filament_type": setup.toolheads.iter().map(|t| t.0).collect::<Vec<_>>(),
                                 "filament_color_rgba": setup.toolheads.iter().map(|t| t.1).collect::<Vec<_>>(),
                                 "filament_exist": setup.toolheads.iter().map(|t| t.2).collect::<Vec<_>>(),
+                                // The second toolhead's spool was read by the printer.
+                                "filament_edit": [true, false, true, false],
                             }),
                             extruder if extruder.starts_with("extruder") => {
                                 let target = u1.targets.get(extruder).copied().unwrap_or(0.0);
@@ -661,6 +692,7 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                                 let (size, flow) = setup.nozzles.get(at).copied().unwrap_or((0.0, ""));
                                 let mut said = serde_json::json!({
                                     "temperature": if target > 0.0 { target } else { 25.0 }, "target": target,
+                                    "state": if u1.held == Some(at) { "ACTIVATE" } else { "PARKED" },
                                 });
                                 if size > 0.0 {
                                     said["nozzle_diameter"] = size.into();
