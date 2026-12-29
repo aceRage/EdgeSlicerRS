@@ -70,7 +70,9 @@ impl Http {
     pub fn over(way: Arc<dyn Way>, timeouts: Timeouts) -> Self {
         Self {
             address: Address {
-                base: String::new(),
+                // No address: only what tells one printer from another
+                // (the cameras running go by it).
+                base: format!("snapmaker:{}/", way.serial()),
                 host: String::new(),
                 port: None,
                 https: false,
@@ -86,6 +88,15 @@ impl Http {
     /// Whether the printer is reached by a way of its own: its serial.
     pub fn serial(&self) -> Option<&str> {
         self.way.as_deref().map(Way::serial)
+    }
+
+    /// Refused where the printer is reached by a way of its own: only
+    /// [`CALLS`] go over it.
+    pub(super) fn by_address_only(&self) -> Result<(), String> {
+        match self.way {
+            Some(_) => Err(tr(NOT_HERE)),
+            None => Ok(()),
+        }
     }
 
     /// `path` over the way there is, answered as Moonraker answers it over

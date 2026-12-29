@@ -635,6 +635,7 @@ impl Http {
 
     /// A GET whose answer is bytes (a picture), at most `limit` of them.
     pub fn get_bytes(&self, path: &str, limit: usize) -> Result<(u16, Vec<u8>), String> {
+        self.by_address_only()?;
         let agent = self.agent(Some(self.timeouts.ask));
         match self.headers(agent.get(self.address.url(path))).call() {
             Ok(mut response) => {
@@ -676,6 +677,7 @@ impl Http {
     }
 
     pub fn delete(&self, path: &str) -> Result<Answer, String> {
+        self.by_address_only()?;
         let agent = self.agent(Some(self.timeouts.ask));
         read_answer(self.headers(agent.delete(self.address.url(path))).call())
     }
@@ -696,6 +698,7 @@ impl Http {
     /// A POST with a JSON body (OctoPrint's commands), answered within
     /// `within`.
     pub fn post_json(&self, path: &str, body: &Value, within: Duration) -> Result<Answer, String> {
+        self.by_address_only()?;
         let agent = self.agent(Some(within));
         let request = self
             .headers(agent.post(self.address.url(path)))
@@ -713,6 +716,7 @@ impl Http {
         progress: &Progress,
         counted: (u64, u64),
     ) -> Result<Answer, Failure> {
+        self.by_address_only()?;
         let (body, content_type) = form.body();
         let length = body.len() as u64;
         let mut reader = Counted {

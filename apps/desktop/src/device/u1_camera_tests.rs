@@ -141,6 +141,7 @@ fn only_a_picture_on_the_printer_itself_is_fetched() {
 /// A U1 reached through its account: what it answers, and what it was
 /// asked.
 struct Far {
+    serial: &'static str,
     answer: Value,
     asked: Mutex<Vec<(String, Value)>>,
 }
@@ -152,8 +153,44 @@ impl crate::hosts::over_rpc::Way for Far {
     }
 
     fn serial(&self) -> &str {
-        "SN0001"
+        self.serial
     }
+}
+
+#[test]
+fn each_printer_of_the_account_has_a_camera_of_its_own() {
+    let far = |serial| {
+        Arc::new(Far {
+            serial,
+            answer: json!({
+                "state": "success", "url": "https://pictures.invalid/monitor.jpg.enc",
+                "pw": "word", "salt": "00ff", "iterations": 10,
+            }),
+            asked: Mutex::default(),
+        })
+    };
+    let (one, two) = (far("SN0001"), far("SN0002"));
+    let over = |far: &Arc<Far>| Http::over(far.clone(), crate::hosts::Timeouts::default());
+    let monitors = Arc::new(Monitors::with(Times::default()));
+    monitors.start(&over(&one)).unwrap();
+    monitors.start(&over(&two)).unwrap();
+    // The first is stopped, not the one started last.
+    let stops = |far: &Arc<Far>| {
+        let asked = lock(&far.asked);
+        asked.iter().filter(|(method, _)| method == STOP).count()
+    };
+    monitors.stop(&over(&one)).unwrap();
+    assert_eq!((stops(&one), stops(&two)), (1, 0));
+    monitors.end_far();
+    assert_eq!((stops(&one), stops(&two)), (1, 1));
+    // What needs an address is refused.
+    let http = over(&one);
+    assert!(http.get_bytes("server/files/x.png", 10).is_err());
+    let refused = |answer: Result<_, String>| answer.err().unwrap();
+    assert_eq!(
+        refused(http.delete("server/files/gcodes/x")),
+        refused(http.get("server/webcams/list"))
+    );
 }
 
 #[test]
@@ -199,6 +236,7 @@ fn a_picture_of_the_accounts_side_is_opened() {
         }
     });
     let far = Arc::new(Far {
+        serial: "SN0001",
         answer,
         asked: Mutex::default(),
     });
@@ -235,6 +273,7 @@ fn a_picture_of_the_accounts_side_is_opened() {
 #[test]
 fn a_picture_without_a_word_to_open_it_is_refused() {
     let far = Arc::new(Far {
+        serial: "SN0001",
         answer: json!({ "state": "success", "url": "https://pictures.example.com/monitor.jpg.enc" }),
         asked: Mutex::default(),
     });
