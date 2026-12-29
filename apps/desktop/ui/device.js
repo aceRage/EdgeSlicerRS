@@ -213,7 +213,7 @@ function nextFrame(turn, pace) {
       return;
     }
     try {
-      const frame = await call('device_camera', { ...liveCamera.on, action: 'frame', after: liveCamera.video ? liveCamera.video.seq : null });
+      const frame = await call('device_camera', { ...liveCamera.on, action: 'frame', after: liveCamera.video ? liveCamera.video.seq : liveCamera.seq });
       if (liveCamera.turn !== turn) return;
       // Cut, and being connected again: said over the last picture.
       if (frame.waiting) cameraNote(frame.waiting);

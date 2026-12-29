@@ -53,6 +53,7 @@ use super::{
     Timeouts, UNPARSABLE, Upload, http_error, octoprint, sdcp_files, snapmaker::BUSY, uuid,
 };
 use crate::api::i18n::{fill, tr};
+use crate::device::elegoo_camera::VIDEO_PORT;
 
 /// `MAX_UPLOAD_PACKAGE_LENGTH` (ElegooLink.cpp l.39).
 pub const PART: usize = 1024 * 1024;
@@ -68,6 +69,7 @@ pub fn is_cc2(printer_model: &str) -> bool {
     model.contains("centauri carbon 2") || model.contains("centauri 2")
 }
 
+#[derive(Clone)]
 pub struct ElegooLink {
     http: Http,
     /// Where the websocket is: the address's host, always port 3030
@@ -78,14 +80,19 @@ pub struct ElegooLink {
     /// (`sdcp_files::is_cc1`).
     cc1: bool,
     timeouts: Timeouts,
-    /// For the tests: the websocket's port.
+    /// For the tests: the websocket's port, and the camera's.
     pub ws_port: u16,
+    pub video_port: u16,
 }
 
 /// The tests' websocket port for every `ElegooLink` made while it is not
 /// 0 (the session makes its own); a test that sets it holds `TEST_LOCK`.
 #[cfg(test)]
 pub(crate) static TEST_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+/// The same for its camera's.
+#[cfg(test)]
+pub(crate) static TEST_VIDEO_PORT: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(0);
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -105,7 +112,19 @@ impl ElegooLink {
                 0 => WEBSOCKET_PORT,
                 port => port,
             },
+            #[cfg(not(test))]
+            video_port: VIDEO_PORT,
+            #[cfg(test)]
+            video_port: match TEST_VIDEO_PORT.load(Ordering::SeqCst) {
+                0 => VIDEO_PORT,
+                port => port,
+            },
         })
+    }
+
+    /// The printer's host, as its address has it.
+    pub fn host(&self) -> &str {
+        &self.ws_host
     }
 
     fn not_cc2(&self) -> Result<(), String> {

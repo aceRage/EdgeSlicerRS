@@ -23,6 +23,7 @@ pub mod bambu_ams;
 pub mod bambu_drying;
 pub mod bambu_options;
 pub mod bambu_service;
+pub mod elegoo_camera;
 pub mod klipper;
 pub mod octo;
 pub mod prusalink;
@@ -106,7 +107,8 @@ pub struct Caps {
     pub hms: bool,
     pub versions: bool,
     /// The camera as frames the session hands over as data (`Device::camera`),
-    /// not an address: Bambu through the bridge, a U1's own firmware.
+    /// not an address: Bambu through the bridge, a U1's own firmware, a
+    /// Centauri Carbon (`elegoo_camera`).
     pub camera_frames: bool,
     /// The printer's files through `Device::files` (Bambu's "Storage").
     pub storage: bool,

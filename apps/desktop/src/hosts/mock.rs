@@ -7,7 +7,7 @@ use std::{
     net::TcpListener,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -1017,4 +1017,117 @@ pub fn octoprint(key: &'static str) -> (Printer, Arc<Mutex<OctoState>>) {
         None,
     );
     (printer, shared)
+}
+
+/// How the Centauri Carbon's camera behaves (`device::elegoo_camera`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Video {
+    /// It plays at `/video` at once.
+    Plays,
+    /// It plays only once command 386 was answered (`enabled`), and then
+    /// at another path.
+    Enabled,
+    /// It breaks off after three pictures each time.
+    Breaks,
+    /// It takes no more viewers.
+    Full,
+}
+
+/// The Centauri Carbon's camera on 127.0.0.1: pictures one after another
+/// for as long as the other end listens.
+pub struct Stream {
+    pub port: u16,
+    /// Set by a test once it answered command 386.
+    pub enabled: Arc<AtomicBool>,
+    /// The connections it took, and those open now.
+    pub taken: Arc<AtomicU64>,
+    pub open: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Stream {
+    pub fn start(video: Video) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port on 127.0.0.1");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let new = Self {
+            port,
+            enabled: Arc::default(),
+            taken: Arc::default(),
+            open: Arc::default(),
+            stop: Arc::default(),
+        };
+        let (enabled, taken, open, stop) = (
+            new.enabled.clone(),
+            new.taken.clone(),
+            new.open.clone(),
+            new.stop.clone(),
+        );
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                taken.fetch_add(1, Ordering::SeqCst);
+                open.fetch_add(1, Ordering::SeqCst);
+                let (enabled, open, stop) = (enabled.clone(), open.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    socket.set_nonblocking(false).unwrap();
+                    let _ = play(&mut socket, video, &enabled, &stop);
+                    open.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        new
+    }
+}
+
+fn play(
+    socket: &mut std::net::TcpStream,
+    video: Video,
+    enabled: &AtomicBool,
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut asked = Vec::new();
+    let mut byte = [0];
+    while !asked.ends_with(b"\r\n\r\n") {
+        socket.read_exact(&mut byte)?;
+        asked.push(byte[0]);
+    }
+    let wanted: &[u8] = match video {
+        Video::Full => {
+            return socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\n\r\n");
+        }
+        Video::Enabled if enabled.load(Ordering::SeqCst) => b"GET /live HTTP/1.0\r\n",
+        Video::Enabled => b"GET /none ",
+        _ => b"GET /video HTTP/1.0\r\n",
+    };
+    if !asked.starts_with(wanted) {
+        return socket.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
+    }
+    socket.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n",
+    )?;
+    let mut number = 0;
+    while !stop.load(Ordering::Relaxed) && !(video == Video::Breaks && number == 3) {
+        number += 1;
+        let mut picture = jpeg(number);
+        picture.extend([0xFF, 0xD9]);
+        socket.write_all(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n")?;
+        // In two parts: a picture is put together from what comes.
+        socket.write_all(&picture[..7])?;
+        std::thread::sleep(Duration::from_millis(10));
+        socket.write_all(&picture[7..])?;
+        socket.write_all(b"\r\n")?;
+    }
+    Ok(())
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }

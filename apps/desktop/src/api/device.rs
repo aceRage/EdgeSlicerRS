@@ -45,6 +45,8 @@ pub(super) struct Devices {
     pub(super) confirmed: Mutex<HashMap<String, String>>,
     /// The cameras of U1s running (`u1_camera`).
     pub(super) monitors: Arc<device::u1_camera::Monitors>,
+    /// The cameras of Centauri Carbons being read (`elegoo_camera`).
+    pub(super) relays: Arc<device::elegoo_camera::Relays>,
     /// What each printer of "Printers" last answered (`all_printers`).
     pub(super) board: Mutex<HashMap<String, super::all_printers::Known>>,
 }
@@ -140,6 +142,7 @@ impl Devices {
             "elegoolink" if !hosts::elegoo::is_cc2(&connection.printer_model) => {
                 Box::new(device::sdcp::Sdcp {
                     link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
+                    relays: self.relays.clone(),
                 })
             }
             "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
@@ -204,6 +207,7 @@ impl Session {
     /// The app ends: no printer is left with its camera running for it.
     pub fn cameras_off(&self) {
         self.devices.monitors.end();
+        self.devices.relays.end();
     }
 
     pub(super) fn device_json(&self, name: &str, args: &Value) -> Result<Value, String> {

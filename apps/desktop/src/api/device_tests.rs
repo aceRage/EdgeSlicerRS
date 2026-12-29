@@ -2076,6 +2076,26 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
         r["heaters"][0],
         json!({ "id": "nozzle", "now": 219.6, "target": 220.0 })
     );
+    // The camera, as frames through the session, let go of when told.
+    assert_eq!(caps["camera_frames"], true);
+    let video = hosts_mock::Stream::start(hosts_mock::Video::Plays);
+    crate::hosts::elegoo::TEST_VIDEO_PORT.store(video.port, std::sync::atomic::Ordering::SeqCst);
+    probe.ask("device_camera", json!({ "action": "start", "h264": true }));
+    let frame = (0..200)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            probe.ask("device_camera", json!({ "action": "frame", "after": null }))
+        })
+        .find(|frame| !frame["picture"].is_null())
+        .expect("a picture");
+    assert!(
+        frame["picture"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,/9j/4")
+    );
+    probe.ask("device_camera", json!({ "action": "stop" }));
+    crate::hosts::elegoo::TEST_VIDEO_PORT.store(0, std::sync::atomic::Ordering::SeqCst);
     // Commands: asked first, then SDCP 129 / 131 / 130 and 403.
     assert_eq!(
         probe.refused(
