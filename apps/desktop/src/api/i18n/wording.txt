@@ -312,6 +312,9 @@ A temperature below 0 °C cannot be set.
 # was refused after any failed check, PrintJob.cpp l.228-233).
 Print this plate on %s (%s)?
 From your Bambu Lab account
+The IP address is not valid.
+The access code is eight letters or digits.
+The serial number is 15 or 18 characters.
 The printer accepted the access code, but the file did not reach it whole. Check that the microSD card has free space and is not damaged or write-protected, then send again.
 The access-code check failed: the printer did not take the small test file (error %1%).
 The printer may have refused the access code, it may not be reachable over FTPS (port 990), or its card may be full or write-protected.

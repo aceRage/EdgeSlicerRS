@@ -744,7 +744,8 @@ impl Session {
     /// "Connect the printer using IP and access code", "Manual Setup": the
     /// address, the access code, the serial, the model and a name, checked
     /// as the dialog checks them (`on_text`: a well-formed IP, eight
-    /// letters or digits, fifteen characters of serial, a name), the serial
+    /// letters or digits, fifteen characters of serial, eighteen of an
+    /// A2L's, a name; a serial heard on the network is right), the serial
     /// put in upper case (`on_ok`). Kept and selected.
     fn bambu_printer_add(&self, args: &Value) -> Result<Value, String> {
         let field = |key: &str| {
@@ -776,8 +777,12 @@ impl Session {
         if !account_code && !printers::is_access_code(&code) {
             return Err("The access code is eight letters or digits.".into());
         }
-        if serial.chars().count() != 15 {
-            return Err("The serial number is fifteen characters.".into());
+        if !matches!(serial.chars().count(), 15 | 18)
+            && !(self.bambu.nearby.printers().iter())
+                .any(|one| one.dev_id.eq_ignore_ascii_case(&serial))
+            && lock(&self.bambu.kept).account_printer(&serial).is_none()
+        {
+            return Err("The serial number is 15 or 18 characters.".into());
         }
         if name.is_empty() {
             return Err(tr("The name is not allowed to be empty."));

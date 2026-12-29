@@ -342,16 +342,29 @@ $('bambu-remove').addEventListener('click', () => attempt(async () => {
 }));
 // ---- "Connect the printer using IP and access code" ----
 
+// `on_text`: an IP, eight letters or digits, fifteen characters of serial
+// (eighteen of an A2L's), a name. What is wrong is said, so that "Connect"
+// is never off without a reason; the reference only greys it.
 function bambuAddReady() {
-  const ip = $('bambu-ip').value.trim();
-  const code = $('bambu-code').value;
-  const ipOk = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip) && ip.split('.').every((n) => Number(n) <= 255);
+  const [ip, code, serial, name] = ['bambu-ip', 'bambu-code', 'bambu-sn', 'bambu-name'].map((id) => $(id).value.trim());
   // A printer of the account may be added with its address alone: the
   // session has the code the account gave.
   const account = bambuState.addingAccount;
-  const accountCode = account && account.has_access_code && code === '' && $('bambu-sn').value.trim().toUpperCase() === account.dev_id;
-  // `on_text`: an IP, eight letters or digits, fifteen characters of serial, a name.
-  $('bambu-add-ok').disabled = !(ipOk && (accountCode || /^[A-Za-z0-9]{8}$/.test(code)) && $('bambu-sn').value.trim().length === 15 && $('bambu-name').value.trim());
+  const its = Boolean(account) && serial.toUpperCase() === account.dev_id.toUpperCase();
+  const codeOk = /^[A-Za-z0-9]{8}$/.test(code) || (code === '' && its && account.has_access_code);
+  const wrong = [
+    [ip, /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && ip.split('.').every((n) => Number(n) <= 255), 'The IP address is not valid.'],
+    [code.length >= 8 || /[^A-Za-z0-9]/.test(code), codeOk, 'The access code is eight letters or digits.'],
+    // A serial the printer or the account gave is taken as it is.
+    [serial, its || [15, 18].includes(serial.length), 'The serial number is 15 or 18 characters.'],
+    [name, name !== '', 'The name is not allowed to be empty.'],
+  ].filter(([, ok]) => !ok);
+  $('bambu-add-ok').disabled = wrong.length > 0;
+  // While it is being filled in, only what is wrong; once the code is
+  // there, also what is missing.
+  const said = wrong.find(([typed]) => typed || codeOk);
+  $('bambu-add-why').hidden = !said;
+  $('bambu-add-why').textContent = said ? t(said[2]) : '';
 }
 for (const id of ['bambu-ip', 'bambu-code', 'bambu-sn', 'bambu-name']) $(id).addEventListener('input', bambuAddReady);
 
@@ -390,7 +403,7 @@ $('bambu-add-form').addEventListener('submit', async (event) => {
   try {
     await call('bambu_printer_add', {
       ip: $('bambu-ip').value.trim(),
-      access_code: $('bambu-code').value,
+      access_code: $('bambu-code').value.trim(),
       serial: $('bambu-sn').value.trim(),
       model: $('bambu-model').value,
       name: $('bambu-name').value.trim(),
@@ -419,17 +432,16 @@ $('bambu-add-form').addEventListener('submit', async (event) => {
 });
 
 // The access code asked again ("The printer refused the access code.
-// Re-enter it"): typed in a password field, kept by the session alone.
+// Re-enter it"): shown as it is typed, as in the reference; kept by the
+// session alone.
 async function askBambuCode(devId) {
   $('ask-label').textContent = t('Input access code');
   $('ask-text').value = '';
-  $('ask-text').type = 'password';
   const promise = modal($('ask'));
   $('ask-text').focus();
   const ok = await promise;
-  const code = $('ask-text').value;
+  const code = $('ask-text').value.trim();
   $('ask-text').value = '';
-  $('ask-text').type = 'text';
   if (!ok || !code) return false;
   await call('bambu_printer_code', { dev_id: devId, access_code: code });
   bambuState.dialled.delete(devId);

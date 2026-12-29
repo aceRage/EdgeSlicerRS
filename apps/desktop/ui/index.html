@@ -1108,12 +1108,13 @@
     </ol>
     <div class="card">
       <div class="card-row"><label for="bambu-ip">IP</label><span class="host-field"><input id="bambu-ip" type="text" autocomplete="off" spellcheck="false" inputmode="decimal"></span></div>
-      <div class="card-row"><label for="bambu-code">Access Code</label><span class="host-field"><input id="bambu-code" type="password" autocomplete="off" spellcheck="false" maxlength="8"></span></div>
-      <div class="card-row"><label for="bambu-sn">SN</label><span class="host-field"><input id="bambu-sn" type="text" autocomplete="off" spellcheck="false" maxlength="15"></span></div>
+      <div class="card-row"><label for="bambu-code">Access Code</label><span class="host-field"><input id="bambu-code" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></span></div>
+      <div class="card-row"><label for="bambu-sn">SN</label><span class="host-field"><input id="bambu-sn" type="text" autocomplete="off" spellcheck="false" maxlength="32"></span></div>
       <div class="card-row"><label for="bambu-model">Printer model</label><select id="bambu-model"></select></div>
       <div class="card-row"><label for="bambu-name">Printer name</label><span class="host-field"><input id="bambu-name" type="text" autocomplete="off" spellcheck="false"></span></div>
     </div>
     <p class="quiet">Where to find your printer's IP and Access Code?</p>
+    <p id="bambu-add-why" class="quiet" role="status" hidden></p>
     <p id="bambu-add-result" role="status" hidden></p>
     <div class="row end">
       <button type="submit" value="ok" class="primary" id="bambu-add-ok" disabled>Connect</button>

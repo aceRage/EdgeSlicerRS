@@ -260,7 +260,7 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
         (
             "serial",
             "01P00A12",
-            "The serial number is fifteen characters.",
+            "The serial number is 15 or 18 characters.",
         ),
         ("name", " ", "The name field is not allowed to be empty."),
         ("model", "XX9", "That printer model is not known."),
@@ -269,6 +269,16 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
         args[key] = json!(value);
         assert_eq!(probe.refused("bambu_printer_add", args), said);
     }
+    // An A2L's serial is three characters longer.
+    let mut long = base.clone();
+    long["serial"] = json!("26A00A123456789012");
+    long["model"] = json!("N9");
+    let added = probe.ask("bambu_printer_add", long);
+    assert_eq!(added["selected"], "26A00A123456789012");
+    probe.ask(
+        "bambu_printer_remove",
+        json!({ "dev_id": "26A00A123456789012" }),
+    );
     let printers = probe.add_printer(CODE);
     assert_eq!(
         printers["printers"][0]["dev_id"], SERIAL,

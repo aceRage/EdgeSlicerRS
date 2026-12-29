@@ -218,6 +218,17 @@ fn read(datagram: &[u8], from: IpAddr) -> Option<Nearby> {
         "3DPrinter-X1" => "BL-P002".to_owned(),
         _ => model.chars().filter(char::is_ascii).take(40).collect(),
     };
+    // A later batch of a model says so ("O1C2-V2"): the model is the same.
+    let model = match model.rsplit_once("-V") {
+        Some((code, batch))
+            if !code.is_empty()
+                && !batch.is_empty()
+                && batch.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            code.to_owned()
+        }
+        _ => model,
+    };
     // Said or not said at all: "farm" is the LAN mode of a print farm.
     let connect = get("devconnect.bambu.com").to_ascii_lowercase();
     let lan = matches!(connect.as_str(), "" | "lan" | "farm");
