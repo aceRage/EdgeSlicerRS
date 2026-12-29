@@ -5,6 +5,7 @@
 //! printer, and nothing looks for printers on the network.
 
 pub mod account;
+pub mod callback;
 pub mod client;
 pub mod link;
 pub mod machine;

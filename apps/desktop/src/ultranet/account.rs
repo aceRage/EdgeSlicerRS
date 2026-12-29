@@ -20,11 +20,19 @@ use url::Url;
 pub const SIGN_IN_URL: &str = "https://bambulab.com/sign-in";
 
 /// The sites the sign-in window may show, each with its subdomains, over
-/// https only. The guard applies to every frame of the page (wry's macOS
-/// navigation delegate asks for subframes too), so a frame the sign-in
-/// needs from another site (a captcha) is refused until its site is named
-/// here.
+/// https only. A link of its page to another goes to the system's browser
+/// ([`init_script`]).
 pub const ALLOWED_DOMAINS: &[&str] = &["bambulab.com"];
+
+/// The usual checks that somebody is there, which a page shows in a frame.
+/// The guard applies to every frame of the page (wry's macOS navigation
+/// delegate asks for subframes too), so a frame from a site not named is
+/// left empty.
+const CHECKS: &[&str] = &[
+    "https://challenges.cloudflare.com/",
+    "https://www.google.com/recaptcha/",
+    "https://www.recaptcha.net/recaptcha/",
+];
 
 /// Where the window's script sends the page's message: a name that never
 /// resolves (RFC 6761 `.invalid`), stopped by the navigation guard.
@@ -100,7 +108,8 @@ pub fn navigation(url: &Url, start: &Url) -> Navigation {
             .iter()
             .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
     });
-    if url.scheme() == "https" && bambu && url.port().is_none() {
+    let check = CHECKS.iter().any(|check| url.as_str().starts_with(check));
+    if check || (url.scheme() == "https" && bambu && url.port().is_none()) {
         Navigation::Allow
     } else {
         Navigation::Refuse
@@ -114,10 +123,15 @@ pub enum Message {
     Ticket(String),
     /// `user_login`: the tokens themselves, for `account_restore`.
     Tokens(AccountSession, User),
-    /// Google or Apple through the system's browser (`get_localhost_url`,
-    /// `thirdparty_login`): not built, it needs a listening port.
-    ThirdParty,
-    /// Anything else (`autotest_token`, `new_webpage`, nonsense).
+    /// `get_localhost_url`: the page asks, under this number, where the
+    /// system's browser is to hand a sign-in back ([`super::callback`]).
+    Callback(Value),
+    /// `thirdparty_login`: Google, Apple or Facebook, on this page in the
+    /// system's browser.
+    SignInOutside(String),
+    /// `new_webpage`: a page for the system's browser.
+    Page(String),
+    /// Anything else (`autotest_token`, nonsense).
     Ignored,
 }
 
@@ -127,7 +141,10 @@ impl std::fmt::Debug for Message {
         match self {
             Message::Ticket(_) => f.write_str("Ticket(..)"),
             Message::Tokens(_, user) => write!(f, "Tokens(.., {user:?})"),
-            Message::ThirdParty => f.write_str("ThirdParty"),
+            Message::Callback(_) => f.write_str("Callback"),
+            // Its address may carry what the sign-in is known by.
+            Message::SignInOutside(_) => f.write_str("SignInOutside(..)"),
+            Message::Page(_) => f.write_str("Page(..)"),
             Message::Ignored => f.write_str("Ignored"),
         }
     }
@@ -169,9 +186,34 @@ pub fn read_message(fragment: &str) -> Message {
                 Message::Ignored
             }
         }
-        Some("get_localhost_url" | "thirdparty_login") => Message::ThirdParty,
+        Some("get_localhost_url") => match &root["sequence_id"] {
+            Value::String(id) if id.len() > 200 => Message::Ignored,
+            id @ (Value::String(_) | Value::Number(_)) => Message::Callback(id.clone()),
+            _ => Message::Ignored,
+        },
+        Some("thirdparty_login") => page(data).map_or(Message::Ignored, Message::SignInOutside),
+        Some("new_webpage") => page(data).map_or(Message::Ignored, Message::Page),
         _ => Message::Ignored,
     }
+}
+
+fn page(data: &Value) -> Option<String> {
+    crate::outside::web_page(data["url"].as_str()?)
+}
+
+/// The answer to `get_localhost_url`, a script for the page
+/// (WebUserLoginDialog.cpp l.402-420). "localhost" and not 127.0.0.1:
+/// Bambu's page takes no other (HttpServer.hpp `BBL_LOGIN_LOCALHOST_URL`).
+/// None: nothing can listen.
+pub fn callback_script(id: &Value, port: Option<u16>) -> String {
+    let response = match port {
+        Some(port) => {
+            json!({ "base_url": format!("http://localhost:{port}"), "result": "success" })
+        }
+        None => json!({ "result": "fail" }),
+    };
+    let answer = json!({ "command": "get_localhost_url", "response": response, "sequence_id": id });
+    format!("window.postMessage({answer})")
 }
 
 /// The bridge's rule for a ticket or token (section 16.2): letters,
@@ -211,8 +253,10 @@ pub fn now() -> i64 {
 /// `window.wx.postMessage`, which wxWebView defines for its message
 /// handler "wx" (WebView.cpp `AddScriptMessageHandler("wx")`), made a
 /// navigation to [`RESULT_HOST`] that the guard stops and reads. No call
-/// into the app is made.
+/// into the app is made. A link to a site the window does not show is
+/// handed over the same way, as the page's own `new_webpage`.
 pub fn init_script() -> String {
+    let shown = json!(ALLOWED_DOMAINS);
     format!(
         r#"(function () {{
   var send = function (message) {{
@@ -226,6 +270,14 @@ pub fn init_script() -> String {
     if (window.webkit && window.webkit.messageHandlers && !window.webkit.messageHandlers.wx)
       Object.defineProperty(window.webkit.messageHandlers, 'wx', {{ value: {{ postMessage: send }} }});
   }} catch (e) {{}}
+  var shown = {shown};
+  window.addEventListener('click', function (event) {{
+    var link = event.target instanceof Element && event.target.closest('a[href]');
+    if (!link || event.defaultPrevented || link.protocol !== 'https:' || link.host === location.host) return;
+    if (shown.some(function (site) {{ return link.host === site || link.host.endsWith('.' + site); }})) return;
+    event.preventDefault();
+    send({{ command: 'new_webpage', data: {{ url: link.href }} }});
+  }});
 }})();"#
     )
 }

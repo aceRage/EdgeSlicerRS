@@ -63,7 +63,6 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 .bambu-account { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line-2); }
 .bambu-account[hidden] { display: none; }
 .bambu-account-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.bambu-account-head > span { flex: 1 1 auto; font-weight: 600; }
 .bambu-account-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .bambu-account-list[hidden] { display: none; }
 .bambu-account-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-raised); }
@@ -75,5 +74,6 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 #snapmaker-account { flex: none; padding: var(--space-2) var(--space-3); border-top: 0; }
 #snapmaker-account .bambu-account-head .lb { flex: none; width: 120px; }
 #snapmaker-account p { margin: 0; }
-#snapmaker-who { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#snapmaker-who::after { content: ""; display: inline-block; margin-left: var(--space-2); border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; vertical-align: middle; }
+/* Who is signed in, the account's menu under it. */
+.account-who { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-who::after { content: ""; display: inline-block; margin-left: var(--space-2); border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; vertical-align: middle; }

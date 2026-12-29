@@ -248,14 +248,99 @@ fn messages_that_are_no_sign_in_leave_the_window_open() {
     let probe = Probe::new(&mock, &dir, keyring_core::mock::Store::new().unwrap());
     probe.ask("bambu_account_sign_in", json!({}));
     assert!(!probe.session.bambu_sign_in_message(Message::Ignored));
-    assert!(!probe.session.bambu_sign_in_message(Message::ThirdParty));
+    let page = Message::Page("https://a.example/".into());
+    assert!(!probe.session.bambu_sign_in_message(page));
     let status = probe.account();
     assert_eq!(status["phase"], "window");
-    assert!(status["said"].as_str().unwrap().contains("Google or Apple"));
+    assert_eq!(status["said"], Value::Null);
     // Closed without a sign-in.
     probe.session.bambu_sign_in_closed();
     assert_eq!(probe.account()["phase"], "idle");
     assert!(mock.requests("account_sign_in").is_empty());
+}
+
+/// The page's question where the browser is to come back to: the port, and
+/// how often the window was to be closed.
+fn callback(probe: &Probe) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let closed: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let counted = closed.clone();
+    let script = probe
+        .session
+        .bambu_sign_in_callback(&json!("1"), move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .unwrap();
+    let port = script.split("http://localhost:").nth(1).unwrap();
+    let port = port.split('"').next().unwrap().parse().unwrap();
+    (port, closed)
+}
+
+/// The system's browser at the address it was sent back to.
+fn browser(port: u16, ticket: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "GET /?ticket={ticket} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    said
+}
+
+#[test]
+fn google_signs_in_through_the_browser_though_the_window_was_closed() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mock = mock();
+    let dir = tempfile::tempdir().unwrap();
+    let probe = Probe::new(&mock, &dir, keyring_core::mock::Store::new().unwrap());
+    // No window, nothing listened for.
+    let none = probe.session.bambu_sign_in_callback(&json!("1"), || ());
+    assert_eq!(none, None);
+    probe.ask("bambu_account_sign_in", json!({}));
+    let (port, closed) = callback(&probe);
+    // Asked, but nobody sent to the browser yet: nothing is taken.
+    assert!(browser(port, TICKET).starts_with("HTTP/1.1 404"));
+    assert_eq!(probe.account()["browser"], false);
+    probe.session.bambu_sign_in_outside();
+    probe.session.bambu_sign_in_closed();
+    let status = probe.account();
+    assert_eq!(
+        (&status["phase"], &status["browser"]),
+        (&json!("idle"), &json!(true))
+    );
+
+    assert!(browser(port, "TICKET-bad").contains("did not complete"));
+    assert_eq!(probe.account()["said"], "Login failed. Please try again.");
+    assert!(browser(port, TICKET).contains("Signed in to Bambu Lab"));
+    let status = probe.account();
+    assert_eq!(status["signed_in"], true);
+    assert_eq!(
+        (&status["said"], &status["browser"]),
+        (&Value::Null, &json!(false))
+    );
+    // The browser asks once more: the bridge does not.
+    assert!(browser(port, TICKET).contains("Signed in to Bambu Lab"));
+    assert_eq!(mock.requests("account_sign_in").len(), 2);
+    assert_eq!(closed.load(SeqCst), 2);
+    probe.never_said_a_secret();
+}
+
+#[test]
+fn a_new_sign_in_ends_the_one_left_in_the_browser() {
+    let mock = mock();
+    let dir = tempfile::tempdir().unwrap();
+    let probe = Probe::new(&mock, &dir, keyring_core::mock::Store::new().unwrap());
+    probe.ask("bambu_account_sign_in", json!({}));
+    let (port, _) = callback(&probe);
+    // The page may ask again: the same place.
+    assert_eq!(callback(&probe).0, port);
+    probe.session.bambu_sign_in_outside();
+    probe.session.bambu_sign_in_closed();
+    probe.ask("bambu_account_sign_in", json!({}));
+    assert_eq!(probe.account()["browser"], false);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
 }
 
 #[test]
@@ -264,7 +349,7 @@ fn a_sign_in_being_taken_up_is_not_started_over() {
     let dir = tempfile::tempdir().unwrap();
     let probe = Probe::new(&mock, &dir, keyring_core::mock::Store::new().unwrap());
     probe.ask("bambu_account_sign_in", json!({}));
-    assert!(probe.session.begin_sign_in());
+    assert!(probe.session.begin_sign_in(false));
     // The button once more, and the page posting once more.
     let status = probe.ask("bambu_account_sign_in", json!({}));
     assert_eq!(status["phase"], "working");

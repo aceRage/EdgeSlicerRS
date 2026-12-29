@@ -158,16 +158,62 @@ fn a_token_login_carries_its_tokens_and_user() {
 }
 
 #[test]
+fn the_system_s_browser_is_asked_for_by_the_page() {
+    let google = "https://accounts.google.com/o/oauth2/auth?state=S-1";
+    let message =
+        read_message_of(&json!({ "command": "thirdparty_login", "data": { "url": google } }));
+    assert_eq!(message, Message::SignInOutside(google.into()));
+    assert!(!format!("{message:?}").contains("S-1"));
+    assert_eq!(
+        read_message_of(
+            &json!({ "command": "new_webpage", "data": { "url": "https://a.example/b" } })
+        ),
+        Message::Page("https://a.example/b".into())
+    );
+    // Where it is to come back to: the number the page asked under, as it
+    // wrote it.
+    for id in [json!("20001"), json!(7)] {
+        let asked = json!({ "command": "get_localhost_url", "sequence_id": id });
+        assert_eq!(read_message_of(&asked), Message::Callback(id.clone()));
+        let script = callback_script(&id, Some(13650));
+        let answer = script
+            .strip_prefix("window.postMessage(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(answer).unwrap(),
+            json!({ "command": "get_localhost_url", "sequence_id": id,
+                "response": { "base_url": "http://localhost:13650", "result": "success" } })
+        );
+    }
+    assert!(callback_script(&json!("1"), None).contains("\"fail\""));
+}
+
+#[test]
+fn a_check_that_somebody_is_there_may_be_shown() {
+    let start = sign_in_url(None).unwrap();
+    for (address, shown) in [
+        ("https://challenges.cloudflare.com/turnstile/x", true),
+        ("https://www.google.com/recaptcha/api2/anchor?k=1", true),
+        ("https://www.google.com/search", false),
+        ("https://challenges.cloudflare.com.a.example/", false),
+        ("http://challenges.cloudflare.com/", false),
+    ] {
+        let allowed = navigation(&Url::parse(address).unwrap(), &start) == Navigation::Allow;
+        assert_eq!(allowed, shown, "{address}");
+    }
+}
+
+#[test]
 fn other_messages_are_not_a_sign_in() {
     for message in [
-        json!({ "command": "get_localhost_url", "sequence_id": "1" }),
-        json!({ "command": "thirdparty_login", "data": { "url": "https://accounts.google.com/" } }),
-    ] {
-        assert_eq!(read_message_of(&message), Message::ThirdParty);
-    }
-    for message in [
         json!({ "command": "autotest_token", "data": { "token": "x" } }),
-        json!({ "command": "new_webpage", "data": { "url": "https://x" } }),
+        json!({ "command": "get_localhost_url" }),
+        json!({ "command": "thirdparty_login", "data": { "url": "" } }),
+        json!({ "command": "new_webpage", "data": { "url": "file:///etc/hosts" } }),
+        json!({ "command": "new_webpage", "data": { "url": "http://a.example/" } }),
+        json!({ "command": "new_webpage", "data": { "url": "https://a:b@a.example/" } }),
+        json!({ "command": "new_webpage" }),
         json!({ "command": "user_login", "data": {} }),
         json!([1, 2]),
         json!("text"),

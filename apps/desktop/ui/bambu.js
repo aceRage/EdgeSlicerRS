@@ -77,21 +77,22 @@ async function bambuPrinters() {
 
 // ---- The Bambu Lab account (MainFrame.cpp's Account menu, WebUserLoginDialog.cpp) ----
 
-// "Bambu Lab: <name>" or "Bambu Lab: signed out", its buttons, what the
-// session says, and the account's printers (never a code: the session
-// keeps them).
+// One button: "Bambu Lab: <name>" with the account's menu, or "Log in to
+// Bambu Account..."; what the session says, and the account's printers
+// (never a code: the session keeps them).
 function drawBambuAccount(printers) {
   const account = printers && printers.account;
   const box = $('bambu-account');
   box.hidden = !account || (!account.offered && !account.signed_in);
   if (box.hidden) return;
   const busy = account.phase !== 'idle';
-  $('bambu-account-who').textContent = `${t('Bambu Lab')}: ${account.signed_in ? account.name || '' : t('signed out')}`;
+  const who = $('bambu-account-who');
+  who.hidden = !account.signed_in;
+  who.textContent = [t('Bambu Lab'), account.name].filter(Boolean).join(': ');
+  who.disabled = busy;
   $('bambu-sign-in').hidden = account.signed_in;
-  $('bambu-sign-in').disabled = busy || !account.can_sign_in || !account.offered;
-  $('bambu-sign-out').hidden = !account.signed_in;
-  $('bambu-account-refresh').hidden = !account.signed_in;
-  $('bambu-account-refresh').disabled = busy;
+  // While its window is open: brought forward.
+  $('bambu-sign-in').disabled = account.phase === 'working' || !account.can_sign_in || !account.offered;
   const said = account.said || (account.phase === 'working' ? t('connecting...') : '');
   $('bambu-account-said').hidden = !said;
   $('bambu-account-said').textContent = said;
@@ -105,13 +106,15 @@ function drawBambuAccount(printers) {
     el('span', { className: 'tag', textContent: t('Bambu Lab'), title: t('Sign in to your Bambu Lab account to see your cloud printers') }),
     p.added ? el('span', { className: 'quiet', textContent: p.dev_id })
       : el('button', { type: 'button', textContent: t('Add'), onclick: () => attempt(() => openBambuAdd(p)) }))));
-  // While the sign-in window is open or the bridge is asked: looked at again.
+  // While the sign-in window is open, the system's browser is to bring one
+  // back or the bridge is asked: looked at again.
   clearTimeout(bambuState.accountTimer);
-  if (busy) {
+  if (busy || account.browser) {
     bambuState.accountTimer = setTimeout(() => attempt(async () => {
       const next = await bambuPrinters();
       drawBambuAccount(next);
-      if (next.account && next.account.phase === 'idle') await showBambuDevice();
+      const now = next.account;
+      if (now && now.phase === 'idle' && (now.signed_in || !now.browser)) await showBambuDevice();
     }), 1000);
   }
 }
@@ -120,15 +123,23 @@ $('bambu-sign-in').addEventListener('click', () => attempt(async () => {
   await call('bambu_account_sign_in', {});
   drawBambuAccount(await bambuPrinters());
 }));
-$('bambu-sign-out').addEventListener('click', () => attempt(async () => {
-  await call('bambu_account_sign_out', {});
-  await showBambuDevice();
-}));
-$('bambu-account-refresh').addEventListener('click', () => attempt(async () => {
-  $('bambu-account-refresh').disabled = true;
-  await call('bambu_account_refresh', {});
-  await showBambuDevice();
-}));
+$('bambu-account-who').addEventListener('click', () => {
+  const who = $('bambu-account-who');
+  const box = who.getBoundingClientRect();
+  const ask = (name) => attempt(async () => {
+    who.disabled = true;
+    try {
+      await call(name, {});
+    } finally {
+      who.disabled = false;
+    }
+    await showBambuDevice();
+  });
+  showMenu(box.left, box.bottom + 4, [
+    [t('Refresh'), () => ask('bambu_account_refresh')],
+    [t('Log out of Bambu Account'), () => ask('bambu_account_sign_out'), { title: t('Sign out of your Bambu Lab account') }],
+  ]);
+});
 
 // What the bridge's state says, when it says anything; and "Retry" where
 // it gave up or was refused.

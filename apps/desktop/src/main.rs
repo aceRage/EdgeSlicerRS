@@ -26,7 +26,7 @@ use api::Session;
 use serde_json::{Value, json};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
-use ultranet::account::{self, Navigation};
+use ultranet::account::{self, Message, Navigation};
 
 /// The one window the page's commands answer: the Bambu sign-in window
 /// (and any other) gets none of them, whatever Tauri would allow.
@@ -304,13 +304,36 @@ fn close_window(window: tauri::Window, session: tauri::State<'_, Arc<Session>>) 
     }
 }
 
+/// A page of a sign-in window's, in the system's browser.
+fn open_outside(address: &str) {
+    if let Some(page) = outside::web_page(address)
+        && let outside::Outcome::Failed(_) = outside::perform(&outside::HandOff::Web(page))
+    {
+        eprintln!("the system's browser could not be opened");
+    }
+}
+
+/// What a sign-in window wants to show in a new one (a link to the terms,
+/// "forgot password").
+///
+/// **Differs**: the reference loads it in the sign-in window itself
+/// (`OnNewWindow`), which has no way back to the sign-in; here the system's
+/// browser shows it.
+fn new_window_outside<R: tauri::Runtime>(
+    address: url::Url,
+) -> tauri::webview::NewWindowResponse<R> {
+    std::thread::spawn(move || open_outside(address.as_str()));
+    tauri::webview::NewWindowResponse::Deny
+}
+
 /// Bambu's sign-in page in a window of its own (ULTRANET_BRIDGE.md
 /// section 16.6, WebUserLoginDialog.cpp): only Bambu's https pages, no
 /// other window, none of the app's commands (`main_only`), and the page's
 /// message read from the navigation its script makes
 /// (`account::init_script`), which the guard stops. The session asks the
 /// bridge on a thread of its own and the window is closed once it has its
-/// answer.
+/// answer. Google and the others, and links elsewhere, open in the system's
+/// browser.
 fn open_sign_in(
     app: &tauri::AppHandle,
     session: &Arc<Session>,
@@ -348,16 +371,38 @@ fn open_sign_in(
                 let session = for_result.clone();
                 let app = for_close.clone();
                 std::thread::spawn(move || {
-                    if session.bambu_sign_in_message(message)
-                        && let Some(window) = app.get_webview_window(account::WINDOW)
-                    {
-                        let _ = window.close();
+                    let close = {
+                        let app = app.clone();
+                        move || {
+                            if let Some(window) = app.get_webview_window(account::WINDOW) {
+                                let _ = window.close();
+                            }
+                        }
+                    };
+                    match message {
+                        Message::Callback(id) => {
+                            if let Some(script) = session.bambu_sign_in_callback(&id, close)
+                                && let Some(window) = app.get_webview_window(account::WINDOW)
+                            {
+                                let _ = window.eval(script);
+                            }
+                        }
+                        Message::SignInOutside(page) => {
+                            session.bambu_sign_in_outside();
+                            open_outside(&page);
+                        }
+                        Message::Page(page) => open_outside(&page),
+                        message => {
+                            if session.bambu_sign_in_message(message) {
+                                close();
+                            }
+                        }
                     }
                 });
                 false
             }
         })
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_new_window(|address, _| new_window_outside(address))
         .build()
         .map_err(|error| format!("The sign-in window could not be opened ({error})."))?;
     let session = session.clone();
@@ -371,8 +416,8 @@ fn open_sign_in(
 
 /// Snapmaker's sign-in page in a window of its own
 /// (WebSMUserLoginDialog.cpp): the sign-in host and those it signs in
-/// through (Google and the others on its page), no other window,
-/// none of the app's commands (`main_only`), and the token read from the
+/// through (Google and the others on its page), no other window (a link
+/// that wants one opens in the system's browser), none of the app's commands (`main_only`), and the token read from the
 /// navigation that carries it, which is stopped. `incognito`: its cookies
 /// go with the window, so that a sign-out leaves nothing to sign in with.
 fn open_snapmaker_sign_in(
@@ -418,7 +463,7 @@ fn open_snapmaker_sign_in(
                 false
             }
         })
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_new_window(|address, _| new_window_outside(address))
         .build()
         .map_err(|error| format!("The sign-in window could not be opened ({error})."))?;
     let session = session.clone();
