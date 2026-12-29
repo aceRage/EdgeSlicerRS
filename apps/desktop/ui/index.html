@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="hosts.css">
 <link rel="stylesheet" href="bambu.css">
 <link rel="stylesheet" href="device.css">
+<link rel="stylesheet" href="device-u1.css">
 <link rel="stylesheet" href="all-printers.css">
 <link rel="stylesheet" href="menu.css">
 <link rel="stylesheet" href="presets.css">
@@ -401,11 +402,11 @@
       <!-- One page for every family (device.js, src/device): drawn from what the session says the
            printer can do; a control its API has not got is not drawn. -->
       <div id="device-native" hidden>
-        <div class="dv-grid">
+        <div class="dv-grid" id="dv-grid">
           <div class="dv-column">
             <section class="card dv-card" id="dv-camera-card" hidden>
               <h3 class="caps">Camera</h3>
-              <div class="dv-picture">
+              <div class="dv-picture" id="dv-picture">
                 <!-- A stream or page of the printer's own (device.js `showCamera`): another origin, sandboxed;
                      scripts only for a page that plays the camera with them. -->
                 <iframe id="dv-camera" title="Camera" sandbox="allow-same-origin" referrerpolicy="no-referrer" hidden></iframe>
@@ -425,8 +426,6 @@
                 <button type="button" id="dv-stop" disabled>Stop</button>
               </div>
             </section>
-            <!-- A Snapmaker U1's toolheads, a card each: what it holds, how warm it is and its target. -->
-            <section id="dv-heads" class="dv-heads" hidden></section>
           </div>
           <div class="dv-column">
             <section class="card dv-card">
@@ -458,11 +457,56 @@
               <span id="dv-slot-why" class="quiet"></span>
             </div>
           </section>
-          <!-- A Snapmaker U1's newest files; one picked opens "Storage" on it. -->
-          <section class="card dv-card" id="dv-files-card" hidden>
-            <div class="dv-card-head"><h3 class="caps">Files</h3><button type="button" id="dv-files-all">All files</button></div>
-            <div id="dv-files" class="dv-files"></div>
-            <p id="dv-files-note" class="quiet"></p>
+        </div>
+        <!-- A Snapmaker U1's page (device-u1.js), with the panels, icons and controls of the reference's
+             bundled one in their places. -->
+        <div id="u1" class="u1-grid" hidden>
+          <section class="card u1-panel" id="u1-camera" aria-labelledby="u1-camera-name">
+            <header class="u1-bar"><h3 id="u1-camera-name">Camera</h3><div role="tablist" aria-labelledby="u1-camera-name"><button type="button" role="tab" class="icon u1-tab" id="u1-tab-live" aria-selected="true" title="Camera" aria-label="Camera"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5.5" width="10" height="9" rx="1.5"/><path d="M12.5,9.2l5-2.7v7l-5-2.7"/><circle cx="6" cy="8.5" r="0.7"/></svg></button></div></header>
+            <div id="u1-live" class="u1-live"></div>
+          </section>
+          <section class="card u1-panel" id="u1-control" aria-labelledby="u1-control-name">
+            <header class="u1-bar"><h3 id="u1-control-name">Control</h3><button type="button" class="icon u1-tab u1-refresh" id="u1-refresh-control" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5,10A6.5,6.5,0,1,1,14.6,5.4M15.2,2.3v3.4h-3.4"/></svg></button></header>
+            <div class="u1-control">
+              <div class="u1-readings"><div id="u1-readings" class="u1-list"></div><div id="u1-setting" class="u1-setting" role="group" hidden></div></div>
+              <div class="u1-moves" id="u1-moves">
+                <div class="u1-picks">
+                  <div class="joined segmented" id="u1-tools" role="group" aria-label="Toolheads"></div>
+                  <div class="joined segmented" id="u1-steps" role="group" aria-label="Step"></div>
+                  <button type="button" class="u1-home dv-control" id="u1-home" title="Go Home" aria-label="Go Home"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3,9.8L10,3.5l7,6.3M5,8.2v8h3.6v-4.6h2.8v4.6H15v-8"/></svg></button>
+                </div>
+                <div class="u1-pads">
+                  <div class="u1-pair"><button type="button" class="u1-round dv-control" id="u1-e-up"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M10,5.5l5.5,8h-11z"/></svg></button><span>Extruder</span><button type="button" class="u1-round dv-control" id="u1-e-down"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M10,14.5l5.5-8h-11z"/></svg></button></div>
+                  <div class="u1-pad"><button type="button" class="dv-control up" id="u1-y-up"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M10,5.5l5.5,8h-11z"/></svg></button><button type="button" class="dv-control left" id="u1-x-left"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M5.5,10l8-5.5v11z"/></svg></button><button type="button" class="dv-control middle" id="u1-xy">XY</button><button type="button" class="dv-control right" id="u1-x-right"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M14.5,10l-8-5.5v11z"/></svg></button><button type="button" class="dv-control down" id="u1-y-down"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M10,14.5l5.5-8h-11z"/></svg></button></div>
+                  <div class="u1-pair"><button type="button" class="u1-round dv-control" id="u1-z-up"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M10,5.5l5.5,8h-11z"/></svg></button><span>Heated Bed</span><button type="button" class="u1-round dv-control" id="u1-z-down"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M10,14.5l5.5-8h-11z"/></svg></button></div>
+                </div>
+                <button type="button" class="dv-control u1-pick" id="u1-pick">Pick Extruder</button>
+              </div>
+            </div>
+          </section>
+          <section class="card u1-panel" id="u1-task" aria-labelledby="u1-task-name">
+            <header class="u1-bar"><h3 id="u1-task-name">Printing Task</h3><div role="tablist" aria-labelledby="u1-task-name"><button type="button" role="tab" class="icon u1-tab" id="u1-tab-info" aria-selected="true" title="Info" aria-label="Info"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10,9.2v4.3M10,6.4v.2"/></svg></button><button type="button" role="tab" class="icon u1-tab" id="u1-tab-files" aria-selected="false" title="Files" aria-label="Files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5,15.5v-11h5l1.8,2h8.2v9zM2.5,9h15"/></svg></button></div></header>
+            <div id="u1-info" class="u1-info" role="tabpanel" aria-labelledby="u1-tab-info">
+              <p class="u1-who"><span id="u1-state" class="u1-state"></span><b id="u1-name"></b></p>
+              <p id="u1-message" hidden></p>
+              <div class="u1-job">
+                <div class="u1-plate"><img id="u1-plate" alt="" hidden><svg viewBox="0 0 20 20" aria-hidden="true" id="u1-plate-none"><path d="M10,2.5l6.5,3.7v7.6L10,17.5l-6.5-3.7V6.2zM3.5,6.2L10,10l6.5-3.8M10,10v7.5"/></svg></div>
+                <p id="u1-file"></p>
+                <p id="u1-percent"></p>
+                <p class="u1-rest"><span id="u1-layer" title="Layer"></span><span id="u1-left" title="Remaining Time"></span></p>
+              </div>
+              <div class="queue-bar"><span id="u1-bar"></span></div>
+              <div class="u1-act"><button type="button" class="u1-round" id="u1-pause" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid play" d="M7,4.5l8.5,5.5L7,15.5z"/><path class="solid pause" d="M6,5h2.8v10H6zM11.2,5H14v10h-2.8z"/></svg></button><button type="button" class="u1-round" id="u1-stop" title="Stop" aria-label="Stop" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><rect class="solid" x="5.5" y="5.5" width="9" height="9" rx="1"/></svg></button></div>
+            </div>
+            <div id="u1-files-pane" class="u1-files" role="tabpanel" aria-labelledby="u1-tab-files" hidden>
+              <div id="u1-files"></div>
+              <p id="u1-files-note" class="quiet"></p>
+              <button type="button" id="u1-files-all">All files</button>
+            </div>
+          </section>
+          <section class="card u1-panel" id="u1-filament" aria-labelledby="u1-filament-name">
+            <header class="u1-bar"><h3 id="u1-filament-name">Filament</h3><button type="button" class="icon u1-tab u1-refresh" id="u1-refresh-filament" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5,10A6.5,6.5,0,1,1,14.6,5.4M15.2,2.3v3.4h-3.4"/></svg></button></header>
+            <div id="u1-heads" class="u1-heads"></div>
           </section>
         </div>
       </div>

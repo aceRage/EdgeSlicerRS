@@ -468,6 +468,8 @@ impl Default for U1Setup {
 #[derive(Debug, Default)]
 pub struct U1State {
     pub state: String,
+    /// The toolhead on the carriage (`T<n> A0`, `PARK_EXTRUDER<n>`).
+    pub held: Option<usize>,
     /// The file it holds and prints, with its size.
     pub files: Vec<(String, usize)>,
     pub printing: Option<String>,
@@ -560,8 +562,14 @@ fn run_script(u1: &mut U1State, script: &str) {
             u1.speed_factor = number("S") / 100.0;
         } else if line.starts_with("SET_LED") {
             u1.led = number("WHITE=") > 0.0;
+        } else if line == "G28 X Y" {
+            u1.homed = "xy".into();
         } else if line.starts_with("G28") {
             u1.homed = "xyz".into();
+        } else if line.starts_with("PARK_EXTRUDER") {
+            u1.held = None;
+        } else if let Some(head) = line.strip_prefix('T') {
+            u1.held = head.split(' ').next().and_then(|n| n.parse().ok());
         }
     }
 }
@@ -661,6 +669,7 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                                 let (size, flow) = setup.nozzles.get(at).copied().unwrap_or((0.0, ""));
                                 let mut said = serde_json::json!({
                                     "temperature": if target > 0.0 { target } else { 25.0 }, "target": target,
+                                    "state": if u1.held == Some(at) { "ACTIVATE" } else { "PARKED" },
                                 });
                                 if size > 0.0 {
                                     said["nozzle_diameter"] = size.into();

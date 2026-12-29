@@ -56,6 +56,7 @@ fn extruder_name(id: i64) -> String {
 
 fn slot(name: String, active: bool, tray: &Tray) -> Slot {
     Slot {
+        held: false,
         name,
         kind: tray.display_type(),
         // Seen through is a colour the printer does not know.
@@ -393,6 +394,8 @@ impl Device for Bambu {
             }
         }
         Ok(Caps {
+            fine: false,
+            tools: 0,
             family: "bambu",
             pause: true,
             resume: true,
@@ -574,6 +577,7 @@ impl Device for Bambu {
             .collect();
         let homed: String = ['x', 'y', 'z'].iter().filter(|a| m.homed(**a)).collect();
         Ok(Reading {
+            extruder: None,
             state: state.into(),
             said,
             file: self.client.scrub(if m.subtask.is_empty() {
@@ -694,10 +698,10 @@ impl Device for Bambu {
             // RecenterDialog's "Go Home" (`command_go_home`).
             // `command_go_home2` where the printer says it knows it; the
             // others are left as they are.
-            Command::Home if (m.is_two() || m.is_rack()) && m.homing => self.publish(
+            Command::Home { .. } if (m.is_two() || m.is_rack()) && m.homing => self.publish(
                 json!({ "print": { "command": "back_to_center", "sequence_id": sequence() } }),
             ),
-            Command::Home => self.gcode("G28 \n"),
+            Command::Home { .. } => self.gcode("G28 \n"),
             // `command_axis_control("E", 1.0, ±10, 900)`: StatusPanel.cpp
             // l.3636-3662, the reference's own extruder buttons.
             Command::Extrude(mm) => self.gcode(&format!("M83 \nG0 E{mm:.1} F900\n")),
@@ -705,6 +709,7 @@ impl Device for Bambu {
             // the reference's `command_upgrade_confirm` (DeviceManager.cpp
             // l.2095) only to a printer that offers that version and is
             // not printing. Never through `send_message_to_printer`.
+            Command::Tool { .. } => Err(tr(super::NOT_HERE)),
             Command::Update { version } => {
                 if !self.client.offers(&UPDATE) {
                     return Err(self.needs(&UPDATE));

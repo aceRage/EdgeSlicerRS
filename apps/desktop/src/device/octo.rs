@@ -251,7 +251,7 @@ impl Device for Octo {
                 body[axis.to_string()] = json!(mm);
                 self.post("api/printer/printhead", body)
             }
-            Command::Home => self.post(
+            Command::Home { .. } => self.post(
                 "api/printer/printhead",
                 json!({ "command": "home", "axes": ["x", "y", "z"] }),
             ),
@@ -259,7 +259,7 @@ impl Device for Octo {
                 "api/printer/tool",
                 json!({ "command": "extrude", "amount": mm }),
             ),
-            Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
+            Command::Tool { .. } | Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
         }
     }
 }

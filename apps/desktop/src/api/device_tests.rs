@@ -353,7 +353,7 @@ fn every_bambu_command_is_asked_first_and_sent_as_the_reference_sends_it() {
             "device_command",
             json!({ "action": "jog", "axis": "x", "mm": 50 })
         ),
-        "The axes move by 1 or 10 mm."
+        "The axes move by 0.1, 1 or 10 mm."
     );
     // The extruder: hot, plainly; cold, the reference's warning.
     let confirm = probe.confirmed(json!({ "action": "extrude", "mm": 10 }));
@@ -1001,7 +1001,8 @@ fn every_u1_command_is_asked_first_and_sent_as_the_fork_sends_it() {
     probe.confirmed(json!({ "action": "jog", "axis": "x", "mm": 10 }));
     probe.confirmed(json!({ "action": "jog", "axis": "z", "mm": -1 }));
     probe.confirmed(json!({ "action": "home" }));
-    // T1 is cold (25 °C): the reference's warning first.
+    // The toolhead in use is the one that is moved, and it is cold (25 °C):
+    // the reference's warning first.
     let asked = probe.ask("device_command", json!({ "action": "extrude", "mm": 10 }));
     assert_eq!(
         (
@@ -1056,6 +1057,93 @@ fn every_u1_command_is_asked_first_and_sent_as_the_fork_sends_it() {
             json!({ "action": "fan", "fan": "fan_generic exhaust", "percent": 40 })
         ),
         "This printer cannot do that from here."
+    );
+}
+
+#[test]
+fn a_u1_s_fine_steps_and_its_toolheads_are_sent_as_its_own_page_sends_them() {
+    let (printer, shared) = hosts_mock::u1(U1Setup::default());
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    let held = || -> Vec<bool> {
+        let read = probe.read();
+        let heads = read["reading"]["slots"][0]["slots"].as_array().unwrap();
+        heads.iter().map(|head| head["held"] == true).collect()
+    };
+    assert_eq!(
+        (
+            &probe.read()["caps"]["tools"],
+            &probe.read()["caps"]["fine"]
+        ),
+        (&json!(4), &json!(true))
+    );
+    assert_eq!(held(), [false; 4]);
+    probe.confirmed(json!({ "action": "jog", "axis": "y", "mm": 0.1 }));
+    let asked = probe.confirmed(json!({ "action": "home", "axes": "xy" }));
+    assert_eq!(asked["lines"][0], format!("Home X and Y on {U1}?"));
+    let asked = probe.ask("device_command", json!({ "action": "tool", "index": 2 }));
+    assert_eq!(
+        (&asked["confirm"]["title"], &asked["confirm"]["lines"][0]),
+        (
+            &json!("Pick Extruder"),
+            &json!(format!("Pick up toolhead T3 on {U1}?"))
+        )
+    );
+    assert_eq!(held(), [false; 4], "nothing is sent before it is confirmed");
+    probe.confirmed(json!({ "action": "tool", "index": 2 }));
+    assert_eq!(held(), [false, false, true, false]);
+    let asked = probe.confirmed(json!({ "action": "tool", "index": 2, "park": true }));
+    assert_eq!(asked["lines"][0], format!("Put toolhead T3 back on {U1}?"));
+    assert_eq!(held(), [false; 4]);
+    probe.confirmed(json!({ "action": "tool", "index": 0, "park": true }));
+    assert_eq!(
+        shared.lock().unwrap().scripts,
+        [
+            "G91\nG1 Y0.1 F3600\nG90",
+            "G28 X Y",
+            "T2 A0",
+            "PARK_EXTRUDER2",
+            "PARK_EXTRUDER"
+        ]
+    );
+    assert_eq!(
+        probe.refused("device_command", json!({ "action": "tool", "index": 4 })),
+        "This printer cannot do that from here."
+    );
+    // Not with a job on the printer, a paused one included.
+    for state in ["printing", "paused"] {
+        shared.lock().unwrap().state = state.into();
+        assert_eq!(
+            probe.refused("device_command", json!({ "action": "tool", "index": 1 })),
+            "There is a print on the printer: its toolheads cannot be changed now."
+        );
+    }
+}
+
+#[test]
+fn a_u1_s_extruder_buttons_ask_about_the_toolhead_in_use() {
+    // The mock's is T2, whichever is picked on the page.
+    let (printer, shared) = hosts_mock::u1(U1Setup::default());
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    let asked = || {
+        let push = json!({ "action": "extrude", "mm": 10 });
+        probe.ask("device_command", push)["confirm"].clone()
+    };
+    shared
+        .lock()
+        .unwrap()
+        .targets
+        .insert("extruder".into(), 220.0);
+    assert_eq!(asked()["title"], "Warning", "T1 is hot, T2 is not");
+    shared
+        .lock()
+        .unwrap()
+        .targets
+        .insert("extruder1".into(), 220.0);
+    let warm = asked();
+    assert_eq!(warm["title"], "Extruder");
+    assert_eq!(
+        warm["lines"][0],
+        format!("T2: Push 10 mm of filament through the nozzle on {U1}?")
     );
 }
 

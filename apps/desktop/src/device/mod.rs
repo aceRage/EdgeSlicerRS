@@ -63,8 +63,8 @@ pub enum SpeedCap {
     },
 }
 
-/// The axes: jog steps of 1 and 10 mm (StatusPanel's ring), home, and the
-/// extruder (10 mm up or down).
+/// The axes: jog steps of 1 and 10 mm (StatusPanel's ring; `Caps::fine` has
+/// 0.1 mm too), home, and the extruder (10 mm up or down).
 #[derive(Clone, Debug, PartialEq)]
 pub struct JogCap {
     /// "Bed" on a CoreXY Bambu (the bed moves), else "Z".
@@ -86,6 +86,11 @@ pub struct Caps {
     /// The lamp: its id.
     pub light: Option<String>,
     pub jog: Option<JogCap>,
+    /// A step of 0.1 mm, and a home of X and Y alone (`G28 X Y`): what a
+    /// U1's own page has.
+    pub fine: bool,
+    /// How many toolheads can be picked up and put back (a U1's).
+    pub tools: usize,
     /// "ams" or "toolheads".
     pub slots: Option<&'static str>,
     pub camera: bool,
@@ -128,6 +133,8 @@ pub struct Slot {
     pub remain: i64,
     /// More about it (vendor, sub-type, nozzle).
     pub detail: String,
+    /// A toolhead that is on the carriage, where the printer says so.
+    pub held: bool,
     /// What can be done with it: a Bambu Lab printer's AMS.
     pub can: Option<bambu_ams::Allowed>,
 }
@@ -182,6 +189,9 @@ pub struct Reading {
     pub light: Option<bool>,
     /// The axes homed ("xyz", "xy", ""), when the printer says.
     pub homed: Option<String>,
+    /// The heater of the toolhead the extruder's buttons move, where a
+    /// printer has several.
+    pub extruder: Option<String>,
     /// Groups of slots (an AMS each, or the toolheads), with their names.
     pub slots: Vec<(String, Vec<Slot>)>,
     /// "Unload" beside the extruder's buttons, where it stands: why it
@@ -225,7 +235,15 @@ pub enum Command {
         axis: char,
         mm: f64,
     },
-    Home,
+    /// All axes, or X and Y alone.
+    Home {
+        xy: bool,
+    },
+    /// Picks up the toolhead of this number (from 0), or puts it back.
+    Tool {
+        index: usize,
+        park: bool,
+    },
     /// Millimetres of filament, negative to draw it back.
     Extrude(f64),
     /// "Update firmware" to the version the person was shown.
@@ -343,12 +361,22 @@ pub fn command_of(args: &Value) -> Result<Command, String> {
                 other => return Err(format!("{other} is not an axis")),
             };
             let mm = number("mm")?;
-            if ![1.0, 10.0].contains(&mm.abs()) {
-                return Err("The axes move by 1 or 10 mm.".into());
+            if ![0.1, 1.0, 10.0].contains(&mm.abs()) {
+                return Err("The axes move by 0.1, 1 or 10 mm.".into());
             }
             Command::Jog { axis, mm }
         }
-        "home" => Command::Home,
+        "home" => Command::Home {
+            xy: args.get("axes").and_then(Value::as_str) == Some("xy"),
+        },
+        "tool" => Command::Tool {
+            index: args
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or("index was not given")?,
+            park: args.get("park").and_then(Value::as_bool) == Some(true),
+        },
         "extrude" => {
             let mm = number("mm")?;
             if mm.abs() != 10.0 {
@@ -517,6 +545,9 @@ pub fn gate(
             if state == "printing" || state == "preparing" {
                 return refuse(&tr(MOVING));
             }
+            if mm.abs() < 1.0 && !caps.fine {
+                return refuse(&tr(NOT_HERE));
+            }
             let axis = *axis;
             let name = match axis {
                 'z' => jog.z_label.clone(),
@@ -546,8 +577,8 @@ pub fn gate(
                 ok: tr("Confirm"),
             })
         }
-        Command::Home => {
-            if caps.jog.is_none() {
+        Command::Home { xy } => {
+            if caps.jog.is_none() || (*xy && !caps.fine) {
                 return refuse(&tr(NOT_HERE));
             }
             if state == "printing" || state == "preparing" {
@@ -555,9 +586,37 @@ pub fn gate(
             }
             confirm(
                 tr("Go Home"),
-                fill(&tr("Home all axes on %s?"), &[&printer]),
+                if *xy {
+                    fill(&tr("Home X and Y on %s?"), &[&printer])
+                } else {
+                    fill(&tr("Home all axes on %s?"), &[&printer])
+                },
                 true,
             )
+        }
+        // Never with a job on the printer, a paused one included: it goes on
+        // with the toolhead it left off with.
+        Command::Tool { index, park } => {
+            if *index >= caps.tools {
+                return refuse(&tr(NOT_HERE));
+            }
+            if on_job(state) {
+                return refuse(&tr(CHANGING));
+            }
+            let head = format!("T{}", *index + 1);
+            if *park {
+                confirm(
+                    tr("Park Extruder"),
+                    fill(&tr("Put toolhead %s back on %s?"), &[&head, &printer]),
+                    true,
+                )
+            } else {
+                confirm(
+                    tr("Pick Extruder"),
+                    fill(&tr("Pick up toolhead %s on %s?"), &[&head, &printer]),
+                    true,
+                )
+            }
         }
         Command::Extrude(mm) => {
             if !caps.jog.as_ref().is_some_and(|jog| jog.extrude) {
@@ -567,7 +626,7 @@ pub fn gate(
                 return refuse(&tr(MOVING));
             }
             let load = *mm > 0.0;
-            let line = if load {
+            let mut line = if load {
                 fill(
                     &tr("Push %s mm of filament through the nozzle on %s?"),
                     &[&mm.abs(), &printer],
@@ -578,11 +637,17 @@ pub fn gate(
                     &[&mm.abs(), &printer],
                 )
             };
+            // Which of several toolheads it is: not the one picked on the
+            // page, but the one the printer has in use.
+            let used = reading.extruder.as_ref();
+            if let Some(cap) = used.and_then(|id| caps.heaters.iter().find(|h| h.id == *id)) {
+                line = format!("{}: {line}", cap.label);
+            }
             // StatusPanel.cpp l.3626: below 170 °C the reference warns,
             // with "Still load" / "Still unload".
-            let cold = reading
-                .heaters
-                .first()
+            let cold = used
+                .and_then(|id| reading.heater(id))
+                .or(reading.heaters.first())
                 .is_some_and(|nozzle| nozzle.now < COLD_EXTRUSION);
             if cold {
                 return Ok(Confirm {
@@ -661,6 +726,9 @@ pub const NOT_HERE: &str = "This printer cannot do that from here.";
 /// The axes while a print runs (the reference turns them off then).
 pub const MOVING: &str = "The printer is printing: the axes and the extruder cannot be moved now.";
 
+/// A change of toolhead while a job is on the printer.
+pub const CHANGING: &str = "There is a print on the printer: its toolheads cannot be changed now.";
+
 /// `Caps` for the page.
 pub fn caps_json(caps: &Caps) -> Value {
     json!({
@@ -677,6 +745,8 @@ pub fn caps_json(caps: &Caps) -> Value {
         },
         "light": caps.light.is_some(),
         "jog": caps.jog.as_ref().map(|jog| json!({ "z_label": jog.z_label, "extrude": jog.extrude })),
+        "fine": caps.fine,
+        "tools": caps.tools,
         "slots": caps.slots,
         "camera": caps.camera,
         "camera_page": caps.camera_page,
@@ -711,11 +781,12 @@ pub fn reading_json(reading: &Reading) -> Value {
         "speed": reading.speed,
         "light": reading.light,
         "homed": reading.homed,
+        "extruder": reading.extruder,
         "slots": reading.slots.iter().map(|(name, slots)| json!({
             "name": name,
             "slots": slots.iter().map(|s| json!({
                 "name": s.name, "type": s.kind, "color": s.color, "loaded": s.loaded,
-                "active": s.active, "remain": s.remain, "detail": s.detail,
+                "active": s.active, "held": s.held, "remain": s.remain, "detail": s.detail,
                 "can": s.can.as_ref().map(bambu_ams::Allowed::json),
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
