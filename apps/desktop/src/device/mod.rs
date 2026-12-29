@@ -215,6 +215,9 @@ pub struct Reading {
     pub versions: Vec<(String, String, String, String)>,
     /// What the printer says of a firmware update.
     pub update: Option<crate::ultranet::machine::Upgrade>,
+    /// The number of the job's picture (`Device::picture`), once there is
+    /// one: another number, another picture.
+    pub picture: Option<u64>,
 }
 
 impl Reading {
@@ -302,8 +305,13 @@ pub trait Device: Send + Sync {
     /// long after one frame the next is asked for, where the family says),
     /// "frame" (`{ seq, picture }`, the picture a `data:` URL), "stop"; and
     /// "check", whether the camera's own page answers (`caps.camera_page`).
-    fn camera(&self, _action: &str) -> Result<Value, String> {
+    /// `args`: what the page can play and has (`bambu`).
+    fn camera(&self, _action: &str, _args: &Value) -> Result<Value, String> {
         Err(tr(NOT_HERE))
+    }
+    /// The job's picture (`Reading::picture`), a `data:` URL.
+    fn picture(&self, _number: u64) -> Option<String> {
+        None
     }
     /// The printer's files of a kind ("timelapse", "video", "model").
     fn files(&self, _kind: &str) -> Result<Vec<DeviceFile>, String> {
@@ -849,6 +857,7 @@ pub fn reading_json(reading: &Reading) -> Value {
         "withdraw": reading.withdraw.as_ref().map(|why| json!({ "why": why })),
         "panels": reading.panels,
         "camera": reading.camera,
+        "picture": reading.picture,
         "hms": reading.hms.iter().map(|h| json!({ "code": h.code, "level": h.level, "module": h.module, "text": h.text })).collect::<Vec<_>>(),
         "versions": reading.versions.iter().map(|(name, sw, hw, sn)| json!({ "name": name, "sw": sw, "hw": hw, "sn": sn })).collect::<Vec<_>>(),
         "update": reading.update.as_ref().map(|up| json!({

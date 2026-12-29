@@ -64,14 +64,20 @@ pub struct Setup {
     /// `job_done` names its `failure` (section 17); false is a bridge from
     /// before it.
     pub names_failure: bool,
+    /// Its camera sends H.264 (an X1's), not JPEGs.
+    pub h264: bool,
 }
+
+/// A PNG's first bytes, as `plate_picture` gives them here.
+pub const PNG: &str = "iVBORw0KGgo=";
 
 /// The ticket the mock's cloud takes.
 pub const TICKET: &str = "TICKET-good-1";
 
 impl Setup {
-    /// A bridge of the proposed later minor (ULTRANET_BRIDGE.md section
-    /// 15): the camera, the files, the firmware update.
+    /// A bridge with all of section 15 (ULTRANET_BRIDGE.md): the camera,
+    /// the plate's picture, and the files and the firmware update still
+    /// proposed.
     pub fn later() -> Self {
         let mut setup = Setup {
             minor: 2,
@@ -80,6 +86,7 @@ impl Setup {
         setup.methods.extend([
             "camera_start",
             "camera_stop",
+            "plate_picture",
             "files_list",
             "files_delete",
             "firmware_upgrade",
@@ -144,6 +151,7 @@ impl Default for Setup {
             ftp_code: None,
             upload_fails: None,
             names_failure: true,
+            h264: false,
         }
     }
 }
@@ -271,6 +279,13 @@ impl Mock {
         let mut body = print;
         body["command"] = json!("push_status");
         self.say(body);
+    }
+
+    /// An event of the bridge's own.
+    pub fn tell(&self, name: &str, params: Value) {
+        if let Some(out) = lock(&self.writer).clone() {
+            send(&out, &event(name, params));
+        }
     }
 
     /// Sends anything else the printer would say.
@@ -513,8 +528,35 @@ impl Mock {
                     answer(json!({}));
                 }
                 "callback_return" => answer(json!({})),
-                // Section 15 (proposed): a camera of two frames, the card's
-                // files, the firmware update with the bridge's own check.
+                // Section 15: a camera of two frames, the plate's picture,
+                // the card's files, the firmware update with the bridge's
+                // own check.
+                "camera_start" if setup.h264 => {
+                    if !p["accept"]
+                        .as_array()
+                        .is_some_and(|a| a.contains(&json!("h264")))
+                    {
+                        answer(
+                            json!({ "ret": -1, "refused": "This printer's camera sends H.264 video." }),
+                        );
+                        continue;
+                    }
+                    answer(json!({ "ret": 0, "kind": "h264" }));
+                    for seq in 1..=4u64 {
+                        let mut unit = json!({ "dev_id": p["dev_id"], "seq": seq, "h264": "AAAAAWg=", "key": seq == 1, "time": seq * 66_667 });
+                        if seq == 1 {
+                            unit["codec"] = json!("avc1.64001e");
+                        }
+                        send(&out, &event("camera_frame", unit));
+                    }
+                }
+                "plate_picture" => {
+                    let there = p["subtask"] == "cube";
+                    answer(match there {
+                        true => json!({ "ret": 0, "plate": 1, "png": PNG }),
+                        false => json!({ "ret": 1 }),
+                    });
+                }
                 "camera_start" => {
                     answer(json!({ "ret": 0, "kind": "jpeg" }));
                     for seq in 1..=2u64 {

@@ -24,7 +24,10 @@ use serde_json::{Value, json};
 
 #[cfg(test)]
 use super::link::Link;
-use super::machine::Machine;
+use super::{
+    live::{Job, Live, Plates},
+    machine::Machine,
+};
 
 /// The protocol this app speaks (ULTRANET_BRIDGE.md section 4).
 pub const PROTOCOL: i64 = 1;
@@ -48,15 +51,16 @@ pub const ACCOUNT: [&str; 4] = [
     "account_printers",
 ];
 
-/// The methods of the proposed later minor (ULTRANET_BRIDGE.md section
-/// 15) each part of the Bambu Device page needs; a bridge of protocol 1.0
-/// offers none of them, and the part says so.
+/// The methods of section 15 (ULTRANET_BRIDGE.md) each part of the Bambu
+/// Device page needs; an older bridge offers none of them, and the part
+/// says so.
 pub const CAMERA: [&str; 2] = ["camera_start", "camera_stop"];
 pub const FILES: [&str; 2] = ["files_list", "files_delete"];
 pub const UPDATE: [&str; 1] = ["firmware_upgrade"];
 
-/// The largest camera frame kept (base64 of a JPEG of 4 MiB).
-const LARGEST_FRAME: usize = 6 << 20;
+/// Section 15.2, the picture of the plate being printed: without it the
+/// page keeps its placeholder.
+pub const PICTURE: [&str; 1] = ["plate_picture"];
 
 /// The longest line read (section 3).
 const LONGEST_LINE: usize = 4 << 20;
@@ -81,6 +85,11 @@ pub struct Timeouts {
     /// An `account_*` request, which calls the cloud (section 16.3: the
     /// bridge answers within 150 s).
     pub account: Duration,
+    /// `plate_picture`, read off the printer's card (section 15.2: the
+    /// bridge answers within 45 s); and how long after one that could not
+    /// be had it is asked for again.
+    pub picture: Duration,
+    pub picture_again: Duration,
 }
 
 impl Default for Timeouts {
@@ -92,6 +101,8 @@ impl Default for Timeouts {
             started: Duration::from_secs(25),
             restart: Duration::from_secs(5),
             account: Duration::from_secs(160),
+            picture: Duration::from_secs(55),
+            picture_again: Duration::from_secs(30),
         }
     }
 }
@@ -201,9 +212,10 @@ pub struct JobState {
 #[derive(Default)]
 struct Shared {
     printers: Mutex<HashMap<String, Remote>>,
-    /// The latest camera frame of each printer (`camera_frame`): its
-    /// number and the JPEG as base64.
-    frames: Mutex<HashMap<String, (u64, String)>>,
+    /// The camera of each printer it was started for (section 15.1).
+    cameras: Mutex<HashMap<String, Live>>,
+    /// The pictures of the plates being printed (section 15.2).
+    plates: Mutex<Plates>,
     jobs: Mutex<HashMap<u64, JobState>>,
     codes: Mutex<Vec<String>>,
     /// `account_expired` came (section 16.2), not yet seen by the session.
@@ -623,14 +635,57 @@ impl Client {
             .is_some_and(|hello| methods.iter().all(|m| hello.methods.iter().any(|h| h == m)))
     }
 
-    /// The latest camera frame of a printer: its number and the JPEG as
-    /// base64.
-    pub fn frame(&self, dev_id: &str) -> Option<(u64, String)> {
-        lock(&self.shared.frames).get(dev_id).cloned()
+    /// What the camera of a printer has shown since `camera_from_now`.
+    pub fn camera<T>(&self, dev_id: &str, read: impl FnOnce(&Live) -> T) -> Option<T> {
+        lock(&self.shared.cameras).get(dev_id).map(read)
     }
 
-    pub fn forget_frame(&self, dev_id: &str) {
-        lock(&self.shared.frames).remove(dev_id);
+    /// The printer's camera is started: its pictures are kept from now on,
+    /// none of those before; and those of no other.
+    pub fn camera_from_now(&self, dev_id: &str) {
+        let mut cameras = lock(&self.shared.cameras);
+        cameras.clear();
+        cameras.insert(dev_id.to_owned(), Live::default());
+    }
+
+    pub fn forget_camera(&self, dev_id: &str) {
+        lock(&self.shared.cameras).remove(dev_id);
+    }
+
+    /// This app sent a plate: its picture (a PNG as base64) needs no
+    /// printer.
+    pub fn sent_picture(&self, dev_id: &str, name: &str, plate: u32, png: String) {
+        lock(&self.shared.plates).sent(dev_id, name, plate, png);
+    }
+
+    pub fn plate_picture(&self, dev_id: &str, number: u64) -> Option<Arc<str>> {
+        lock(&self.shared.plates).picture(dev_id, number)
+    }
+
+    /// The number of the picture of `job`, when it is had. Otherwise the
+    /// bridge, if it can, reads it off the printer meanwhile: once for
+    /// each job, on a thread of its own, its wait not counted against the
+    /// bridge.
+    pub fn picture_of(self: &Arc<Self>, dev_id: &str, job: Job) -> Option<u64> {
+        let can = self.offers(&PICTURE);
+        let mut plates = lock(&self.shared.plates);
+        if !can {
+            return plates.sent_of(dev_id, &job);
+        }
+        let (number, ask) = plates.of(dev_id, &job, Instant::now());
+        drop(plates);
+        if ask {
+            let (client, dev_id) = (self.clone(), dev_id.to_owned());
+            std::thread::spawn(move || {
+                let params = json!({ "dev_id": dev_id, "subtask": job.subtask, "gcode_file": job.gcode_file });
+                let answer = client.conn().and_then(|conn| {
+                    conn.ask_counted("plate_picture", params, client.timeouts.picture, false)
+                });
+                let again = client.timeouts.picture_again;
+                lock(&client.shared.plates).answered(&dev_id, &job, answer, again);
+            });
+        }
+        number
     }
 
     /// Starts the bridge if need be (Device, the send dialog).
@@ -922,6 +977,9 @@ fn read_bridge(
             remote.session = Session::Lost;
         }
     }
+    for live in lock(&shared.cameras).values_mut() {
+        live.said("ended", STOPPED.into());
+    }
     shared.touch();
     (lock(&conn.stop))();
 }
@@ -997,21 +1055,17 @@ fn event(message: &Value, conn: &Arc<Conn>, shared: &Arc<Shared>, started: Durat
             }
             remote.machine.read(&msg);
         }
-        // Section 15 (proposed): a frame of the camera the app started;
-        // only a JPEG (base64 of FF D8 FF begins "/9j/"), of a printer the
-        // session knows, and not too large, is kept.
+        // Section 15.1: a picture of the camera this app started, and how
+        // it goes; of any other printer nothing is kept.
         Some("camera_frame") => {
-            let dev_id = id("dev_id");
-            let jpeg = p["jpeg"].as_str().unwrap_or_default();
-            if jpeg.starts_with("/9j/")
-                && jpeg.len() <= LARGEST_FRAME
-                && jpeg
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
-                && lock(&shared.printers).contains_key(&dev_id)
-            {
-                lock(&shared.frames)
-                    .insert(dev_id, (p["seq"].as_u64().unwrap_or(0), jpeg.to_owned()));
+            if let Some(live) = lock(&shared.cameras).get_mut(&id("dev_id")) {
+                live.frame(p);
+            }
+        }
+        Some("camera_state") => {
+            let said = text("said");
+            if let Some(live) = lock(&shared.cameras).get_mut(&id("dev_id")) {
+                live.said(p["state"].as_str().unwrap_or_default(), said);
             }
         }
         // Section 16: the bridge ended the account's session.

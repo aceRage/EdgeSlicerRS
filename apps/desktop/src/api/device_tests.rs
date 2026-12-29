@@ -47,6 +47,8 @@ impl Probe {
             started: Duration::from_secs(5),
             restart: Duration::from_millis(0),
             account: Duration::from_secs(5),
+            picture: Duration::from_secs(5),
+            picture_again: Duration::from_millis(50),
         };
         let session = Session::with_bridge(Some(dir.path().to_owned()), mock.launcher(), quick);
         Probe {
@@ -452,6 +454,100 @@ fn a_bridge_of_protocol_1_0_shows_bambu_s_camera_storage_and_update_unavailable_
 }
 
 #[test]
+fn an_x1_s_h264_goes_to_a_page_that_can_play_it() {
+    let mock = Mock::new(Setup {
+        h264: true,
+        ..Setup::later()
+    });
+    let probe = bambu_connected(&mock);
+    // A page that cannot is told why.
+    let why = probe.refused("device_camera", json!({ "action": "start" }));
+    assert_eq!(why, "This printer's camera sends H.264 video.");
+    let started = probe.ask("device_camera", json!({ "action": "start", "h264": true }));
+    assert_eq!(started["kind"], "h264");
+    assert_eq!(
+        mock.requests("camera_start").last().unwrap()["accept"],
+        json!(["jpeg", "h264"])
+    );
+    let seqs = |after: Value| -> Vec<u64> {
+        probe.ask(
+            "device_camera",
+            json!({ "action": "frame", "after": after }),
+        )["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["seq"].as_u64().unwrap())
+            .collect()
+    };
+    probe.until("the pictures", || {
+        (seqs(Value::Null) == [1, 2, 3, 4]).then_some(())
+    });
+    assert_eq!(seqs(json!(3)), [4]);
+    assert_eq!(seqs(json!(4)), [0u64; 0]);
+    let first = probe.ask("device_camera", json!({ "action": "frame" }))["units"][0].clone();
+    assert_eq!(
+        first,
+        json!({ "seq": 1, "key": true, "time": 66_667, "codec": "avc1.64001e", "h264": "AAAAAWg=" })
+    );
+    probe.ask("device_camera", json!({ "action": "stop" }));
+    assert_eq!(seqs(Value::Null), [0u64; 0]);
+    probe.never_said(CODE);
+}
+
+#[test]
+fn the_plate_s_picture_is_read_off_the_printer_once_for_each_job() {
+    let mock = Mock::new(Setup::later());
+    let probe = bambu_connected(&mock);
+    // A job the card has no picture of: asked once, never again.
+    let job = |name: &str| {
+        mock.report(json!({ "subtask_name": name, "gcode_file": "/data/Metadata/plate_1.gcode", "gcode_state": "RUNNING" }))
+    };
+    let asked = |name: &str| {
+        (mock.requests("plate_picture").iter())
+            .filter(|p| p["subtask"] == name)
+            .count()
+    };
+    job("elsewhere");
+    probe.until("the first job", || {
+        assert_eq!(probe.read()["reading"]["picture"], Value::Null);
+        (asked("elsewhere") == 1).then_some(())
+    });
+    job("cube");
+    let number = probe.until("the picture", || {
+        probe.read()["reading"]["picture"].as_u64()
+    });
+    for _ in 0..3 {
+        mock.report(json!({ "mc_percent": 50 }));
+        assert_eq!(probe.read()["reading"]["picture"], number);
+    }
+    assert_eq!((asked("elsewhere"), asked("cube")), (1, 1));
+    let params = mock.requests("plate_picture").last().unwrap().clone();
+    assert_eq!(params["gcode_file"], "/data/Metadata/plate_1.gcode");
+    assert_eq!(
+        probe.ask("device_picture", json!({ "number": number })),
+        json!({ "picture": format!("data:image/png;base64,{}", crate::ultranet::mock::PNG) })
+    );
+    assert_eq!(
+        probe.ask("device_picture", json!({ "number": number + 100 }))["picture"],
+        Value::Null
+    );
+    probe.never_said(CODE);
+}
+
+#[test]
+fn an_older_bridge_is_asked_for_no_picture() {
+    let mock = Mock::new(Setup::default());
+    let probe = bambu_connected(&mock);
+    mock.report(json!({ "subtask_name": "cube", "gcode_state": "RUNNING" }));
+    probe.until("the job", || {
+        (probe.read()["reading"]["file"] == "cube").then_some(())
+    });
+    assert_eq!(probe.read()["reading"]["picture"], Value::Null);
+    assert!(mock.requests("plate_picture").is_empty());
+}
+
+#[test]
 fn a_bridge_of_the_later_minor_gives_bambu_s_camera_storage_and_firmware_update() {
     let mock = Mock::new(Setup::later());
     let probe = bambu_connected(&mock);
@@ -484,6 +580,24 @@ fn a_bridge_of_the_later_minor_gives_bambu_s_camera_storage_and_firmware_update(
         probe.ask("device_camera", json!({ "action": "frame" }))["seq"],
         2
     );
+    // Cut, then given up: said, the printer's code never.
+    let state = |state: &str, said: &str| {
+        mock.tell(
+            "camera_state",
+            json!({ "dev_id": "01P09C470100142", "state": state, "said": said }),
+        );
+    };
+    state("waiting", &format!("Connecting again... {CODE}"));
+    let waiting = probe.until("the wait said", || {
+        let f = probe.ask("device_camera", json!({ "action": "frame" }));
+        f["waiting"].as_str().map(str::to_owned)
+    });
+    assert_eq!(waiting, "Connecting again... ********");
+    state("ended", "The printer's camera does not answer.");
+    probe.until("the end said", || {
+        let ended = probe.call("device_camera", json!({ "action": "frame" }));
+        (ended == Err("The printer's camera does not answer.".into())).then_some(())
+    });
     probe.ask("device_camera", json!({ "action": "stop" }));
     assert_eq!(
         probe.ask("device_camera", json!({ "action": "frame" }))["picture"],

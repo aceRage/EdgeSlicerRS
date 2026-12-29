@@ -465,8 +465,8 @@ it.
 | The reference | Message ids | Data / command | Here |
 | --- | --- | --- | --- |
 | Header: printer, online / connecting / failure lines | "No printer", "Connecting...", "Failed to connect to the printer", "Access code refused: re-enter it" | the LAN session | the printer list, Add, Remove, Connect of the UltraNet pass, kept |
-| Camera: live view, record, timelapse, storage icons, "Camera Setting", "Go Live", "Switch Camera View" | "Camera", "Timelapse", "Video", "Storage", "No Storage", "Go Live" | `bambu:///` URLs to Bambu's closed `BambuSource`; `ipcam_record_set`, `ipcam_timelapse`, `ipcam_resolution_set` | live view **built against the proposal** (ULTRANET_BRIDGE.md section 15: `camera_start`, `camera_frame`, `camera_stop`), the frames shown as data; with a bridge of protocol 1.0 the card says it needs the later minor and which method is missing. Record, timelapse and the camera settings not built |
-| "Printing Progress": thumbnail, file, percent, "Layer: %d/%d", time left (`get_bbl_monitor_time_dhm`), "Estimated finish time: ", the stage (`get_stage_string`, 35 stages) | as named | `subtask_name`, `mc_percent`, `layer_num`, `total_layer_num`, `mc_remaining_time`, `stg_cur` | built (thumbnail: needs the 3MF from the printer, not built) |
+| Camera: live view, record, timelapse, storage icons, "Camera Setting", "Go Live", "Switch Camera View" | "Camera", "Timelapse", "Video", "Storage", "No Storage", "Go Live" | `bambu:///` URLs to Bambu's closed `BambuSource`; `ipcam_record_set`, `ipcam_timelapse`, `ipcam_resolution_set` | live view **built** (ULTRANET_BRIDGE.md section 15.1), JPEG or H.264, shown as data; with an older bridge the card says which method is missing. Record, timelapse and the camera settings not built |
+| "Printing Progress": thumbnail, file, percent, "Layer: %d/%d", time left (`get_bbl_monitor_time_dhm`), "Estimated finish time: ", the stage (`get_stage_string`, 35 stages) | as named | `subtask_name`, `mc_percent`, `layer_num`, `total_layer_num`, `mc_remaining_time`, `stg_cur` | built; the thumbnail of a plate sent from here, or out of the 3MF on the card (section 15.2) |
 | "Pause" / "Resume" (no question in the reference), "Stop" ("Cancel print" / "Are you sure you want to cancel this print?") | "Pause", "Resume", "Stop", "Cancel print" | `{"print":{"command":"pause"|"resume"|"stop"}}`; RUNNING / PAUSE / either | built; **differs**: Pause and Resume are asked too (owner's safety rule: everything that makes a printer act is confirmed) |
 | Error line, "Clear" | "Clear" | `print_error` | built as a line; "Clear" only hides it (the reference sends nothing either) |
 | Nozzle, bed, chamber: now and target, typed | (icons) | `M104 S`, `M140 S` as `gcode_line`; chamber `set_ctt` only with `support_chamber_temp_edit`; clamped to 300 / 120 / 60 | built (confirmed); chamber settable only when the printer reports `support_chamber_temp_edit` |
@@ -497,7 +497,7 @@ above the printer's limit is brought down to it, as the reference does.
 
 | Family | Reached by | Readings | Commands | Storage | Camera | Reference |
 | --- | --- | --- | --- | --- | --- | --- |
-| Bambu (UltraNet) | the bridge, `send_message_to_printer`; section 15's methods (proposed) | as the table above, and `upgrade_state` | pause, resume, stop, temperatures, fans, speed, lamp, jog, home, extrude; "Update firmware" (section 15) | list, delete (section 15) | frames as data (section 15) | the Bambu page itself |
+| Bambu (UltraNet) | the bridge, `send_message_to_printer`; section 15's methods | as the table above, and `upgrade_state` | pause, resume, stop, temperatures, fans, speed, lamp, jog, home, extrude; "Update firmware" (section 15.3) | list, delete (section 15.3) | JPEG or H.264 as data (section 15.1) | the Bambu page itself |
 | Snapmaker U1 | Moonraker | state, file, percent, time left, layer, bed and four toolheads, part and cavity fans, speed, cavity LED, the filament loaded in each toolhead (`print_task_config`), which toolhead is picked up, homed axes, its time-lapses | pause, resume, cancel, temperatures (bed 100, toolhead 300), fans, speed 50-150 %, LED, jog (10, 1, 0.1 mm), home all or X and Y, extrude, pick up and park a toolhead, what a toolhead holds | Moonraker (as before) | its own firmware's (`camera.start_monitor`, the picture fetched by the session), else the webcam an extended firmware lists (camera-streamer's WebRTC page, or MJPEG); below, "The camera of a U1" | **beyond the reference** (its page is closed) |
 | Klipper (Moonraker) | Moonraker | what `printer/objects/list` holds: extruders, `heater_bed`, `heater_generic`, `fan`, `fan_generic`, `led`, `gcode_move`, `toolhead` | as the U1, limits from `configfile` | Moonraker | Moonraker's webcams (MJPEG, camera-streamer's WebRTC page) | **beyond the reference** (web view) |
 | OctoPrint | OctoPrint's REST API (`api/job`, `api/printer`, `api/printer/*`, `api/files`, `api/settings`) | state, file, percent, time left, tool and bed (and chamber) temperatures | pause, resume, cancel, temperatures, part fan (`M106`), feed rate 50-200 %, jog, home, extrude | `api/files` | `webcam.streamUrl` | **beyond the reference**, whose code has only `api/version` and the upload: OctoPrint's own published API |
@@ -553,11 +553,25 @@ All checked against mocks on 127.0.0.1 and the mock bridge only.
   fetches the details of the rows on screen as they are shown; here the
   first hundred files' details come with the list and the pictures of the
   first sixty rows (the selected one first), one at a time.
-- **Bambu's camera, Storage and "Update firmware"**: built against section
-  15 of ULTRANET_BRIDGE.md (proposed, revised in this pass: `firmware_upgrade`
-  added), drawn only when the bridge lists the methods; on a bridge of
-  protocol 1.0 each says it needs the later minor and which method is
-  missing. The firmware update is never sent through
+- **Bambu's camera** (`src/ultranet/live.rs`, `ui/device-video.js`;
+  ULTRANET_BRIDGE.md section 15.1, a bridge of minor 2): a P1's or A1's JPEGs as
+  they come; the H.264 of an X1, H2 or P2S decoded by the web view (WebCodecs) and
+  drawn at its own pace about 0.2 s after it came. A cut connection is made
+  again by the bridge, said over the last picture meanwhile; live view off on
+  the printer is said with the reference's sentence. **differs**: the
+  reference plays it with Bambu's `BambuSource`, which is not used here. A web
+  view without an H.264 decoder says so in the camera's place (Linux's
+  WebKitGTK, by its build). Checked with a stand-in for the printer, not yet
+  with a printer.
+- **The picture of the plate being printed** (section 15.2): of a plate this app
+  sent, the one it was sent with; of any other, read out of the job's 3MF on
+  the printer's card by the bridge, once for each job. **differs**: the
+  reference has one only for a job of Bambu's cloud. A job on the internal
+  storage (H2, P2S without a drive) sent by something else has none, and the
+  placeholder stays.
+- **Bambu's Storage and "Update firmware"**: built against section 15.3 of
+  ULTRANET_BRIDGE.md (proposed), drawn only when the bridge lists the
+  methods; otherwise each says which method is missing. The firmware update is never sent through
   `send_message_to_printer`.
 - **The extruder's feed**: Bambu F900 is the reference's own
   (`command_axis_control("E", 1.0, ±10, 900)`, StatusPanel.cpp
@@ -662,10 +676,10 @@ printers on 127.0.0.1. None was ever sent to a printer.
   language else English; "Fatal", "Serious", "Common", "Info"), "Update" (the
   modules' versions and serials from `get_version`; updating not built). A
   printer not in Developer Mode is refused every command with the
-  reference's sentence before anything is sent. The camera, "Storage" and
-  firmware updating are built (pass 2) against ULTRANET_BRIDGE.md section
-  15, proposed, and unavailable with why on a bridge of protocol 1.0.
-  **not built**: the thumbnail.
+  reference's sentence before anything is sent. The camera and the plate's picture are
+  built (ULTRANET_BRIDGE.md sections 15.1 and 15.2); "Storage" and firmware
+  updating (pass 2) against section 15.3, proposed, and unavailable with why
+  on a bridge without them.
 - **The AMS on Device** (`src/device/bambu_ams.rs`, `src/api/bambu_ams.rs`;
   StatusPanel.cpp l.3264-3400 and l.3975-4130, AMSMaterialsSetting.cpp,
   FilamentCommands.hpp): a slot is picked with a click, an external spool
@@ -932,7 +946,7 @@ are in sections 2, 15 and 17).
   plug-in and talks to no Bambu printer.
   **Changed by the UltraNet pass**: with the owner's UltraNet bridge installed, printing over LAN,
   the printer's status and AMS, pause, resume and stop are built (below, "A Bambu Lab printer through
-  UltraNet"); the camera and Bambu's cloud are not. This app still loads no plug-in itself.
+  UltraNet"), and the camera since; Bambu's cloud is not. This app still loads no plug-in itself.
 
 The fork's own print to a Bambu printer ("Print plate" / "Send", the
 Device tab's monitor, AMS, camera) goes through the network plug-in: a

@@ -23,6 +23,8 @@
 .dv-job { display: grid; grid-template: "plate file" auto "plate far" 1fr "plate gauge" auto "plate stage" auto / 108px minmax(0, 1fr); gap: var(--space-1) var(--space-4); padding: var(--space-3); }
 .dv-job p { margin: 0; }
 .dv-plate { grid-area: plate; display: grid; place-items: center; height: 108px; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); }
+.dv-plate img { width: 100%; height: 100%; object-fit: contain; }
+.dv-plate img[hidden], .dv-plate img:not([hidden]) + svg { display: none; }
 .dv-plate svg { width: 44px; height: 44px; stroke-width: 0.6; color: var(--text-off); }
 #dv-file { grid-area: file; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dv-far { grid-area: far; display: flex; align-items: baseline; gap: var(--space-4); color: var(--text-2); font-variant-numeric: tabular-nums; }
@@ -81,7 +83,7 @@ button.dv-tile.on svg { color: var(--accent); }
 .dv-picture > * { grid-area: 1 / 1; min-width: 0; min-height: 0; width: 100%; height: 100%; }
 .dv-picture > [hidden] { display: none; }
 #dv-camera { border: 0; }
-#dv-camera-img { display: block; object-fit: contain; }
+#dv-camera-img, #dv-camera-video { display: block; object-fit: contain; }
 #dv-camera-note { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-4); color: var(--text-2); text-align: center; overflow: auto; }
 #dv-camera-said { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 

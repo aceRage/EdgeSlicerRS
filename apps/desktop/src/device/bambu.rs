@@ -11,6 +11,7 @@
 //! What is told to its AMS is in `bambu_ams`.
 
 use crate::ultranet::client::{CAMERA, FILES, UPDATE};
+use crate::ultranet::live::Job;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -621,6 +622,14 @@ impl Device for Bambu {
                 })
                 .collect(),
             update: m.upgrade.display.map(|_| m.upgrade.clone()),
+            picture: self.client.picture_of(
+                &self.dev_id,
+                Job {
+                    subtask: m.subtask.clone(),
+                    gcode_file: m.gcode_file.clone(),
+                    id: m.job_id.clone(),
+                },
+            ),
         })
     }
 
@@ -725,31 +734,66 @@ impl Device for Bambu {
         }
     }
 
-    /// Section 15's camera: started by the bridge with the code it holds;
-    /// its frames handed to the page as data, never the printer's address.
-    fn camera(&self, action: &str) -> Result<Value, String> {
+    /// The camera (section 15.1): started by the bridge with the code it
+    /// holds; its pictures handed to the page as data, never the printer's
+    /// address. "start" takes `h264`, whether the page can play that; then
+    /// "frame", for a camera that sends it, takes `after`, the page's last
+    /// picture, and gives `units`, all since.
+    fn camera(&self, action: &str, args: &Value) -> Result<Value, String> {
         if !self.client.offers(&CAMERA) {
             return Err(self.needs(&CAMERA));
         }
         match action {
             "start" => {
                 self.machine()?;
-                let result = self.bridge("camera_start", json!({ "dev_id": self.dev_id }))?;
-                Ok(json!({ "kind": result["kind"] }))
+                let accept: &[&str] = match args["h264"] == json!(true) {
+                    true => &["jpeg", "h264"],
+                    false => &["jpeg"],
+                };
+                self.client.camera_from_now(&self.dev_id);
+                let result = self
+                    .bridge(
+                        "camera_start",
+                        json!({ "dev_id": self.dev_id, "accept": accept }),
+                    )
+                    .map_err(|why| tr(&why))
+                    .inspect_err(|_| self.client.forget_camera(&self.dev_id))?;
+                let kind = result["kind"].as_str().unwrap_or("jpeg");
+                Ok(json!({ "kind": kind, "pace": if kind == "h264" { 100 } else { 250 } }))
             }
-            "frame" => Ok(match self.client.frame(&self.dev_id) {
-                Some((seq, jpeg)) => {
-                    json!({ "seq": seq, "picture": format!("data:image/jpeg;base64,{jpeg}") })
-                }
-                None => json!({ "seq": null, "picture": null }),
-            }),
+            "frame" => {
+                let after = args["after"].as_u64();
+                let (jpeg, units, state) = self
+                    .client
+                    .camera(&self.dev_id, |live| {
+                        (live.jpeg(), live.units(after), live.state().cloned())
+                    })
+                    .unwrap_or((None, json!([]), None));
+                // "waiting": it was cut and is being connected again.
+                let waiting = match state {
+                    Some((state, said)) if state == "ended" => return Err(tr(&said)),
+                    Some((state, said)) if state == "waiting" => Some(tr(&said)),
+                    _ => None,
+                };
+                Ok(json!({
+                    "seq": jpeg.as_ref().map(|(seq, _)| seq),
+                    "picture": jpeg.map(|(_, jpeg)| format!("data:image/jpeg;base64,{jpeg}")),
+                    "units": units,
+                    "waiting": waiting,
+                }))
+            }
             "stop" => {
-                self.client.forget_frame(&self.dev_id);
+                self.client.forget_camera(&self.dev_id);
                 self.bridge("camera_stop", json!({ "dev_id": self.dev_id }))?;
                 Ok(json!({}))
             }
             other => Err(format!("there is no camera action {other}")),
         }
+    }
+
+    fn picture(&self, number: u64) -> Option<String> {
+        (self.client.plate_picture(&self.dev_id, number))
+            .map(|png| format!("data:image/png;base64,{png}"))
     }
 
     /// Section 15's `files_list` (`PrinterFileSystem` `LIST_INFO`): the

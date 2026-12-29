@@ -468,7 +468,7 @@ impl Device for Klipper {
         }
     }
 
-    fn camera(&self, action: &str) -> Result<Value, String> {
+    fn camera(&self, action: &str, _args: &Value) -> Result<Value, String> {
         match action {
             // The frame it is shown in says nothing of a page that does not
             // answer. An address elsewhere is not asked: the key is this

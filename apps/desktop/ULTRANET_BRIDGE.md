@@ -22,8 +22,8 @@ Contents: 1. Choices and why. 2. Starting, finding, stopping. 3. Framing.
 4. Hello and versions. 5. Requests. 6. Events. 7. Long-running jobs,
 progress, cancel. 8. `PrintParams`. 9. Errors. 10. The access code.
 11. Security model. 12. C++ mapping, message by message. 13. What the
-bridge implementer decides. 14. What this app does with it. 15. Proposed
-for a later protocol minor. 16. Protocol 1.1: the Bambu Lab account.
+bridge implementer decides. 14. What this app does with it. 15. The camera,
+the plate's picture (minor 2), and what is still proposed. 16. Protocol 1.1: the Bambu Lab account.
 17. An addition to 1.1: why an upload failed (`job_done`'s `failure`).
 
 ## 1. Choices and why
@@ -588,27 +588,67 @@ Bambu Lab printer", lists each step):
    `ams_status`, `hw_switch_state`, `tray_now`, `flag3`,
    `support_user_preset`, each extruder's `info`, `stat` and `snow`.
 
-## 15. Proposed for a later protocol minor (not part of protocol 1.0)
+## 15. The camera, the plate's picture (minor 2), and what is still proposed
 
-**Proposed, not in force.** A bridge of protocol 1.0 need not answer any of
-this; each is an addition an older reader can ignore (section 4: `minor`),
-offered in `methods` / `events` when a bridge has it. Minor 1 went to the
-account (section 16), so a bridge that offers these answers `hello` with
-the minor after it, 2 (this section first named minor 1 for them; the app
-decides by `methods`, never by the minor's number, so nothing it does
-changed). Written down so the Bambu Device page's
-remaining parts (UI_PARITY.md section 4, "One Device page for every printer
-family") have a contract to be built against, and **the app side is built
-against it**: each part of the page is drawn only when the bridge lists its
-methods, and otherwise says that it needs a bridge of this later minor and
-which method the running one lacks. Each keeps section 11's model: nothing
-listens, the access code stays on the pipe, no cloud, no discovery.
+Minor 2 puts 15.1 and 15.2 **in force**: a bridge that offers them answers
+`hello` with `minor` 2 and lists their methods and events. The app goes by
+`methods`, never by the number: with an older bridge the camera's place
+says which methods it lacks, and the picture's keeps its placeholder.
+15.3 is a proposal still. Each keeps section 11's model: nothing listens,
+the access code stays on the pipe, no cloud, no discovery.
+
+### 15.1 The camera
+
+| | Params / result |
+| --- | --- |
+| `camera_start` (method) | `dev_id`; `accept`, what the app can show: "jpeg", "h264" (absent: "jpeg" alone). Result `{ret: 0, kind}` at once, `kind` "jpeg" (P1, A1: the stream of port 6000) or "h264" (X1, H2, P2S: RTSP in TLS, port 322); or `{ret: -1, refused}`: not the printer `connect_printer` named, live view turned off on it, a kind the app does not accept |
+| `camera_frame` (event) | `dev_id`, `seq` (one more each time; a gap is pictures dropped), and either `jpeg` (base64 of one JPEG) or `h264` (base64 of one picture's H.264 in Annex B), `key` (true: decodable on its own, its parameter sets before it), `time` (microseconds, for the pace), `codec` (with a key one: "avc1.640028") |
+| `camera_state` (event) | `dev_id`, `state`: "playing"; "waiting" (cut, being connected again) or "ended" (given up, until started again), with `said`, one sentence |
+| `camera_stop` (method) | `dev_id`; result `{ret: 0}`, also when none runs. No event of the camera after the answer |
+
+One camera at a time, with the address and the code `connect_printer`
+gave; started again, it begins anew. It ends with `camera_stop`,
+`disconnect_printer`, another `connect_printer`, `bye` and the end of
+input. The bridge passes the pictures on as the printer coded them. When
+the app reads too slowly it drops them, never queues without end; after a
+drop the next H.264 picture is a key one. No line is longer than section 3
+allows. The code is in no event, sentence or address.
+
+The app keeps the latest JPEG, or the H.264 from the last but one key
+picture on, of the printer whose camera it started and of no other, and
+only what is base64 of a JPEG or of Annex B. The page decodes the H.264
+itself (WebCodecs, `ui/device-video.js`) and draws it on a canvas; it asks
+first whether the web view can, and `accept` says so.
+
+### 15.2 The plate's picture
+
+`plate_picture` (method): `dev_id`, `subtask` and `gcode_file` as the
+printer reports them (`subtask_name`, `gcode_file`), `plate` (optional: which
+one). Result `{ret: 0, plate, png}` (base64 of the 3MF's
+`Metadata/plate_<n>.png`), `{ret: 1}`: this job has none the bridge can reach,
+`{ret: -1}`: not now. It is read off the printer's card over FTPS, only the
+parts needed, and never guessed: another file's picture is worse than
+none. A job on the printer's internal storage is not reached (`ret` 1).
+Answered within 45 seconds, other requests meanwhile (section 3's 10
+seconds do not hold); the app waits 55 and does not count it against the
+bridge.
+
+The app asks once for each job; after -1 again 30 seconds later, three
+times in all. A plate it sent itself has the picture it was sent with, and
+the printer is not asked.
+
+### 15.3 Proposed for a later minor
+
+**Proposed, not in force.** Each is an addition an older reader can ignore
+(section 4: `minor`), offered in `methods` / `events` when a bridge has it.
+Written down so the remaining parts of the Bambu Device page (UI_PARITY.md
+section 4, "One Device page for every printer family") have a contract to
+be built against, and **the app side is built against it**: each part is
+drawn only when the bridge lists its methods, and otherwise says which
+method the running one lacks.
 
 | Proposed | Params / result | Plug-in / reference | For |
 | --- | --- | --- | --- |
-| `camera_start` (method) | `dev_id`; result `{ret, kind}` with `kind` "jpeg" (P1, A1: the BambuSource tunnel on port 6000) or "rtsps" (X1, H2, P2S: `rtsps://bblp:<code>@<ip>:322/streaming/live/1`), the stream opened by the bridge with the code it already holds | `MediaPlayCtrl.cpp` l.340-354; the `Bambu_*` tunnel functions of BambuSource (not in the plug-in's `bambu_network_*` entry points: the bridge would load BambuSource too, or UltraNet would offer its own) | "Camera" |
-| `camera_frame` (event) | `dev_id`, `seq` (increasing), `jpeg` (base64 of one JPEG frame, at most 4 MiB before encoding; for "rtsps" the bridge decodes and re-encodes, at most 2 frames a second); only for a printer whose camera the app started | | the page shows the latest frame in an `<img>` of the app's own origin (a `data:` URL), never the printer's address. The app keeps only the latest frame of each printer, and only one that is base64 of a JPEG (`/9j/...`) |
-| `camera_stop` (method) | `dev_id`; result `{ret}` | | Status not looked at any more |
 | `files_list` (method) | `dev_id`, `type` ("timelapse", "video", "model"), `storage` ("external", "internal"); result `{ret, files: [{name, path, time, size}]}` (`path` as the printer names it, `time` seconds since 1970) | `PrinterFileSystem` `LIST_INFO` (0x0001) over the same tunnel (`MediaFilePanel.cpp`) | "Storage" |
 | `files_delete` (method) | `dev_id`, `paths`; result `{ret, refused?}` | `FILE_DEL` (0x0003) | "Storage" "Delete", after the reference's "Do you want to delete the file '%s' from printer?"; the app also refuses the file a print is on |
 | `files_download` (method, a job) | `dev_id`, `path`, `to` (a path under the system's temporary folder the app names); `job_status` with the percent, `job_done` | `FILE_DOWNLOAD` (0x0004) | "Storage" "Download"; the model's "Print" (`start_sdcard_print` is in protocol 1 already). **Not used by the app yet** |
@@ -643,13 +683,14 @@ this protocol leaves out (section 5). The HMS texts come from the
 reference's own `resources/hms` files; their daily refresh from Bambu's
 cloud is not proposed either.
 
-**Changes to this section since it was first proposed** (the device-pages
-pass): `firmware_upgrade` added (the update was "not proposed" before:
-the printer's own `upgrade_state` needs no cloud); `minor` 1 named as the
-minor that offers all of it; `camera_frame`'s `seq`, size limit and
-"only for a printer whose camera was started" stated; `camera_stop`,
-`files_delete` and `firmware_upgrade` answer `{ret}` (and `refused`);
-`files_list`'s `path` and `time` defined. Protocol 1.0 is unchanged.
+**Changes to this section since it was first proposed.** The device-pages
+pass: `firmware_upgrade` added (the update was "not proposed" before: the
+printer's own `upgrade_state` needs no cloud); `files_delete` and
+`firmware_upgrade` answer `{ret}` (and `refused`); `files_list`'s `path`
+and `time` defined. Minor 2: the camera and the plate's picture in force;
+the bridge no longer decodes and re-encodes an X1's video ("rtsps", at
+most 2 pictures a second) but passes its H.264 on, with `accept`, `key`,
+`time`, `codec` and `camera_state` new. Protocol 1.0 is unchanged.
 
 ## 16. Protocol 1.1: the Bambu Lab account
 
