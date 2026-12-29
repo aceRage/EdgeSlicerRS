@@ -429,7 +429,7 @@ async function openSend() {
   const { devices, device, can_send: byAddress, target } = hostsState.info;
   const far = accountDevices();
   const own = devices.length || !byAddress ? devices.map((one) => [one.id, deviceLabel(one)]) : [['', target]];
-  const offered = [...own, ...far.map((one) => [one.device, `${one.name} · ${t('Snapmaker account')}${one.online ? '' : ` · ${t('Offline')}`}`])];
+  const offered = [...own, ...far.map((one) => [one.device, one.label])];
   const first = accountPrinter() || (!byAddress && (far.find((one) => one.online) || far[0]));
   const chosen = first ? first.device : device || '';
   const shown = first ? await call('print_host', { project: project.id, device: chosen }) : hostsState.info;
@@ -663,7 +663,7 @@ $('send-form').addEventListener('submit', (event) => {
     say([`${start ? 'Uploading and printing' : 'Uploading'} ${name}…`, ...sent.notes].join(' '));
     watchQueue();
     // Device goes to the printer it was sent to.
-    if (typeof snapmakerSentTo === 'function') snapmakerSentTo(info.device);
+    if (typeof snapmakerOn === 'function') snapmakerOn(info.device);
     await refreshPrintHost();
     if (toDevice) await selectTab('device');
     else await openQueue();
@@ -799,11 +799,8 @@ function showPrinterPage() {
     return;
   }
   if (!has[hostsState.deviceTab]) hostsState.deviceTab = native ? 'status' : 'page';
-  // "Printer:" with several of the model; each says its own address.
-  const several = Boolean(url) && info.devices.length > 1;
-  $('device-pick').hidden = !several;
-  if (several) fill($('device-choice'), info.devices.map((device) => device.id), info.device, info.devices.map(deviceLabel));
-  $('device-address').textContent = cloud ? cloud.name : several ? '' : url || '';
+  const several = drawDevicePick();
+  $('device-address').textContent = several ? '' : cloud ? cloud.name : url || '';
   $('device-address').title = url ? (info.from === 'kept' ? info.target : 'As the printer preset gives it') : '';
   $('device-reload').hidden = !url;
   $('device-connect').hidden = !url;
@@ -832,10 +829,31 @@ function showPrinterPage() {
   if (native && typeof watchDevice === 'function') watchDevice(true);
 }
 
+// "Printer:" with several of the model: those added, each with its own
+// address, and those of the Snapmaker account.
+function drawDevicePick() {
+  const info = hostsState.info;
+  const near = !isBambu() && info && info.device_url ? info.devices : [];
+  const far = isBambu() ? [] : accountDevices();
+  const several = near.length + far.length > 1;
+  $('device-pick').hidden = !several;
+  if (several) {
+    fill(
+      $('device-choice'),
+      [...near.map((device) => device.id), ...far.map((device) => device.device)],
+      (accountPrinter() || {}).device || info.device,
+      [...near.map(deviceLabel), ...far.map((device) => device.label)],
+    );
+  }
+  return several;
+}
+
 listbox($('device-choice'), { bare: true });
 $('device-choice').addEventListener('change', () => attempt(async () => {
   const device = $('device-choice').value;
-  hostsState.info = await call('print_host_pick', { project: activeId(), device });
+  const far = accountDevices().some((one) => one.device === device);
+  if (typeof snapmakerOn === 'function') snapmakerOn(device);
+  if (!far) hostsState.info = await call('print_host_pick', { project: activeId(), device });
   // Nothing of the printer before is left to act on.
   storageTurn += 1;
   storagePictureTurn += 1;

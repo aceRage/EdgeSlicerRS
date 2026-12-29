@@ -58,9 +58,10 @@ function drawU1(known, r, answer) {
   drawU1Moves(caps, r);
   drawU1Heads(caps, r);
   // The films are played from the printer's own address.
-  if (known) {
-    if (!known.timelapse && !$('u1-lapse').hidden) $('u1-tab-live').click();
-    $('u1-tab-lapse').hidden = !known.timelapse;
+  if (known || accountPrinter()) {
+    const films = Boolean(known && known.timelapse);
+    if (!films && !$('u1-lapse').hidden) $('u1-tab-live').click();
+    $('u1-tab-lapse').hidden = !films;
   }
   drawU1Files(r);
   if (!known) for (const control of $('u1').querySelectorAll('.dv-control')) control.disabled = true;
@@ -253,7 +254,7 @@ function drawU1Task(caps, r, answer) {
   $('u1-state').className = `u1-state ${state}`;
   const info = hostsState.info || {};
   const device = (info.devices || []).find((one) => one.id === info.device);
-  $('u1-name').textContent = (device && (device.name || device.print_host)) || info.printer || '';
+  $('u1-name').textContent = (accountPrinter() || {}).name || (device && (device.name || device.print_host)) || info.printer || '';
   const message = r ? (r.message === r.said ? '' : r.message) : answer.error;
   $('u1-message').hidden = !message;
   $('u1-message').textContent = message || '';

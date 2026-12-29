@@ -323,9 +323,6 @@ This printer cannot do that from here.
 China
 Region
 Snapmaker account
-Also added by its address: %1%
-Back to the printer added by its address
-Show and control this printer through the Snapmaker account
 Signing in needs the app's own window.
 No printer is bound to this account.
 The printer is printing: the axes and the extruder cannot be moved now.
