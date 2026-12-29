@@ -91,14 +91,14 @@ async function addBambuPrinter(printer) {
   await call('bambu_connect', { dev_id: printer.dev_id });
 }
 
-// A printer's row at the left: whether it is heard of, its name and model;
+// A printer's row at the left: whether it is heard of (null: not known), its name and model;
 // `pick` when it is pressed, and `more` beside it.
 function bambuRow(printer, { online, selected = false, title = '', pick, more = [] }) {
   const button = el('button', { type: 'button', className: 'bambu-row', title: [printer.name, printer.ip, title].filter(Boolean).join('\n') },
     el('span', { className: `bambu-dot${online ? ' online' : ''}`, role: 'img' }),
     el('span', { className: 'bambu-row-name', textContent: printer.name || printer.dev_id }),
     el('span', { className: 'bambu-row-model', textContent: [(printer.model_name || '').replace('Bambu Lab ', ''), printer.ip].filter(Boolean).join(' · ') }));
-  button.firstChild.setAttribute('aria-label', t(online ? 'Online' : 'Offline'));
+  button.firstChild.setAttribute('aria-label', online === null ? t('unknown') : t(online ? 'Online' : 'Offline'));
   if (selected) button.setAttribute('aria-current', 'true');
   button.addEventListener('click', () => attempt(pick));
   return el('li', {}, button, ...more);

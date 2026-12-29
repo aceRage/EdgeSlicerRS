@@ -8,16 +8,26 @@
 //! that commented out for the CC1"). The reference's Device tab shows the
 //! printer's own page and the CANVAS card: this page is beyond it (the
 //! owner's decision of 2026-11-15); the readings and commands are the ones
-//! its Printers tab and phone hub use.
+//! its Printers tab and phone hub use, and the camera the one its hub
+//! relays (`elegoo_camera`).
+
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Caps, Command, Device, FanCap, Heater, HeaterCap, Reading};
+use super::{
+    Caps, Command, Device, FanCap, Heater, HeaterCap, Reading, elegoo_camera::Relays,
+    elegoo_canvas::Canvases,
+};
 use crate::api::i18n::tr;
 use crate::hosts::elegoo::ElegooLink;
 
 pub struct Sdcp {
     pub link: ElegooLink,
+    /// The cameras being read (`elegoo_camera`).
+    pub relays: Arc<Relays>,
+    /// What the CANVASes last said (`elegoo_canvas`).
+    pub canvases: Arc<Canvases>,
 }
 
 /// `ElegooSdcp.hpp`: `CurrentStatus` 1 is printing; `PrintInfo.Status`.
@@ -143,10 +153,9 @@ impl Device for Sdcp {
                 .as_i64()
                 .map(|_| "SecondLight".to_owned()),
             jog: None,
-            slots: None,
-            camera: false,
-            hms: false,
-            versions: false,
+            slots: self.link.takes_canvas().then_some("canvas"),
+            // Whether it has one only its answer to command 386 says.
+            camera_frames: true,
             ..Caps::default()
         })
     }
@@ -204,14 +213,30 @@ impl Device for Sdcp {
                 .or_else(|| info["PrintSpeed"].as_i64()),
             light: s["LightStatus"]["SecondLight"].as_i64().map(|on| on != 0),
             homed: None,
-            slots: Vec::new(),
+            slots: if caps.slots.is_some() {
+                self.canvases.units(&self.link, &s)
+            } else {
+                Vec::new()
+            },
             withdraw: None,
             panels: serde_json::Value::Null,
-            camera: None,
             hms: Vec::new(),
             versions: Vec::new(),
             ..Reading::default()
         })
+    }
+
+    /// The camera (`elegoo_camera`).
+    fn camera(&self, action: &str, args: &Value) -> Result<Value, String> {
+        match action {
+            "start" => Ok(self.relays.start(self.link.clone())),
+            "frame" => self.relays.frame(self.link.host(), args["after"].as_u64()),
+            "stop" => {
+                self.relays.stop(self.link.host());
+                Ok(json!({}))
+            }
+            _ => Err(tr(super::NOT_HERE)),
+        }
     }
 
     fn command(&self, _caps: &Caps, command: &Command) -> Result<(), String> {

@@ -129,6 +129,7 @@ function watchDevice(refresh = false) {
 
 function stopDevice() {
   clearTimeout(deviceState.timer);
+  if (typeof hostList !== 'undefined') clearTimeout(hostList.timer);
   stopCamera();
   closeU1Film();
 }
@@ -213,7 +214,7 @@ function nextFrame(turn, pace) {
       return;
     }
     try {
-      const frame = await call('device_camera', { ...liveCamera.on, action: 'frame', after: liveCamera.video ? liveCamera.video.seq : null });
+      const frame = await call('device_camera', { ...liveCamera.on, action: 'frame', after: liveCamera.video ? liveCamera.video.seq : liveCamera.seq });
       if (liveCamera.turn !== turn) return;
       // Cut, and being connected again: said over the last picture.
       if (frame.waiting) cameraNote(frame.waiting);
@@ -260,6 +261,7 @@ function drawDevice(answer) {
   line.textContent = online ? [r.said, r.file].filter(Boolean).join(' · ') : answer.said;
   line.title = online ? (r.message || '') : (answer.error || '');
   $('device-native').classList.toggle('offline', !online);
+  if (!answer.waiting && typeof hostHeard === 'function') hostHeard(online);
   // A Snapmaker U1's page has a layout of its own (device-u1.js).
   const u1 = isU1(caps);
   $('device-native').classList.toggle('u1', u1);
@@ -605,12 +607,13 @@ function drawAxes(caps, r) {
 }
 
 function drawSlots(caps, r) {
-  const shown = Boolean(caps.slots);
+  // A CANVAS is there only while the printer says that one is attached.
+  const shown = Boolean(caps.slots) && (caps.slots !== 'canvas' || Boolean(r && r.slots.length));
   $('dv-slots-card').hidden = !shown;
   drawWithdraw(r);
   drawPanels(r);
   if (!shown) return;
-  $('dv-slots-title').textContent = caps.slots === 'ams' ? t('AMS') : t('Toolheads');
+  $('dv-slots-title').textContent = { ams: t('AMS'), canvas: t('CANVAS'), toolheads: t('Toolheads') }[caps.slots];
   const groups = r ? r.slots : [];
   const box = $('dv-slots');
   const drawn = JSON.stringify([groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
@@ -624,7 +627,7 @@ function drawSlots(caps, r) {
       const unit = el('div', { className: `dv-unit${fed ? ' fed' : ''}${group.slots.length > 8 ? ' many' : ''}` },
         el('div', { className: 'dv-unit-head' },
           el('span', { className: 'dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }), ...airOf(r, group)),
-        el('div', { className: 'dv-cans' }, ...group.slots.map(slotTile)));
+        el('div', { className: 'dv-cans' }, ...(group.slots.length ? group.slots.map(slotTile) : [el('p', { className: 'quiet', textContent: t('N/A') })])));
       if (fed && fed.color) unit.style.setProperty('--fed', fed.color);
       return unit;
     });

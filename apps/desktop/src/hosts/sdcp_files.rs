@@ -92,7 +92,7 @@ fn number(value: &Value) -> Option<f64> {
 }
 
 /// An integer at `key`, as `sf_int_at` reads it.
-fn int_at(object: &Value, key: &str) -> Option<i64> {
+pub fn int_at(object: &Value, key: &str) -> Option<i64> {
     match &object[key] {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
         _ => None,
@@ -247,6 +247,15 @@ fn normalized_color(color: &str) -> String {
     }
 }
 
+/// The colour of what a tray holds, `#RRGGBB`; none for one that is empty:
+/// it is loaded when the printer names a material and a colour
+/// (`canvas_parse_payload`, `colour_hex`).
+pub fn tray_color(tray: &Value) -> Option<String> {
+    let said = |key: &str| tray[key].as_str().unwrap_or_default().trim();
+    let color = normalized_color(said("filament_color"));
+    (!said("filament_type").is_empty() && color != "00000000").then(|| format!("#{}", &color[..6]))
+}
+
 /// Whether an answer to 324 has a CANVAS with a loaded tray: `None` when
 /// it carries no usable `canvas_list` (`canvas_parse_payload`: a tray is
 /// loaded when the printer names a material and a colour, of a unit that
@@ -262,11 +271,7 @@ pub fn canvas_loaded(frame: &Value) -> Option<bool> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|tray| {
-                    let kind = tray["filament_type"].as_str().unwrap_or_default();
-                    let color = tray["filament_color"].as_str().unwrap_or_default();
-                    !kind.is_empty() && !color.is_empty() && normalized_color(color) != "00000000"
-                })
+                .any(|tray| tray_color(tray).is_some())
     }))
 }
 

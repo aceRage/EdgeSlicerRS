@@ -23,6 +23,8 @@ pub mod bambu_ams;
 pub mod bambu_drying;
 pub mod bambu_options;
 pub mod bambu_service;
+pub mod elegoo_camera;
+pub mod elegoo_canvas;
 pub mod klipper;
 pub mod octo;
 pub mod prusalink;
@@ -96,7 +98,7 @@ pub struct Caps {
     pub tools: usize,
     /// The time-lapses it keeps, through `Device::files` ("timelapse").
     pub timelapse: bool,
-    /// "ams" or "toolheads".
+    /// "ams", "toolheads" or "canvas".
     pub slots: Option<&'static str>,
     pub camera: bool,
     /// The camera is a page of the printer's own that plays it with scripts
@@ -106,7 +108,8 @@ pub struct Caps {
     pub hms: bool,
     pub versions: bool,
     /// The camera as frames the session hands over as data (`Device::camera`),
-    /// not an address: Bambu through the bridge, a U1's own firmware.
+    /// not an address: Bambu through the bridge, a U1's own firmware, a
+    /// Centauri Carbon (`elegoo_camera`).
     pub camera_frames: bool,
     /// The printer's files through `Device::files` (Bambu's "Storage").
     pub storage: bool,
@@ -201,7 +204,7 @@ pub struct Reading {
     /// The heater of the toolhead the extruder's buttons move, where a
     /// printer has several.
     pub extruder: Option<String>,
-    /// Groups of slots (an AMS each, or the toolheads), with their names.
+    /// Groups of slots (an AMS or a CANVAS each, or the toolheads), with their names.
     pub slots: Vec<(String, Vec<Slot>)>,
     /// "Unload" beside the extruder's buttons, where it stands: why it
     /// cannot be pressed, or nothing.

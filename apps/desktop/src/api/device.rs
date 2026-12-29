@@ -21,7 +21,7 @@ use crate::device::{self, Caps, Command, Device};
 use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 8] = [
+pub(super) const JSON: [&str; 9] = [
     "device_info",
     "device_read",
     "device_command",
@@ -30,6 +30,7 @@ pub(super) const JSON: [&str; 8] = [
     "device_files",
     "device_file_delete",
     "device_slot",
+    "device_online",
 ];
 
 /// What each printer's page has, kept while Device is looked at (asked
@@ -45,6 +46,10 @@ pub(super) struct Devices {
     pub(super) confirmed: Mutex<HashMap<String, String>>,
     /// The cameras of U1s running (`u1_camera`).
     pub(super) monitors: Arc<device::u1_camera::Monitors>,
+    /// The cameras of Centauri Carbons being read (`elegoo_camera`).
+    pub(super) relays: Arc<device::elegoo_camera::Relays>,
+    /// What the CANVASes of Centauri Carbons last said (`elegoo_canvas`).
+    pub(super) canvases: Arc<device::elegoo_canvas::Canvases>,
     /// What each printer of "Printers" last answered (`all_printers`).
     pub(super) board: Mutex<HashMap<String, super::all_printers::Known>>,
 }
@@ -140,6 +145,8 @@ impl Devices {
             "elegoolink" if !hosts::elegoo::is_cc2(&connection.printer_model) => {
                 Box::new(device::sdcp::Sdcp {
                     link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
+                    relays: self.relays.clone(),
+                    canvases: self.canvases.clone(),
                 })
             }
             "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
@@ -204,6 +211,7 @@ impl Session {
     /// The app ends: no printer is left with its camera running for it.
     pub fn cameras_off(&self) {
         self.devices.monitors.end();
+        self.devices.relays.end();
     }
 
     pub(super) fn device_json(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -223,6 +231,7 @@ impl Session {
             }
             "device_files" => self.device_files(args),
             "device_slot" => self.device_slot(args),
+            "device_online" => self.device_online(args),
             "device_file_delete" => self.device_file_delete(args),
             other => Err(format!("there is no call named {other}")),
         }
@@ -340,6 +349,25 @@ impl Session {
             }
         };
         Ok(json!({ "native": true, "family": family, "printer": chosen.name }))
+    }
+
+    /// Whether the printer's address answers at all: `{ online }`. For the
+    /// list at Device's left, of the printers that are not looked at: one
+    /// request for the address's own page, without its key (which may make
+    /// the system ask the person), and none of the few control connections
+    /// a Centauri Carbon has.
+    fn device_online(&self, args: &Value) -> Result<Value, String> {
+        let chosen = self.target(args)?.1;
+        let connection = Connection {
+            print_host: hosts::kept::split_login(&chosen.connection.print_host).0,
+            apikey: None,
+            ..chosen.connection
+        };
+        let online = !connection.print_host.trim().is_empty()
+            && Http::new(&connection, self.hosts.timeouts)
+                .and_then(|http| http.get(""))
+                .is_ok();
+        Ok(json!({ "online": online }))
     }
 
     /// `{ caps, reading }`, or `{ online: false, error }` when the printer
