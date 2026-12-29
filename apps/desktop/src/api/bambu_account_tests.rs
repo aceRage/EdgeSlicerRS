@@ -37,6 +37,8 @@ fn quick() -> Timeouts {
         account: d,
         picture: d,
         picture_again: d,
+        redial_lost: d,
+        redial_failed: d,
     }
 }
 

@@ -887,8 +887,9 @@ impl Session {
     /// connecting, connected, failed, lost), refused, said, machine
     /// { state, said, file, percent, left, left_text, layer, total_layers,
     /// nozzle, bed, chamber, sdcard, secured, ams [...] } }`. Asks nothing
-    /// of the bridge, but re-dials a session that was lost (the reference's
-    /// reconnect, `LanReconnectLadder`) when `redial` is given.
+    /// of the bridge, but re-dials a session that was lost, or that the
+    /// printer did not answer (never one whose code it refused), when
+    /// `redial` is given (the reference's reconnect, `LanReconnectLadder`).
     fn bambu_state(&self, args: &Value) -> Result<Value, String> {
         let moved = self.bambu_moved();
         let printer = self.bambu_printer(args)?;
@@ -900,7 +901,11 @@ impl Session {
             && matches!(remote.session, Link::Failed(_) | Link::Lost);
         if args.get("redial").and_then(Value::as_bool) == Some(true)
             && (elsewhere
-                || remote.session == Link::Lost && remote.since.elapsed() > Duration::from_secs(10))
+                || remote.session == Link::Lost
+                    && remote.since.elapsed() > client.timeouts.redial_lost
+                || matches!(remote.session, Link::Failed(_))
+                    && !remote.refused
+                    && remote.since.elapsed() > client.timeouts.redial_failed)
             && client.state() == State::Running
             && let Some(code) = self.bambu_code(&printer.dev_id)?
         {

@@ -42,14 +42,16 @@ const heaterText = (h) => (h ? `${Math.round(h.now)} / ${Math.round(h.target)} Â
 // A printer that does not answer is asked again and again. One of the
 // account's is reached over Snapmaker's broker, which often takes more than
 // one go: said to be connecting that long (ms), and not offline at once.
-// Bambu Lab's connect as their own line says, with its "Connect".
+// Bambu Lab's are while their session is being made (bambu.js).
 const CONNECTING = 20000;
 function drawAnswer(answer) {
   if (answer.reading || answer.native === false) deviceState.silent = null;
   else {
     deviceState.silent ??= Date.now();
-    const connecting = accountPrinter() && Date.now() - deviceState.silent < CONNECTING;
-    const said = answer.said === t('Offline') && !isBambu() ? t('Offline, trying again...') : answer.said;
+    const connecting = isBambu()
+      ? bambuState.linking || (bambuState.live && Date.now() - deviceState.silent < CONNECTING)
+      : accountPrinter() && Date.now() - deviceState.silent < CONNECTING;
+    const said = answer.said === t('Offline') && (!isBambu() || bambuState.retrying) ? t('Offline, trying again...') : answer.said;
     answer = { ...answer, waiting: connecting, said: connecting ? t('Connecting...') : said, error: connecting ? '' : answer.error };
   }
   drawDevice(answer);
@@ -58,6 +60,17 @@ function drawAnswer(answer) {
 function drawConnecting() {
   deviceState.silent = Date.now();
   drawDevice({ said: t('Connecting...'), error: '', waiting: true });
+}
+
+// Another printer is picked: nothing of the one before is left standing
+// under its name while it is asked (one that is off takes seconds to say
+// so).
+function forgetDevice() {
+  deviceState.caps = null;
+  deviceState.reading = null;
+  stopCamera();
+  cameraNote('');
+  drawConnecting();
 }
 
 // "Try again": at once, whatever is still waited for.
@@ -74,14 +87,8 @@ function watchDevice(refresh = false) {
   if (deviceState.project !== project || deviceState.device !== device) {
     deviceState.project = project;
     deviceState.device = device;
-    deviceState.caps = null;
-    deviceState.reading = null;
     refresh = true;
-    stopCamera();
-    cameraNote('');
-    // Nothing of the printer before is left standing under this one's name
-    // while it is asked (one that is off takes seconds to say so).
-    drawConnecting();
+    forgetDevice();
   }
   const looking = () => state.tab === 'device' && hostsState.native && activeId() === project && onDevice().device === device;
   if (!looking()) {
@@ -324,7 +331,7 @@ function drawProgress(caps, r, answer) {
   const running = r && ['printing', 'preparing', 'paused'].includes(r.state) && r.left;
   $('dv-end').textContent = running
     ? t('Estimated finish time: ') + new Date(Date.now() + r.left * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  const message = r ? (r.message === r.said ? '' : r.message) : answer.error;
+  const message = r ? (r.message === r.said ? '' : r.message) : (answer.error === answer.said ? '' : answer.error);
   $('dv-message').hidden = !message;
   $('dv-message').textContent = message || '';
   $('dv-message').className = r ? 'quiet' : 'error';

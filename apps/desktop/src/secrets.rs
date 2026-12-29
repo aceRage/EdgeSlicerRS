@@ -30,8 +30,9 @@
 //!   "Bambu Lab access codes", the codes as JSON), so one answer covers
 //!   every printer;
 //! - nothing is read until something needs a code (connect, send, a code
-//!   added, changed or removed), never when the app starts or a page is
-//!   looked at; whether a printer has a code is kept, without the code, in
+//!   added, changed or removed), never when the app starts. Device
+//!   connects to the Bambu Lab printer it shows, as the reference does, so
+//!   it is read when that page is first opened; whether a printer has a code is kept, without the code, in
 //!   the plain list of printers;
 //! - what was read is kept for the run, so a run asks at most once to read;
 //! - the item is written only when a code is added, changed or removed.
