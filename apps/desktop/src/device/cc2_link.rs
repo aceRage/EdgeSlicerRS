@@ -377,6 +377,7 @@ impl Drop for Wire {
 struct Told {
     number: u64,
     method: i64,
+    params: Value,
 }
 
 struct State {
@@ -471,12 +472,17 @@ impl Link {
     }
 
     /// A command, sent once and never again by itself, and its answer.
-    pub fn tell(self: &Arc<Self>, reach: &Reach, method: i64) -> Result<(), String> {
-        self.ask(reach, method).map(drop)
+    pub fn tell(self: &Arc<Self>, reach: &Reach, method: i64, params: Value) -> Result<(), String> {
+        self.ask(reach, method, params).map(drop)
     }
 
     /// The same, with what the answer says ("result").
-    pub fn ask(self: &Arc<Self>, reach: &Reach, method: i64) -> Result<Value, String> {
+    pub fn ask(
+        self: &Arc<Self>,
+        reach: &Reach,
+        method: i64,
+        params: Value,
+    ) -> Result<Value, String> {
         self.demand(reach);
         let until = Instant::now() + COMMAND;
         let mut state = self.lock();
@@ -485,7 +491,11 @@ impl Link {
         }
         state.count += 1;
         let number = state.count;
-        state.told.push(Told { number, method });
+        state.told.push(Told {
+            number,
+            method,
+            params,
+        });
         loop {
             if let Some(answer) = state.answers.remove(&number) {
                 return answer;
@@ -590,21 +600,21 @@ impl Link {
 
             let mut questions = Vec::new();
             for told in told {
-                questions.push((told.method, Some(told.number)));
+                questions.push((told.method, told.params, Some(told.number)));
             }
             asked.retain(|_, (_, at)| at.elapsed() < ANSWER);
             if want_status && !asked.values().any(|(method, _)| *method == STATUS) {
-                questions.push((STATUS, None));
+                questions.push((STATUS, json!({}), None));
             }
             want_status = false;
             if live && canvas.is_none_or(|at| at.elapsed() >= every) {
                 canvas = Some(Instant::now());
-                questions.push((CANVAS, None));
+                questions.push((CANVAS, json!({}), None));
             }
             let mut broken = false;
-            for (method, command) in questions {
+            for (method, params, command) in questions {
                 number += 1;
-                let body = json!({ "id": number, "method": method, "params": {} });
+                let body = json!({ "id": number, "method": method, "params": params });
                 match command {
                     Some(command) => drop(pending.insert(number, command)),
                     None => drop(asked.insert(number, (method, Instant::now()))),

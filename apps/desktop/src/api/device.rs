@@ -394,7 +394,8 @@ impl Session {
 
     /// A command: without `confirmed` the question to ask (`{ confirm }`),
     /// or why it cannot be done (an error); with it, checked again against
-    /// what the printer does now and sent (`{ sent }`).
+    /// what the printer does now and sent (`{ sent }`). The lamp is not
+    /// asked about: it is switched at once, as the reference's button does.
     fn device_command(&self, args: &Value) -> Result<Value, String> {
         let mut command = match args["action"].as_str() {
             // What a slot holds is said with a filament preset's own.
@@ -411,7 +412,8 @@ impl Session {
             Command::Bambu(order) => found.device.ask(order, &found.name)?,
             _ => device::gate(&mut command, &caps, &reading, &found.name)?,
         };
-        if args.get("confirmed").and_then(Value::as_bool) != Some(true) {
+        let asks = !matches!(command, Command::Light(_));
+        if asks && args.get("confirmed").and_then(Value::as_bool) != Some(true) {
             return Ok(json!({ "confirm": confirm.json() }));
         }
         found.device.command(&caps, &command)?;

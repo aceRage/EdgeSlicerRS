@@ -19,7 +19,7 @@ use super::{
     Caps, Command, Device, FanCap, Heater, HeaterCap, Reading, elegoo_camera::Relays,
     elegoo_canvas::Canvases,
 };
-use crate::api::i18n::tr;
+use crate::api::i18n::{fill, tr};
 use crate::hosts::elegoo::ElegooLink;
 
 pub struct Sdcp {
@@ -88,6 +88,11 @@ fn fan(status: &Value, id: &str) -> Option<i64> {
     }
 }
 
+/// A target as the printers take it: a whole number.
+pub fn whole(target: f64) -> i64 {
+    target.round() as i64
+}
+
 impl Sdcp {
     fn status(&self) -> Result<Value, String> {
         self.link.ask(0, json!({}))
@@ -104,6 +109,13 @@ impl Sdcp {
             2 if (129..=131).contains(&cmd) => {
                 Err("The printer could not find the print job.".into())
             }
+            // Firmware 1.4.49 is said to take no 403 while it prints.
+            ack if cmd == 403 => Err(fill(
+                &tr(
+                    "The printer refused the change (Ack %s). Some firmware takes none while it prints.",
+                ),
+                &[&ack],
+            )),
             ack => Err(format!("The printer refused the command (Ack {ack}).")),
         }
     }
@@ -123,7 +135,11 @@ impl Device for Sdcp {
                     id: id.into(),
                     label,
                     max,
-                    settable: false,
+                    // **Differs**: the reference shows them only, since
+                    // elegoo-link lists the command commented out. It
+                    // writes it all the same (`TempTargetNozzle`,
+                    // `TempTargetHotbed`). The chamber has no heater.
+                    settable: id != "chamber",
                 });
             }
         }
@@ -253,6 +269,14 @@ impl Device for Sdcp {
                     _ => return Err(tr(super::NOT_HERE)),
                 };
                 self.send(403, json!({ "TargetFanSpeed": { key: percent } }))
+            }
+            Command::Temperature { heater, target } => {
+                let key = match heater.as_str() {
+                    "nozzle" => "TempTargetNozzle",
+                    "bed" => "TempTargetHotbed",
+                    _ => return Err(tr(super::NOT_HERE)),
+                };
+                self.send(403, json!({ key: whole(*target) }))
             }
             // `light_data`.
             Command::Light(on) => self.send(

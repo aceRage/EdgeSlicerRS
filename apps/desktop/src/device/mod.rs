@@ -94,9 +94,6 @@ pub struct Caps {
     pub speed: Option<SpeedCap>,
     /// The lamp: its id.
     pub light: Option<String>,
-    /// The lamp is shown and cannot be switched from here (a Centauri
-    /// Carbon 2's).
-    pub light_shown_only: bool,
     pub jog: Option<JogCap>,
     /// A step of 0.1 mm, and a home of X and Y alone (`G28 X Y`): what a
     /// U1's own page has.
@@ -574,7 +571,7 @@ pub fn gate(
             confirm(tr("Confirm"), set(&tr("Speed"), shown), false)
         }
         Command::Light(on) => {
-            if caps.light.is_none() || caps.light_shown_only {
+            if caps.light.is_none() {
                 return refuse(&tr(NOT_HERE));
             }
             confirm(
@@ -815,7 +812,6 @@ pub fn caps_json(caps: &Caps) -> Value {
             Some(SpeedCap::Percent { min, max }) => json!({ "kind": "percent", "min": min, "max": max }),
         },
         "light": caps.light.is_some(),
-        "light_shown_only": caps.light_shown_only,
         "jog": caps.jog.as_ref().map(|jog| json!({ "z_label": jog.z_label, "extrude": jog.extrude })),
         "fine": caps.fine,
         "tools": caps.tools,

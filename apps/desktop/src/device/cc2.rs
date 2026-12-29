@@ -2,10 +2,12 @@
 //! reads and drives it (Utils/ElegooCc2Status.cpp, RemoteControl.cpp
 //! `prepare_cc2`): over the connection of `cc2_link`.
 //!
-//! Pause, stop and resume are all it is told. The temperatures, the fans
-//! and the light are readings only, as there: elegoo-link names methods
-//! for them and leaves them commented out. The print's speed is not read
-//! there either, so none is shown.
+//! It is told to pause, stop and resume, and, **differing** from there, what
+//! its nozzle, bed and light are to be: elegoo-link names the methods and
+//! leaves them commented out, and the reference with it. What they take was
+//! seen between the printer and Elegoo's own programs by others
+//! (xz0609/ECC2-MQTT-API, TigerTag-Studio-Manager's PROTOCOL.md). The fans
+//! are readings only. The print's speed is not read there, so none is shown.
 //!
 //! The camera is an addition: the reference's relay is the first Carbon's
 //! and leaves this one out (GUI/ElegooCamRelay.hpp `is_cc2_name`). The
@@ -49,6 +51,11 @@ const FACTORY: &str = "123456";
 const VIDEO_PORT: u16 = 8080;
 const VIDEO_PATH: &str = "/?action=stream";
 const VIDEO: i64 = 1042;
+
+/// `{"extruder": 220}` or `{"heater_bed": 60}`, one at a time, and
+/// `{"power": 1}`.
+const HEAT: i64 = 1028;
+const LIGHT: i64 = 1029;
 
 const PAUSE: i64 = 1021;
 const STOP: i64 = 1022;
@@ -163,7 +170,7 @@ pub fn caps_of(status: &Value) -> Caps {
                 id: (*id).into(),
                 label: label(id),
                 max: *max,
-                settable: false,
+                settable: *id != "chamber",
             })
             .collect(),
         fans: FANS
@@ -176,7 +183,6 @@ pub fn caps_of(status: &Value) -> Caps {
             })
             .collect(),
         light: number(&status["led"]["status"]).map(|_| "led".into()),
-        light_shown_only: true,
         // Said to be there or not (elegoo-link's `cameraConnected`).
         camera_frames: status["external_device"]["camera"].as_bool() != Some(false),
         slots: Some("canvas"),
@@ -243,7 +249,10 @@ pub fn reading_of(seen: Seen, caps: &Caps) -> Reading {
             .filter_map(|cap| {
                 let (_, key) = FANS.iter().find(|(id, _)| *id == cap.id)?;
                 let speed = number(&s["fans"][*key]["speed"])?;
-                Some((cap.id.clone(), speed.round().clamp(0.0, 100.0) as u32))
+                // 0 to 255. The reference takes it for a percentage
+                // (`caps`), so anything over 100 is a full fan there.
+                let percent = (speed / 255.0 * 100.0).round().clamp(0.0, 100.0);
+                Some((cap.id.clone(), percent as u32))
             })
             .collect(),
         light: number(&s["led"]["status"]).map(|on| on > 0.0),
@@ -317,7 +326,9 @@ impl Device for Cc2 {
                     },
                     viewers: None,
                     turn_on: Box::new(move || {
-                        let answer = link.ask(&reach, VIDEO).map_err(|_| Failed::Other)?;
+                        let answer = link
+                            .ask(&reach, VIDEO, json!({}))
+                            .map_err(|_| Failed::Other)?;
                         Ok(answer["url"].as_str().map(str::to_owned))
                     }),
                 }))
@@ -332,13 +343,22 @@ impl Device for Cc2 {
     }
 
     fn command(&self, _caps: &Caps, command: &Command) -> Result<(), String> {
-        let method = match command {
-            Command::Pause => PAUSE,
-            Command::Resume => RESUME,
-            Command::Stop => STOP,
+        let (method, params) = match command {
+            Command::Pause => (PAUSE, json!({})),
+            Command::Resume => (RESUME, json!({})),
+            Command::Stop => (STOP, json!({})),
+            Command::Temperature { heater, target } => {
+                let key = match heater.as_str() {
+                    "nozzle" => "extruder",
+                    "bed" => "heater_bed",
+                    _ => return Err(tr(super::NOT_HERE)),
+                };
+                (HEAT, json!({ key: super::sdcp::whole(*target) }))
+            }
+            Command::Light(on) => (LIGHT, json!({ "power": u8::from(*on) })),
             _ => return Err(tr(super::NOT_HERE)),
         };
-        self.link.tell(&self.reach, method)
+        self.link.tell(&self.reach, method, params)
     }
 }
 

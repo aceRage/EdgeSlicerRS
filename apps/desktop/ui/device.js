@@ -545,9 +545,6 @@ function drawLamp(caps, r) {
   const on = Boolean(r && r.light);
   monitorTile(button, 'lamp', t('Lamp'), '', on);
   button.setAttribute('aria-pressed', String(on));
-  // A lamp that is only shown is no button: never told to switch.
-  button.classList.toggle('dv-control', !caps.light_shown_only);
-  if (caps.light_shown_only) button.disabled = true;
 }
 
 // The card in the printer (`m_bitmap_sdcard_img`), where it says so.
@@ -1082,4 +1079,4 @@ async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) 
 
 $('dv-pause').addEventListener('click', () => attempt(() => deviceCommand({ action: deviceState.reading && deviceState.reading.state === 'paused' ? 'resume' : 'pause' })));
 $('dv-stop').addEventListener('click', () => attempt(() => deviceCommand({ action: 'stop' })));
-$('dv-light').addEventListener('click', () => attempt(() => deviceCommand({ action: 'light', on: !(deviceState.reading && deviceState.reading.light) })));
+$('dv-light').addEventListener('click', () => attempt(() => deviceCommand({ action: 'light', on: !(deviceState.reading && deviceState.reading.light) }, { confirmed: true })));

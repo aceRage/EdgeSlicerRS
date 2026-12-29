@@ -157,6 +157,12 @@ impl Probe {
         confirm
     }
 
+    /// A command that is sent without a question.
+    fn at_once(&self, args: Value) {
+        let sent = self.ask("device_command", args);
+        assert!(sent["sent"].is_string(), "{sent}");
+    }
+
     fn read(&self) -> Value {
         self.ask("device_read", json!({}))
     }
@@ -315,7 +321,7 @@ fn every_bambu_command_is_asked_first_and_sent_as_the_reference_sends_it() {
     // Speed and lamp.
     let confirm = probe.confirmed(json!({ "action": "speed", "value": 3 }));
     assert_eq!(confirm["lines"][0], "Set Speed to Sport on Workshop P1S?");
-    probe.confirmed(json!({ "action": "light", "on": true }));
+    probe.at_once(json!({ "action": "light", "on": true }));
     probe.until("speed and lamp", || {
         let r = probe.read()["reading"].clone();
         (r["speed"] == 3 && r["light"] == true).then_some(())
@@ -860,12 +866,7 @@ fn a_bambu_printer_not_in_developer_mode_or_not_connected_is_sent_nothing() {
     });
     let probe = bambu_connected(&mock);
     let before = mock.requests("send_message_to_printer").len();
-    let asked = probe.ask("device_command", json!({ "action": "light", "on": true }));
-    assert!(asked["confirm"].is_object());
-    let said = probe.refused(
-        "device_command",
-        json!({ "action": "light", "on": true, "confirmed": true }),
-    );
+    let said = probe.refused("device_command", json!({ "action": "light", "on": true }));
     assert!(
         said.starts_with("This printer is not in Developer Mode"),
         "{said}"
@@ -1113,7 +1114,7 @@ fn every_u1_command_is_asked_first_and_sent_as_the_fork_sends_it() {
     probe.confirmed(json!({ "action": "fan", "fan": "fan_generic cavity_fan", "percent": 30 }));
     let confirm = probe.confirmed(json!({ "action": "speed", "value": 200 }));
     assert_eq!(confirm["lines"][0], format!("Set Speed to 150 % on {U1}?"));
-    probe.confirmed(json!({ "action": "light", "on": true }));
+    probe.at_once(json!({ "action": "light", "on": true }));
     probe.confirmed(json!({ "action": "jog", "axis": "x", "mm": 10 }));
     probe.confirmed(json!({ "action": "jog", "axis": "z", "mm": -1 }));
     probe.confirmed(json!({ "action": "home" }));
@@ -1485,7 +1486,7 @@ fn a_klipper_printer_is_drawn_from_its_own_objects_with_its_camera() {
         json!({ "action": "temperature", "heater": "heater_generic chamber", "target": 50 }),
     );
     probe.confirmed(json!({ "action": "fan", "fan": "fan_generic exhaust", "percent": 100 }));
-    probe.confirmed(json!({ "action": "light", "on": false }));
+    probe.at_once(json!({ "action": "light", "on": false }));
     assert_eq!(
         shared.lock().unwrap().scripts,
         [
@@ -1683,7 +1684,7 @@ fn a_moonraker_that_does_not_answer_or_wants_another_key_is_offline_without_the_
     // The right key: it answers, and the key is in no answer either.
     let probe = Probe::on_host(U1, &printer.address(), Some(KEY));
     assert!(probe.read()["reading"].is_object());
-    probe.confirmed(json!({ "action": "light", "on": true }));
+    probe.at_once(json!({ "action": "light", "on": true }));
     probe.never_said(KEY);
 }
 
@@ -2090,14 +2091,8 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
     let caps = &read["caps"];
     assert_eq!(caps["family"], "elegoo");
     assert_eq!(ids(&caps["heaters"], "label"), ["Nozzle", "Bed", "Chamber"]);
-    // Readings only, as the fork's CC1 caps say.
-    assert!(
-        caps["heaters"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|h| h["settable"] == false)
-    );
+    let settable = |at: usize| caps["heaters"][at]["settable"] == true;
+    assert!(settable(0) && settable(1) && !settable(2));
     assert_eq!(ids(&caps["fans"], "id"), ["part", "aux", "chamber"]);
     assert_eq!(
         (
@@ -2182,7 +2177,7 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
     assert_eq!(
         probe.refused(
             "device_command",
-            json!({ "action": "temperature", "heater": "bed", "target": 70 })
+            json!({ "action": "temperature", "heater": "chamber", "target": 40 })
         ),
         "This printer cannot do that from here."
     );
@@ -2200,12 +2195,15 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
     assert_eq!(probe.read()["reading"]["state"], "paused");
     probe.confirmed(json!({ "action": "resume" }));
     probe.confirmed(json!({ "action": "fan", "fan": "chamber", "percent": 70 }));
-    probe.confirmed(json!({ "action": "light", "on": true }));
+    probe.at_once(json!({ "action": "light", "on": true }));
     let r = probe.read()["reading"].clone();
     assert_eq!(
         (r["fans"][2]["percent"].clone(), r["light"].clone()),
         (json!(70), json!(true))
     );
+    for (heater, target) in [("nozzle", 215), ("bed", 0)] {
+        probe.confirmed(json!({ "action": "temperature", "heater": heater, "target": target }));
+    }
     probe.confirmed(json!({ "action": "stop" }));
     assert_eq!(probe.read()["reading"]["state"], "cancelled");
     let sent: Vec<(i64, Value)> = shared
@@ -2225,6 +2223,8 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
                 403,
                 json!({ "LightStatus": { "SecondLight": 1, "RgbLight": [255, 255, 255] } })
             ),
+            (403, json!({ "TempTargetNozzle": 215 })),
+            (403, json!({ "TempTargetHotbed": 0 })),
             (130, json!({})),
         ]
     );
@@ -2899,14 +2899,16 @@ fn a_centauri_carbon_2_is_drawn_and_told_to_pause() {
     let read = probe.read();
     assert_eq!(read["reading"]["file"], "cube.gcode", "{read}");
     assert_eq!(read["caps"]["camera_frames"], true);
-    assert_eq!(read["caps"]["light_shown_only"], true);
-    assert!(
-        !probe
-            .refused(
-                "device_command",
-                json!({ "action": "light", "on": true, "confirmed": true })
-            )
-            .is_empty()
+    // The lamp at once, the heat asked first.
+    probe.at_once(json!({ "action": "light", "on": true }));
+    assert_eq!(mock.printer.lock().unwrap().params, json!({ "power": 1 }));
+    let heat = json!({ "action": "temperature", "heater": "nozzle", "target": 225 });
+    probe.ask("device_command", heat.clone());
+    assert!(!mock.printer.lock().unwrap().methods.contains(&1028));
+    probe.confirmed(heat);
+    assert_eq!(
+        mock.printer.lock().unwrap().params,
+        json!({ "extruder": 225 })
     );
     // Asked first: nothing sent until it is confirmed.
     probe.ask("device_command", json!({ "action": "pause" }));

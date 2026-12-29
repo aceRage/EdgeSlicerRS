@@ -541,6 +541,7 @@ Extruder operation
 Power-loss recovery
 The printer reports an emergency stop.
 The printer reports exception %s.
+The printer refused the change (Ack %s). Some firmware takes none while it prints.
 Can't read the printer's camera. Check that the printer is on and on this network, and close other programs that show its camera: it may let only one in.
 The printer does not answer.
 The printer refused the access code.
