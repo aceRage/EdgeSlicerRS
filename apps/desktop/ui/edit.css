@@ -209,12 +209,17 @@ dialog label.fill-row { display: flex; flex-direction: row; align-items: center;
 
 /* ---- a plate as a plate (plates.js) ---- */
 
-/* The plate's own tools beside the plate shown, at its far right corner,
-   where the reference draws its icons: placed by plates.js as the scene
-   is drawn. Of the scene as they are there, so a tool's panel lies over
-   them. */
-.plate-tools { position: absolute; z-index: calc(var(--z-overlay) - 1); }
-.plate-tools[hidden] { display: none; }
+/* The plate's own tools lie on the bed's plane beside the plate shown, as
+   the reference's icons do: plates.js gives the matrix as the scene is
+   drawn, and `--plate-tool` for about the size they are seen at. Of the
+   scene, so a tool's panel lies over them, and cut off where it ends. */
+.plate-tools-view { position: absolute; inset: 0; z-index: calc(var(--z-overlay) - 1); overflow: clip; pointer-events: none; }
+.toolbar.plate-tools { position: absolute; top: 0; left: 0; gap: calc(var(--plate-tool) * 0.12); padding: 0; transform-origin: 0 0; border: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; pointer-events: auto; }
+.toolbar.plate-tools[hidden] { display: none; }
+.toolbar.plate-tools button.icon.tool { width: var(--plate-tool); height: var(--plate-tool); border-radius: calc(var(--plate-tool) * 0.2); background: var(--surface-overlay); }
+.toolbar.plate-tools button.icon.tool:hover:not(:disabled) { background: var(--surface-raised); color: var(--text-1); }
+.toolbar.plate-tools button.icon.tool svg { width: 62%; height: 62%; }
+.toolbar.plate-tools button.icon.tool.set::after { top: 12%; right: 12%; width: 16%; height: 16%; }
 /* A plate with settings of its own: a dot of the accent on its tool, the
    mark of what is set by hand. */
 .toolbar button.icon.tool.set { position: relative; }
