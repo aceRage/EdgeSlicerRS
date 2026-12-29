@@ -71,11 +71,18 @@ button.dv-tile.on svg { color: var(--accent); }
 .dv-now { text-align: right; }
 
 .dv-rack-box { padding: var(--space-3); border-top: 1px solid var(--line-1); }
-.dv-rack { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); margin-top: var(--space-1); }
-.dv-nozzle { display: flex; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); font-size: var(--size-small); }
+.dv-rack { display: grid; grid-template-columns: repeat(var(--places, 9), minmax(0, 1fr)); gap: var(--space-1); margin-top: var(--space-2); }
+.dv-nozzle { display: grid; grid-template-rows: auto 1fr auto; justify-items: center; align-items: center; min-width: 0; height: 68px; padding: var(--space-1) 2px; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); font-variant-numeric: tabular-nums; text-align: center; }
+.dv-nozzle > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-nozzle .dv-place { color: var(--text-2); font-size: var(--size-small); }
+.dv-nozzle b { font-size: var(--size-title); font-weight: 600; line-height: 1.2; }
+.dv-nozzle b.word { font-size: var(--size-label); }
+.dv-nozzle small { min-height: 1.3em; color: var(--text-2); font-size: var(--size-small); }
 .dv-nozzle.active { border-color: var(--accent); }
+.dv-nozzle.active .dv-place { color: var(--accent); font-weight: 600; }
 .dv-nozzle.heating { border-color: var(--warn); }
-.dv-nozzle.empty { color: var(--text-off); }
+.dv-nozzle.heating small { color: var(--warn); }
+.dv-nozzle.empty b { color: var(--text-off); }
 
 /* The camera in a frame of one size, whatever is in it: the printer's own
    page or stream, the latest frame handed over as data, or what went wrong. */
@@ -179,6 +186,12 @@ button.dv-can-edit { position: absolute; right: 2px; bottom: 16px; width: 22px; 
 .dv-flow [aria-current] { color: var(--accent); font-weight: 600; }
 #parts-form .fill-row > span { white-space: nowrap; }
 
-@container device (min-width: 1000px) {
-  .dv-grid { grid-template-columns: minmax(0, 1fr) minmax(600px, 1fr); }
+/* Side by side, both end on one line: the camera takes the height that the
+   job under it leaves, and the width that the controls do not need. These
+   get what the readings and the moves need to stand beside each other. */
+@container device (min-width: 1060px) {
+  .dv-grid { grid-template-columns: minmax(0, 1fr) clamp(640px, 42%, 700px); align-items: stretch; max-width: 1860px; }
+  #dv-camera-card { flex: 1 1 auto; }
+  #dv-camera-card .dv-picture { flex: 1 1 auto; width: 100%; }
+  #dv-task { flex: none; }
 }

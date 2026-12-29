@@ -424,17 +424,36 @@ function menuUnder(button, items) {
   showMenu(box.left, box.bottom + 4, items);
 }
 
-// A rack's nozzles (H3C, P3C, H2C): each with how warm it is, or what it is
-// where the printer tells no temperature, looked at only.
+// A rack's nozzles (H3C, P3C, H2C) as the reference's strip (ToolTempList):
+// one cell for each place in a row of up to nine, over the slots that feed
+// them, two rows for more. In it the place's number, how warm its nozzle
+// is and its size, or the size and its kind where the printer tells no
+// temperature. Looked at only.
 function drawRack(r) {
   const rack = r ? r.rack : [];
-  $('dv-rack').hidden = !rack.length;
-  $('dv-rack').replaceChildren(el('span', { className: 'dv-label', textContent: t('Nozzle rack') }), el('div', { className: 'dv-rack' }, ...rack.map((n) => {
-    const warm = n.now === null ? '' : `${Math.round(n.now)}${n.target ? ` / ${Math.round(n.target)}` : ''} °C`;
-    const said = n.mounted ? t('In the extruder') : (n.present ? warm || n.size || t('N/A') : t('Empty'));
-    return el('div', { className: `dv-nozzle${n.mounted ? ' active' : ''}${n.present ? '' : ' empty'}${n.state === 'heating' ? ' heating' : ''}`, title: [n.name, n.size, said === n.size ? '' : said].filter(Boolean).join(' ') },
-      el('span', { className: 'num', textContent: n.name }), el('span', { textContent: said }));
-  })));
+  const box = $('dv-rack');
+  box.hidden = !rack.length;
+  // Drawn again only where it changed: a title being read stays.
+  const drawn = JSON.stringify(rack);
+  if (box.dataset.of === drawn) return;
+  box.dataset.of = drawn;
+  const cells = el('div', { className: 'dv-rack' }, ...rack.map((n) => {
+    const [, size = '', kind = ''] = /^(\S+ mm)\s*(.*)$/.exec(n.size || '') || [];
+    const warm = n.now !== null;
+    const now = warm ? `${Math.round(n.now)}°` : '';
+    const target = n.target ? `/ ${Math.round(n.target)}°` : '';
+    let shown = [now || size || t('N/A'), target || (warm ? size : kind)];
+    if (n.mounted) shown = [t('On tool'), size];
+    if (!n.present && !n.mounted) shown = [t('Empty'), ''];
+    const temperature = warm ? `${Math.round(n.now)}${n.target ? ` / ${Math.round(n.target)}` : ''} °C` : '';
+    const state = n.mounted ? t('In the extruder') : (n.present ? temperature : t('Empty'));
+    return el('div', { className: `dv-nozzle${n.mounted ? ' active' : ''}${n.present || n.mounted ? '' : ' empty'}${n.state === 'heating' ? ' heating' : ''}`, title: [n.name, n.size, state].filter(Boolean).join(' · ') },
+      el('span', { className: 'dv-place', textContent: n.name }),
+      el('b', { className: warm && !n.mounted ? 'num' : 'word', textContent: shown[0] }),
+      el('small', { textContent: shown[1] }));
+  }));
+  cells.style.setProperty('--places', rack.length > 9 ? Math.ceil(rack.length / 2) : rack.length);
+  box.replaceChildren(el('span', { className: 'dv-label', textContent: t('Nozzle rack') }), cells);
 }
 
 // The reference's three switches ("Part", "Aux", "Cham"), each with its

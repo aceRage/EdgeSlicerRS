@@ -105,5 +105,12 @@ fn a_port_that_is_taken_is_not_needed_and_a_dropped_one_is_closed() {
     assert_ne!(first.port(), second.port());
     let port = first.port();
     drop(first);
-    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    // Looked at for a while: a process another test starts at this moment
+    // holds a copy of the socket until it runs its program, and another
+    // test's listener may be given the port that is free again.
+    let until = Instant::now() + Duration::from_secs(20);
+    while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok() {
+        assert!(Instant::now() < until, "still open");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
