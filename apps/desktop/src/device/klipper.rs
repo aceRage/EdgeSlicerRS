@@ -42,6 +42,11 @@ pub struct Klipper {
 const U1_BED: f64 = 100.0;
 const U1_TOOLHEAD: f64 = 300.0;
 
+/// How long a home and a change of toolhead are waited for, as the U1's own
+/// page waits (its "Homing..." and "Extruder %d operating...").
+const WHILE_HOMING: Duration = Duration::from_secs(120);
+const WHILE_CHANGING: Duration = Duration::from_secs(60);
+
 fn number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite())
 }
@@ -62,7 +67,11 @@ impl Klipper {
     }
 
     fn post(&self, path: &str) -> Result<(), String> {
-        let answer = self.http.post_empty(path, Duration::from_secs(30))?;
+        self.post_within(path, Duration::from_secs(30))
+    }
+
+    fn post_within(&self, path: &str, within: Duration) -> Result<(), String> {
+        let answer = self.http.post_empty(path, within)?;
         if answer.ok() {
             Ok(())
         } else {
@@ -76,6 +85,14 @@ impl Klipper {
             "printer/gcode/script?script={}",
             encode(script, false)
         ))
+    }
+
+    /// The same for what takes the printer a while (`WHILE_HOMING`).
+    fn slow_script(&self, script: &str, within: Duration) -> Result<(), String> {
+        self.post_within(
+            &format!("printer/gcode/script?script={}", encode(script, false)),
+            within,
+        )
     }
 
     /// The objects this printer has.
@@ -230,6 +247,10 @@ impl Device for Klipper {
                 z_label: "Z".into(),
                 extrude: extruders > 0,
             }),
+            fine: self.u1,
+            // A film is played from the printer's own address.
+            timelapse: self.u1 && self.http.by_address_only().is_ok(),
+            tools: if self.u1 { extruders } else { 0 },
             slots: objects
                 .iter()
                 .any(|o| o == "print_task_config")
@@ -304,6 +325,10 @@ impl Device for Klipper {
                 .iter()
                 .map(|head| Slot {
                     can: None,
+                    // The field and its word are the U1's own page's, which
+                    // offers "Park Extruder" by them.
+                    held: s[moonraker::extruder_key(head.index).as_str()]["state"] == "ACTIVATE",
+                    edit: s["print_task_config"]["filament_edit"][head.index] == true,
                     name: format!("T{}", head.index + 1),
                     kind: head.filament_type.clone(),
                     color: head.color.clone(),
@@ -337,6 +362,10 @@ impl Device for Klipper {
             speed: number(&s["gcode_move"]["speed_factor"]).map(|f| (f * 100.0).round() as i64),
             light,
             homed: s["toolhead"]["homed_axes"].as_str().map(str::to_owned),
+            extruder: s["toolhead"]["extruder"]
+                .as_str()
+                .filter(|_| caps.tools > 1)
+                .map(str::to_owned),
             slots,
             withdraw: None,
             panels: serde_json::Value::Null,
@@ -401,7 +430,19 @@ impl Device for Klipper {
                     mm
                 ))
             }
-            Command::Home => self.script("G28"),
+            // `BackHomeActionType` of the U1's own page: "G28" and "G28 X Y".
+            Command::Home { xy } => {
+                self.slow_script(if *xy { "G28 X Y" } else { "G28" }, WHILE_HOMING)
+            }
+            // The same page's "Pick Extruder" and "Park Extruder".
+            Command::Tool { index, park } => self.slow_script(
+                &match (park, index) {
+                    (false, index) => format!("T{index} A0"),
+                    (true, 0) => "PARK_EXTRUDER".to_owned(),
+                    (true, index) => format!("PARK_EXTRUDER{index}"),
+                },
+                WHILE_CHANGING,
+            ),
             // As the U1's own page does it (the reference's bundled
             // `resources/web/flutter_web/main.18a21b35cff8a197.js`, its
             // extrude buttons: "M83", then `G1 E10 F300` / `G1 E-10 F300`,
@@ -410,7 +451,16 @@ impl Device for Klipper {
             // reference has no other Klipper page, so every Klipper gets
             // the U1's.
             Command::Extrude(mm) => self.script(&format!("M83\nG1 E{mm} F300")),
+            Command::Filament { index, filament } => self.script(&filament.script(*index)),
             Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
+        }
+    }
+
+    fn files(&self, kind: &str) -> Result<Vec<super::DeviceFile>, String> {
+        if self.u1 && kind == "timelapse" {
+            super::u1_timelapse::list(&self.http)
+        } else {
+            Err(tr(super::NOT_HERE))
         }
     }
 

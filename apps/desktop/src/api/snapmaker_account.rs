@@ -41,11 +41,11 @@ pub(super) const JSON: [&str; 4] = [
     "snapmaker_account_refresh",
 ];
 
-/// The token's id in `crate::secrets`. No serial begins with `@`.
 /// One of the account's printers, where a device is named: this and its
 /// `deviceId`.
 pub(super) const CLOUD: &str = "snapmaker:";
 
+/// The token's id in `crate::secrets`. No serial begins with `@`.
 const TOKEN_ID: &str = "@snapmaker-account";
 /// Who is signed in and the account's printers, without the token.
 pub(super) const FILE: &str = "snapmaker_account.json";

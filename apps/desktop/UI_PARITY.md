@@ -498,7 +498,7 @@ above the printer's limit is brought down to it, as the reference does.
 | Family | Reached by | Readings | Commands | Storage | Camera | Reference |
 | --- | --- | --- | --- | --- | --- | --- |
 | Bambu (UltraNet) | the bridge, `send_message_to_printer`; section 15's methods (proposed) | as the table above, and `upgrade_state` | pause, resume, stop, temperatures, fans, speed, lamp, jog, home, extrude; "Update firmware" (section 15) | list, delete (section 15) | frames as data (section 15) | the Bambu page itself |
-| Snapmaker U1 | Moonraker | state, file, percent, time left, layer, bed and four toolheads, part and cavity fans, speed, cavity LED, the filament loaded in each toolhead (`print_task_config`), homed axes | pause, resume, cancel, temperatures (bed 100, toolhead 300), fans, speed 50-150 %, LED, jog, home, extrude | Moonraker (as before) | its own firmware's (`camera.start_monitor`, the picture fetched by the session), else the webcam an extended firmware lists (camera-streamer's WebRTC page, or MJPEG); below, "The camera of a U1" | **beyond the reference** (its page is closed) |
+| Snapmaker U1 | Moonraker | state, file, percent, time left, layer, bed and four toolheads, part and cavity fans, speed, cavity LED, the filament loaded in each toolhead (`print_task_config`), which toolhead is picked up, homed axes, its time-lapses | pause, resume, cancel, temperatures (bed 100, toolhead 300), fans, speed 50-150 %, LED, jog (10, 1, 0.1 mm), home all or X and Y, extrude, pick up and park a toolhead, what a toolhead holds | Moonraker (as before) | its own firmware's (`camera.start_monitor`, the picture fetched by the session), else the webcam an extended firmware lists (camera-streamer's WebRTC page, or MJPEG); below, "The camera of a U1" | **beyond the reference** (its page is closed) |
 | Klipper (Moonraker) | Moonraker | what `printer/objects/list` holds: extruders, `heater_bed`, `heater_generic`, `fan`, `fan_generic`, `led`, `gcode_move`, `toolhead` | as the U1, limits from `configfile` | Moonraker | Moonraker's webcams (MJPEG, camera-streamer's WebRTC page) | **beyond the reference** (web view) |
 | OctoPrint | OctoPrint's REST API (`api/job`, `api/printer`, `api/printer/*`, `api/files`, `api/settings`) | state, file, percent, time left, tool and bed (and chamber) temperatures | pause, resume, cancel, temperatures, part fan (`M106`), feed rate 50-200 %, jog, home, extrude | `api/files` | `webcam.streamUrl` | **beyond the reference**, whose code has only `api/version` and the upload: OctoPrint's own published API |
 | Elegoo Centauri Carbon (SDCP) | its websocket | `ElegooSdcpMonitor.cpp`'s reading of command 0 | pause 129, resume 131, stop 130, fans and light 403 | list 258, delete 259, print 128 with the CANVAS start check (`ElegooSdcpFiles.cpp`), the CC1 only | command 386's URL | **beyond the reference** (web view and CANVAS card); its Storage is the reference's |
@@ -602,17 +602,37 @@ printers on 127.0.0.1. None was ever sent to a printer.
   to 20; below 170 °C the extruder asks the reference's question with
   "Still load" / "Still unload"; a jog on an axis not homed adds the
   RecenterDialog's sentence.
-- **A Snapmaker U1's page** has a layout of its own (`device.css` `.u1`),
-  with what the reference's bundled page has in Device: the camera and the
-  print first; the four toolheads, a card each (the filament's colour, type,
-  vendor and sub-type, the temperature and its target; the one in use framed
-  while a print runs or is paused, from Klipper's `toolhead.extruder`); then
-  "Control" (bed, fans, speed, lamp), the axes, and "Files", the four newest,
-  listed when "Status" is opened and when a print begins or ends. A file
-  picked there opens "Storage" on it, where it is printed or deleted.
-  Beside the camera from 1000 px of page, under it below that. The cards'
-  places are there before the readings, and nothing moves as they come. The
-  other families keep the template's layout.
+- **A Snapmaker U1's page** (`ui/device-u1.js`, `device-u1.css`) has the
+  panels, the kinds of icons and the controls of the reference's bundled one
+  (`resources/web/flutter_web/main.18a21b35cff8a197.js`), in the same places,
+  drawn anew in this app's look; no icon, picture or code of it is used.
+  "Camera": the live picture and the time-lapses. "Control": each toolhead's
+  and the bed's temperature, lamp, fans and speed, an icon each that opens its
+  setting; "Tool1" to "Tool4", 10, 1 and 0.1 mm, home, "Extruder", the round
+  pad ("XY" homes X and Y), "Heated Bed", "Pick Extruder" / "Park Extruder".
+  "Printing Task": state, the plate's picture, file, percent, layers, time
+  left, pause and stop; and the files, the 30 newest, one of which opens
+  "Storage", where it is printed or deleted. "Filament": the toolheads drawn,
+  with "Edit Filament". Two by two from 700 px of page, one under the other
+  below. The other families keep the template's layout.
+  *Sent as that page sends it* (`src/device/klipper.rs`, `u1_filament.rs`,
+  `u1_timelapse.rs`): `G91`, `G1 X0.1 F3600`; `G28 X Y`; `T<n> A0` to pick a
+  toolhead up and `PARK_EXTRUDER` (the first) or `PARK_EXTRUDER<n>` where its
+  `extruder<n>.state` is "ACTIVATE"; `SET_PRINT_FILAMENT_CONFIG
+  CONFIG_EXTRUDER='0' FILAMENT_TYPE= FILAMENT_SUBTYPE= FILAMENT_COLOR_RGBA=
+  SAVE='1' VENDOR=` with its own list of filaments and colours, where
+  `print_task_config.filament_edit` allows it (a spool the printer has read
+  is not changed); `camera.get_timelapse_instance` (`page_index`,
+  `page_rows`, `thumbnail_direct`), a film played from
+  `http://<printer>/server<video_local_url_suffix>` in a frame without
+  scripts. *Assumed, not tried on a printer*: that Moonraker's websocket takes
+  the time-lapse call, as with the camera (below). **differs**: every one of
+  them is asked first; a toolhead is not picked up, parked or given another
+  filament while a print is on the printer, paused too; the extruder's
+  question names the toolhead in use, which is the one these commands move
+  there too, whichever "Tool" is picked, and warns when that one is cold.
+  **not yet**: deleting and saving time-lapses, the "Top Cover" fans. "Print
+  Preferences" stand in "Send G-code to printer host" instead.
 - **Bambu with two extruders (H2D, H2D Pro, X2D, H2C) or a rack (H3C,
   P3C)**: "Left extruder" and "Right extruder" with a target each
   (`set_nozzle_temp`, refused in the reference's words where no hotend is
@@ -736,8 +756,7 @@ printers on 127.0.0.1. None was ever sent to a printer.
   `resume`, `cancel`; `SET_HEATER_TEMPERATURE HEATER= TARGET=`, `M106 S`,
   `SET_FAN_SPEED FAN= SPEED=`, `M220 S`, `SET_LED LED= WHITE=` (the fork's
   own); the moves as the U1's page writes them (`G91`, `G1 X.. F3600`, Z
-  `F1800`, `G90`), `G28`, `M83` / `G1 E.. F300` (the speed is this app's:
-  the page's is not readable from its bundle). The camera: the first
+  `F1800`, `G90`), `G28`, `M83` / `G1 E.. F300`. The camera: the first
   enabled webcam of `server/webcams/list` that is `mjpegstreamer*`, in a
   frame with no scripts, or `webrtc-camerastreamer` at `/webcam/webrtc`
   (the two the reference's phone hub plays, RemoteHub.cpp l.3840), whose

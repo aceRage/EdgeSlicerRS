@@ -114,7 +114,9 @@ impl Service {
 
     /// Whose token it is.
     pub fn user(&self, token: &str) -> Result<User, Trouble> {
-        let data = self.ask(&self.sites.lookup, Some(token), &Ask::Get)?;
+        let data = self
+            .ask(&self.sites.lookup, Some(token), &Ask::Get)
+            .map_err(|trouble| clean(trouble, token))?;
         // An answer without an account is a refusal (`read_account_answer`).
         User::read(&data).ok_or(Trouble::Ended)
     }

@@ -93,7 +93,7 @@ impl Http {
 
     /// Refused where the printer is reached by a way of its own: only
     /// [`CALLS`] go over it.
-    pub(super) fn by_address_only(&self) -> Result<(), String> {
+    pub(crate) fn by_address_only(&self) -> Result<(), String> {
         match self.way {
             Some(_) => Err(tr(NOT_HERE)),
             None => Ok(()),

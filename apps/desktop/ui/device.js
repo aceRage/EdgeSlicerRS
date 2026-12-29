@@ -5,6 +5,7 @@
 // Pause / Resume / Stop, the camera where the family's API gives a
 // stream, a page or frames, the temperatures, fans, speed and lamp, the axes and the
 // extruder, the AMS or the toolheads; and Bambu's "HMS" and "Update".
+// A Snapmaker U1's is drawn by device-u1.js.
 // Everything is drawn from what the session says the printer has; a
 // control it has not got is not drawn. Every command is asked first: the
 // session answers the question, the page shows it, and sends the command
@@ -54,14 +55,18 @@ function watchDevice(refresh = false) {
   const looking = () => state.tab === 'device' && hostsState.native && activeId() === project && onDevice().device === device;
   if (!looking()) {
     stopCamera();
+    closeU1Film();
     return;
   }
   // Opened again: the camera is tried again too.
   if (refresh) {
     liveCamera.failed = '';
-    newestFiles.of = null;
+    u1Files.of = null;
   }
-  if (hostsState.deviceTab !== 'status') stopCamera();
+  if (hostsState.deviceTab !== 'status') {
+    stopCamera();
+    closeU1Film();
+  }
   deviceState.timer = setTimeout(async () => {
     let answer;
     try {
@@ -81,6 +86,7 @@ function watchDevice(refresh = false) {
 function stopDevice() {
   clearTimeout(deviceState.timer);
   stopCamera();
+  closeU1Film();
 }
 
 // The camera is let go as soon as Status is not looked at: the frame is
@@ -194,27 +200,30 @@ function drawDevice(answer) {
   line.textContent = online ? [r.said, r.file].filter(Boolean).join(' · ') : answer.said;
   line.title = online ? (r.message || '') : (answer.error || '');
   $('device-native').classList.toggle('offline', !online);
-  $('device-native').classList.toggle('u1', isU1(caps));
-  drawProgress(caps, r, answer);
+  // A Snapmaker U1's page has a layout of its own (device-u1.js).
+  const u1 = isU1(caps);
+  $('device-native').classList.toggle('u1', u1);
+  $('dv-grid').hidden = u1;
+  $('u1').hidden = !u1;
+  placeCamera(u1 ? $('u1-live') : $('dv-camera-card'));
+  if (u1) drawU1(caps, r, answer);
+  else drawProgress(caps, r, answer);
   $('device-native').classList.toggle('waiting', !caps);
   if (!caps) {
-    // Where the camera of a U1 will be, so that nothing moves when it answers.
-    $('dv-camera-card').hidden = !isU1(caps);
-    $('device-native').classList.remove('no-camera');
-    if (isU1(caps)) cameraNote(answer.said);
-    $('dv-heads').hidden = true;
+    $('dv-camera-card').hidden = true;
+    if (u1) cameraNote(answer.said);
     return;
   }
-  drawHeaters(caps, r);
-  drawHeads(caps, r);
-  drawRack(r);
-  drawFans(caps, r);
-  drawSpeed(caps, r);
-  $('dv-light-row').hidden = !caps.light;
-  if (caps.light && document.activeElement !== $('dv-light')) $('dv-light').checked = Boolean(r && r.light);
-  drawAxes(caps, r);
-  drawSlots(caps, r);
-  drawFiles(caps, r);
+  if (!u1) {
+    drawHeaters(caps, r);
+    drawRack(r);
+    drawFans(caps, r);
+    drawSpeed(caps, r);
+    $('dv-light-row').hidden = !caps.light;
+    if (caps.light && document.activeElement !== $('dv-light')) $('dv-light').checked = Boolean(r && r.light);
+    drawAxes(caps, r);
+    drawSlots(caps, r);
+  }
   drawCamera(caps, r);
   drawHms(r);
   drawVersions(r);
@@ -273,14 +282,18 @@ function drawHeater(box, heater, r) {
   if (input && document.activeElement !== input) input.value = reading ? Math.round(reading.target) : '';
 }
 
-// A Snapmaker U1's page has a layout of its own (device.css `.u1`), known
-// from the connection before the printer has answered.
+// A Snapmaker U1, known from the connection before the printer has answered.
 const isU1 = (caps) => (caps ? caps.family === 'u1' : !isBambu() && hostsState.info?.route === 'snapmaker');
-const isToolhead = (caps, heater) => isU1(caps) && heater.id !== 'heater_bed';
+
+// The camera's frame stands in the page that is shown.
+function placeCamera(home) {
+  const picture = $('dv-picture');
+  if (picture.parentElement !== home) home.append(picture);
+}
 
 function drawHeaters(caps, r) {
   const box = $('dv-heaters');
-  const heaters = caps.heaters.filter((heater) => !isToolhead(caps, heater));
+  const { heaters } = caps;
   if (box.dataset.for !== JSON.stringify(heaters)) {
     box.dataset.for = JSON.stringify(heaters);
     box.replaceChildren(...heaters.map((heater) => el('div', { className: 'dv-row' },
@@ -288,101 +301,6 @@ function drawHeaters(caps, r) {
   }
   for (const heater of heaters) drawHeater(box, heater, r);
 }
-
-// A U1's toolheads: the cards stand as soon as the printer is known, and
-// only what is in them changes.
-function drawHeads(caps, r) {
-  const box = $('dv-heads');
-  const heads = caps.heaters.filter((heater) => isToolhead(caps, heater));
-  box.hidden = !heads.length;
-  box.setAttribute('aria-label', t('Toolheads'));
-  if (box.dataset.for !== JSON.stringify(heads)) {
-    box.dataset.for = JSON.stringify(heads);
-    box.replaceChildren(...heads.map((heater) => {
-      const card = el('section', { className: 'card dv-head' },
-        el('div', { className: 'dv-head-holds' },
-          el('span', { className: 'swatch' }),
-          el('h3', { className: 'caps', textContent: heater.label }),
-          el('span', { className: 'dv-head-type' })),
-        el('p', { className: 'quiet dv-head-detail' }),
-        el('div', { className: 'dv-head-temp' }, ...heaterControls(heater)));
-      card.dataset.head = heater.label;
-      return card;
-    }));
-  }
-  const slots = r ? r.slots.flatMap((group) => group.slots) : [];
-  for (const heater of heads) {
-    const card = box.querySelector(`[data-head="${heater.label}"]`);
-    const slot = slots.find((held) => held.name === heater.label);
-    const type = slot ? (slot.loaded ? slot.type || '?' : t('Empty')) : t('N/A');
-    const detail = slot && slot.loaded ? slot.detail : '';
-    card.classList.toggle('active', Boolean(slot && slot.active));
-    card.classList.toggle('empty', !(slot && slot.loaded));
-    card.title = [heater.label, type, detail].filter(Boolean).join(' ');
-    card.querySelector('.swatch').style.background = slot && slot.loaded ? slot.color : '';
-    card.querySelector('.dv-head-type').textContent = type;
-    card.querySelector('.dv-head-detail').textContent = detail;
-    drawHeater(box, heater, r);
-  }
-}
-
-// A U1's newest files, listed when Status is opened and when a print begins
-// or ends; the rest of the page does not wait for them.
-const newestFiles = { of: null, files: [], note: '' };
-
-function drawFiles(caps, r) {
-  const shown = isU1(caps) && !accountPrinter() && Boolean(hostsState.info && hostsState.info.storage);
-  $('dv-files-card').hidden = !shown;
-  if (!shown) return;
-  const on = onDevice();
-  const of = JSON.stringify([on.project, on.device, Boolean(r && ['printing', 'paused'].includes(r.state))]);
-  if (r && newestFiles.of !== of && hostsState.deviceTab === 'status') {
-    const other = !newestFiles.of || JSON.stringify(JSON.parse(newestFiles.of).slice(0, 2)) !== JSON.stringify(JSON.parse(of).slice(0, 2));
-    newestFiles.of = of;
-    if (other) Object.assign(newestFiles, { files: [], note: t('Loading...') });
-    readFiles(on, of);
-  }
-  renderNewest();
-}
-
-async function readFiles(on, of) {
-  let read;
-  try {
-    const { files } = await call('printer_files', on);
-    files.sort((a, b) => (b.modified || 0) - (a.modified || 0));
-    read = { files: files.slice(0, 4), note: files.length ? '' : t('There are no G-code files on the printer.') };
-  } catch (error) {
-    read = { files: [], note: `${t('The printer\'s files could not be listed.')}\n${error.message}` };
-  }
-  if (newestFiles.of !== of) return;
-  Object.assign(newestFiles, read);
-  renderNewest();
-}
-
-function renderNewest() {
-  const box = $('dv-files');
-  $('dv-files-note').textContent = newestFiles.note;
-  $('dv-files-note').hidden = !newestFiles.note;
-  const drawn = JSON.stringify(newestFiles.files);
-  if (box.dataset.for === drawn) return;
-  box.dataset.for = drawn;
-  box.replaceChildren(...newestFiles.files.map((file) => {
-    const button = el('button', { type: 'button', className: 'dv-file', title: file.name },
-      el('span', { className: 'dv-file-name', textContent: file.name }),
-      el('span', { className: 'quiet dv-file-more', textContent: [storageDuration(file.print_time), storageModified(file.modified)].filter(Boolean).join(' · ') }));
-    button.addEventListener('click', () => openStorage(file.name));
-    return button;
-  }));
-}
-
-// "Storage", with the file picked: printing and deleting it are there.
-function openStorage(name) {
-  if (name) storageSelected = name;
-  hostsState.deviceTab = 'storage';
-  showPrinterPage();
-}
-
-$('dv-files-all').addEventListener('click', () => openStorage(''));
 
 // A rack's nozzles (H3C, P3C, H2C): each with how warm it is, or what it is
 // where the printer tells no temperature, looked at only.
@@ -397,8 +315,7 @@ function drawRack(r) {
   })));
 }
 
-function drawFans(caps, r) {
-  const box = $('dv-fans');
+function drawFans(caps, r, box = $('dv-fans')) {
   if (box.dataset.for !== JSON.stringify(caps.fans)) {
     box.dataset.for = JSON.stringify(caps.fans);
     box.replaceChildren(...caps.fans.map((fan) => {
@@ -489,8 +406,7 @@ function drawAxes(caps, r) {
 }
 
 function drawSlots(caps, r) {
-  // A U1's toolheads have cards of their own.
-  const shown = caps.slots && !isU1(caps);
+  const shown = Boolean(caps.slots);
   $('dv-slots-card').hidden = !shown;
   drawWithdraw(r);
   drawPanels(r);
@@ -892,13 +808,15 @@ function drawCamera(caps, r) {
   const url = caps.camera && r && r.camera && framable(r.camera) ? r.camera : null;
   const kind = caps.camera_frames ? 'frames' : url;
   $('dv-camera-card').hidden = !(caps.camera_frames || unavailable || url);
-  $('device-native').classList.toggle('no-camera', $('dv-camera-card').hidden);
   if (unavailable) {
     stopCamera();
     cameraNote(unavailable);
+  } else if (isU1(caps) && u1Page.camera !== 'live') {
+    stopCamera();
+    cameraNote('');
   } else if (!kind || !r || document.hidden || hostsState.deviceTab !== 'status') {
     stopCamera();
-    cameraNote(r ? '' : t('Offline'));
+    cameraNote(r ? (isU1(caps) && !kind ? t('N/A') : '') : t('Offline'));
   } else if (liveCamera.failed) cameraNote(liveCamera.failed, true);
   else showCamera(kind, caps.camera_page);
 }

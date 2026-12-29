@@ -585,10 +585,13 @@ fn a_u1_of_the_account_is_read_and_told_as_one_on_the_local_network() {
     probe.call("print_host_set", host).unwrap();
     let mut here = probe.call("device_read", json!({})).unwrap();
     assert_eq!(here["printer"], "Near", "{here}");
-    // The camera is the printer's own page there, where it has one.
+    assert_eq!(here["caps"]["timelapse"], true, "{here}");
+    assert_eq!(there["caps"]["timelapse"], false, "{there}");
+    // The camera is the printer's own page there, where it has one; its
+    // films are played from its address.
     for read in [&mut here, &mut there] {
         read["printer"].take();
-        for camera in ["camera", "camera_page", "camera_frames"] {
+        for camera in ["camera", "camera_page", "camera_frames", "timelapse"] {
             read["caps"][camera].take();
         }
         read["reading"]["camera"].take();
