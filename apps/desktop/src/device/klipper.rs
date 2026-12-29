@@ -167,10 +167,14 @@ fn heater_label(object: &str, extruders: usize) -> String {
 impl Device for Klipper {
     fn caps(&self) -> Result<Caps, String> {
         let objects = self.objects()?;
-        let settings = self
-            .result("printer/objects/query?configfile=settings")
-            .map(|r| r["status"]["configfile"]["settings"].clone())
-            .unwrap_or(Value::Null);
+        // A U1's limits are known: its settings are long, and through the
+        // account they may not come at all.
+        let settings = match self.u1 {
+            true => Value::Null,
+            false => (self.result("printer/objects/query?configfile=settings"))
+                .map(|r| r["status"]["configfile"]["settings"].clone())
+                .unwrap_or(Value::Null),
+        };
         let extruders = objects
             .iter()
             .filter(|o| extruder_index(o).is_some())

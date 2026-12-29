@@ -17,7 +17,9 @@
 //! the broker's own, and the key stays in memory.
 //!
 //! The connection is made when a printer is asked something, and ended when
-//! none was asked for a while. When it breaks, whatever was still to be sent
+//! none was asked for a while. A printer that stays silent has the way to it
+//! opened anew (the page reconnects three times, 3 s apart, `checkAuth`
+//! before each). When it breaks, whatever was still to be sent
 //! is dropped with it, never sent later: a command the person was told had
 //! failed must not reach the printer afterwards.
 
@@ -108,9 +110,13 @@ pub struct Times {
     pub connect: Duration,
     /// A connection nobody asked anything over for this long is ended.
     pub unused: Duration,
-    /// Not tried again before this, once it broke or could not be made;
-    /// doubled each time in a row, eight times at most.
+    /// Not tried again before this, once it broke or could not be made:
+    /// half of it the first two times in a row, then doubled each time, up
+    /// to eight times.
     pub again: Duration,
+    /// How long a printer that has not answered yet on a connection is
+    /// waited for, when it is only asked what it has.
+    pub first: Duration,
 }
 
 impl Default for Times {
@@ -119,6 +125,7 @@ impl Default for Times {
             connect: Duration::from_secs(12),
             unused: Duration::from_secs(120),
             again: Duration::from_secs(4),
+            first: Duration::from_secs(6),
         }
     }
 }
@@ -171,6 +178,8 @@ struct Link {
     waiting: Mutex<HashMap<u64, mpsc::Sender<Value>>>,
     /// The serials whose answers are listened to; held while one is added.
     heard: Mutex<HashSet<String>>,
+    /// The serials that have answered.
+    answered: Mutex<HashSet<String>>,
     subscribed: Mutex<HashMap<u16, mpsc::Sender<bool>>>,
     /// By serial, how far the printer's clock is ahead of this one.
     ahead: Mutex<HashMap<String, i64>>,
@@ -194,6 +203,7 @@ impl Link {
             pass: pass.clone(),
             waiting: Mutex::default(),
             heard: Mutex::default(),
+            answered: Mutex::default(),
             subscribed: Mutex::default(),
             ahead: Mutex::default(),
             since: Instant::now(),
@@ -303,6 +313,7 @@ impl Link {
         let waiting = (answer["id"].as_u64()).and_then(|id| lock(&self.waiting).remove(&id));
         if let Some(waiting) = waiting {
             self.step.store(ANSWERED, Ordering::Release);
+            lock(&self.answered).insert(serial.to_owned());
             let _ = waiting.send(answer);
         }
     }
@@ -346,7 +357,10 @@ impl Link {
         until: Instant,
     ) -> Result<T, String> {
         // Broken before the question was put down: nobody would be told.
-        if self.wire.send(packet).is_err() || self.broken.load(Ordering::Acquire) {
+        if self.wire.send(packet).is_err() {
+            self.broken.store(true, Ordering::Release);
+        }
+        if self.broken.load(Ordering::Acquire) {
             return Err(self.broke());
         }
         (told.recv_timeout(until.saturating_duration_since(Instant::now()))).map_err(|error| {
@@ -369,6 +383,12 @@ impl Link {
         .into()
     }
 
+    /// Whether the printer has answered over this connection.
+    fn answers(&self, serial: &str) -> bool {
+        lock(&self.answered).contains(serial)
+    }
+
+    /// One question to a printer listened to already.
     fn ask(
         &self,
         serial: &str,
@@ -376,8 +396,6 @@ impl Link {
         params: &Value,
         until: Instant,
     ) -> Result<Value, String> {
-        *lock(&self.used) = Instant::now();
-        self.listen(serial, until)?;
         let id = next_id();
         let (tell, told) = mpsc::channel();
         lock(&self.waiting).insert(id, tell);
@@ -461,6 +479,9 @@ struct Standing {
     /// By serial, what the service said for this connection: a printer the
     /// broker is open to, or why it is not and when to ask again.
     allowed: HashMap<String, Result<(), (Instant, String)>>,
+    /// By serial, how often in a row a printer could not be opened or did
+    /// not answer.
+    tries: HashMap<String, u32>,
     /// Failures in a row, when it may be tried again, and the last reason.
     failed: u32,
     not_before: Option<Instant>,
@@ -529,9 +550,14 @@ impl Broker {
             now.allowed.clear();
             if !link.unused.load(Ordering::Acquire) {
                 // Another program of the account may have taken its place
-                // at the broker, and would again.
+                // at the broker, and would again: at once the first time
+                // only.
                 now.why = link.broke();
-                now.fail(self.times.again);
+                if now.failed == 0 {
+                    now.failed = 1;
+                } else {
+                    now.fail(self.times.again);
+                }
             }
         }
         match (&now.link, now.allowed.get(&printer.serial)) {
@@ -562,9 +588,7 @@ impl Broker {
             }
             // This printer only: the others may well be open.
             let why = now.said(trouble);
-            let until = Instant::now() + self.times.again * 4;
-            now.allowed
-                .insert(printer.serial.clone(), Err((until, why.clone())));
+            now.hold(&printer.serial, &why, self.times.again);
             return Err(why);
         }
         let link = match now.link.clone() {
@@ -581,9 +605,67 @@ impl Broker {
         now.allowed.insert(printer.serial.clone(), Ok(()));
         Ok(link)
     }
+
+    /// The person wants the printer now: no wait is kept to, and unless it
+    /// answered when last asked the way to it is opened anew.
+    pub fn afresh(&self, serial: &str) {
+        let mut now = lock(&self.now);
+        now.not_before = None;
+        let silent = now.tries.remove(serial).is_some();
+        if silent || !(now.link.as_ref()).is_some_and(|link| link.answers(serial)) {
+            now.reopen(serial);
+        }
+    }
+
+    /// The printer did not answer over `link`. The broker says nothing when
+    /// it does not pass a question on, so the way to it is opened anew: at
+    /// once where it has never answered, else the second time in a row. One
+    /// that stays silent is probably off, and is then asked less often.
+    fn silent(&self, link: &Arc<Link>, serial: &str, why: &str) {
+        let mut now = lock(&self.now);
+        if !(now.link.as_ref()).is_some_and(|stands| Arc::ptr_eq(stands, link)) {
+            return;
+        }
+        let tries = now.tries.entry(serial.to_owned()).or_default();
+        *tries += 1;
+        let tries = *tries;
+        if link.answers(serial) && tries < 2 {
+            return;
+        }
+        now.reopen(serial);
+        if tries > 3 {
+            let until = Instant::now() + self.times.again * 4;
+            (now.allowed).insert(serial.to_owned(), Err((until, why.to_owned())));
+        }
+    }
 }
 
 impl Standing {
+    /// The service is asked for the printer again and its answers are
+    /// listened to again, on another connection unless this one serves
+    /// another printer or somebody waits on it.
+    fn reopen(&mut self, serial: &str) {
+        self.allowed.remove(serial);
+        let Some(link) = &self.link else { return };
+        lock(&link.heard).remove(serial);
+        let others = lock(&link.answered).iter().any(|other| other != serial);
+        if !others && lock(&link.waiting).is_empty() {
+            link.wire.close();
+            self.link = None;
+            self.allowed.clear();
+        }
+    }
+
+    /// The service would not open the broker to the printer: when it is
+    /// asked again.
+    fn hold(&mut self, serial: &str, why: &str, again: Duration) {
+        let tries = self.tries.entry(serial.to_owned()).or_default();
+        *tries += 1;
+        let wait = if *tries > 2 { again * 4 } else { again / 2 };
+        let refused = Err((Instant::now() + wait, why.to_owned()));
+        self.allowed.insert(serial.to_owned(), refused);
+    }
+
     /// Another pass from the service.
     fn ask_pass(&mut self, source: &Source, again: Duration) -> Result<Pass, String> {
         match source() {
@@ -620,7 +702,10 @@ impl Standing {
     }
 
     fn fail(&mut self, again: Duration) {
-        let wait = again * 2u32.pow(self.failed.min(3));
+        let wait = match self.failed {
+            0 | 1 => again / 2,
+            failed => again * 2u32.pow((failed - 2).min(3)),
+        };
         self.failed += 1;
         self.not_before = Some(Instant::now() + wait);
     }
@@ -636,14 +721,39 @@ pub struct Printer {
 
 impl Way for Printer {
     fn ask(&self, method: &str, params: &Value, within: Duration) -> Result<Value, Failure> {
-        let link = self.broker.link(self).map_err(Failure::Error)?;
-        let until = Instant::now() + within;
-        let answer = link
-            .ask(&self.serial, method, params, until)
-            .map_err(Failure::Error)?;
-        if link.since.elapsed() > STEADY {
-            // It holds: the next break is the first in a row.
-            lock(&self.broker.now).failed = 0;
+        let mut link = self.broker.link(self).map_err(Failure::Error)?;
+        let first = self.broker.times.first;
+        loop {
+            *lock(&link.used) = Instant::now();
+            let Err(why) = link.listen(&self.serial, Instant::now() + within.min(first)) else {
+                break;
+            };
+            if !link.broken.load(Ordering::Acquire) {
+                self.broker.silent(&link, &self.serial, &why);
+                return Err(Failure::Error(why));
+            }
+            // Nothing was asked yet: once more on another connection, as
+            // often as the broker lets it be tried at once.
+            link = self.broker.link(self).map_err(Failure::Error)?;
+        }
+        let looks = method.starts_with("printer.objects.") && !link.answers(&self.serial);
+        let within = if looks { within.min(first) } else { within };
+        let answer = match link.ask(&self.serial, method, params, Instant::now() + within) {
+            Ok(answer) => answer,
+            Err(why) => {
+                if !link.broken.load(Ordering::Acquire) {
+                    self.broker.silent(&link, &self.serial, &why);
+                }
+                return Err(Failure::Error(why));
+            }
+        };
+        {
+            let mut now = lock(&self.broker.now);
+            now.tries.remove(&self.serial);
+            if link.since.elapsed() > STEADY {
+                // It holds: the next break is the first in a row.
+                now.failed = 0;
+            }
         }
         if let Some(error) = answer.get("error").filter(|error| !error.is_null()) {
             return Err(Failure::of(error));
