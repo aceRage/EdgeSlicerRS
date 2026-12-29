@@ -175,8 +175,17 @@ fn device(mock: &Mock, links: &Arc<Links>, key: Option<&str>) -> Cc2 {
         apikey: key.map(str::to_owned),
         ..Connection::default()
     };
-    let mut made = Cc2::new(&connection, Timeouts::default(), links.clone()).unwrap();
+    let mut made = Cc2::new(
+        &connection,
+        Timeouts::default(),
+        links.clone(),
+        Arc::default(),
+    )
+    .unwrap();
     made.reach.port = mock.port;
+    // Nothing of the network is asked.
+    made.reach.find = 1;
+    made.video_port = 1;
     made
 }
 
@@ -336,4 +345,84 @@ fn a_refusal_is_said_without_the_code() {
         again.link.look(&again.reach);
         p.methods.contains(&1002)
     });
+}
+
+#[test]
+fn a_firmware_without_the_address_says_its_serial_to_a_search() {
+    let mock = Mock::start("right", printing());
+    mock.printer.lock().unwrap().no_info = true;
+    let search = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = search.local_addr().unwrap().port();
+    let answers = std::thread::spawn(move || {
+        let mut bytes = [0; 200];
+        // The first is lost: it is asked again.
+        search.recv_from(&mut bytes).unwrap();
+        let (length, from) = search.recv_from(&mut bytes).unwrap();
+        let asked: Value = serde_json::from_slice(&bytes[..length]).unwrap();
+        let said = json!({ "id": 0, "result": { "sn": super::super::cc2_mock::SERIAL } });
+        search.send_to(said.to_string().as_bytes(), from).unwrap();
+        asked
+    });
+    // Longer than the lost one is waited for.
+    let mut links = Links::default();
+    links.timing = Timing {
+        keep: Duration::from_secs(5),
+        ..quick()
+    };
+    let links = Arc::new(links);
+    let mut device = device(&mock, &links, Some("right"));
+    device.reach.find = port;
+    device.caps().unwrap();
+    assert_eq!(answers.join().unwrap(), json!({ "id": 0, "method": 7000 }));
+}
+
+#[test]
+fn the_camera_is_read_at_its_own_address_or_where_the_printer_says() {
+    use crate::hosts::mock::{Stream, Video};
+    use std::sync::atomic::Ordering;
+    let picture = |device: &Cc2| loop {
+        match device.camera("frame", &json!({})) {
+            Ok(frame) if frame["picture"].is_null() => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => return other.map(drop),
+        }
+    };
+    let mock = Mock::start("right", printing());
+    let links = links();
+    let stream = Stream::start(Video::Plays);
+    let mut one = device(&mock, &links, Some("right"));
+    one.video_port = stream.port;
+    assert!(one.caps().unwrap().camera_frames);
+    one.camera("start", &Value::Null).unwrap();
+    picture(&one).unwrap();
+    // The printer was not asked, and its one place is given back.
+    assert!(!mock.printer.lock().unwrap().methods.contains(&1042));
+    one.camera("stop", &Value::Null).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while stream.open.load(Ordering::SeqCst) > 0 {
+        assert!(Instant::now() < end, "it stays open");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Nothing there: method 1042 says where it is.
+    let two = device(&mock, &links, Some("right"));
+    two.caps().unwrap();
+    mock.printer.lock().unwrap().video = format!("http://127.0.0.1:{}/?action=stream", stream.port);
+    two.camera("start", &Value::Null).unwrap();
+    picture(&two).unwrap();
+    assert!(mock.printer.lock().unwrap().methods.contains(&1042));
+
+    // Nor there.
+    let three = device(&mock, &links, Some("right"));
+    three.caps().unwrap();
+    mock.printer.lock().unwrap().video = String::new();
+    three.camera("start", &Value::Null).unwrap();
+    let why = picture(&three).unwrap_err();
+    assert!(why.starts_with("Can't read the printer's camera."), "{why}");
+
+    // One that says it has none is offered none.
+    let mut status = printing();
+    status["external_device"] = json!({ "camera": false });
+    assert!(!caps_of(&status).camera_frames);
 }

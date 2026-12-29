@@ -35,6 +35,10 @@ pub struct Printer {
     pub beats: usize,
     pub open: usize,
     pub most: usize,
+    /// Its firmware has no `/system/info`: 404.
+    pub no_info: bool,
+    /// What 1042 says of the camera.
+    pub video: String,
     /// Breaks the connections there are.
     pub cut: bool,
 }
@@ -59,12 +63,20 @@ impl Mock {
             beats: 0,
             open: 0,
             most: 0,
+            no_info: false,
+            video: String::new(),
             cut: false,
         }));
         let seen = printer.clone();
         let http = mock::Printer::start(
             Box::new(move |got: &mock::Got, _: &[mock::Got]| {
-                let code = seen.lock().unwrap().code;
+                let (code, none) = {
+                    let printer = seen.lock().unwrap();
+                    (printer.code, printer.no_info)
+                };
+                if none {
+                    return (404, "Not Found".into());
+                }
                 let answer = if got.url == format!("/system/info?X-Token={code}") {
                     json!({ "error_code": 0, "system_info": { "sn": SERIAL } })
                 } else {
@@ -170,6 +182,7 @@ fn serve(mut socket: TcpStream, printer: &Mutex<Printer>) -> Option<()> {
                     let mut result = match method {
                         1002 => printer.status.clone(),
                         2005 => json!({ "canvas_info": printer.canvas }),
+                        1042 => json!({ "url": printer.video }),
                         _ => json!({}),
                     };
                     result["error_code"] = match method {

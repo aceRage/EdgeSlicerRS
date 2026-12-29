@@ -144,9 +144,14 @@ impl Devices {
                     http: Http::new(&connection, timeouts)?,
                 }),
             },
-            "elegoolink" if hosts::elegoo::is_cc2(&connection.printer_model) => Box::new(
-                device::cc2::Cc2::new(&connection, timeouts, self.cc2.clone())?,
-            ),
+            "elegoolink" if hosts::elegoo::is_cc2(&connection.printer_model) => {
+                Box::new(device::cc2::Cc2::new(
+                    &connection,
+                    timeouts,
+                    self.cc2.clone(),
+                    self.relays.clone(),
+                )?)
+            }
             "elegoolink" => Box::new(device::sdcp::Sdcp {
                 link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
                 relays: self.relays.clone(),

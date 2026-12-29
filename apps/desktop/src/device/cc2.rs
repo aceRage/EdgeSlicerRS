@@ -5,9 +5,16 @@
 //! Pause, stop and resume are all it is told. The temperatures, the fans
 //! and the light are readings only, as there: elegoo-link names methods
 //! for them and leaves them commented out. The print's speed is not read
-//! there either, so none is shown. It has no camera there: the reference's
-//! relay is the first Carbon's, and leaves this one out
-//! (GUI/ElegooCamRelay.hpp `is_cc2_name`).
+//! there either, so none is shown.
+//!
+//! The camera is an addition: the reference's relay is the first Carbon's
+//! and leaves this one out (GUI/ElegooCamRelay.hpp `is_cc2_name`). The
+//! printer serves JPEGs at port 8080, whatever the path, to anyone on the
+//! network, and may let only one viewer in; method 1042 says the address,
+//! which some firmware does not answer, so it is asked only where the
+//! address alone gives nothing. From what others wrote down of the printer
+//! (danielcherubini/elegoo-homeassistant docs/CC2_PROTOCOL.md,
+//! xz0609/ECC2-MQTT-API); elegoo-link names the method commented out.
 //!
 //! None of it was tried on a real one, by the reference or here; `RESUME`
 //! is the least sure, since elegoo-link lists the method commented out.
@@ -19,12 +26,13 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub use super::cc2_link::Links;
 use super::{
     Caps, Command, Device, FanCap, Heater, HeaterCap, Reading,
-    cc2_link::{Link, Reach, Seen},
+    cc2_link::{FIND_PORT, Link, Reach, Seen},
+    elegoo_camera::{Failed, Relays, Source, Target},
 };
 use crate::{
     api::i18n::{fill, tr},
@@ -36,6 +44,11 @@ const PORT: u16 = 1883;
 /// The access code it comes with (`DEFAULT_TOKEN`), meant where the
 /// device has no key.
 const FACTORY: &str = "123456";
+
+/// Its camera's stream, and the method that says where it is.
+const VIDEO_PORT: u16 = 8080;
+const VIDEO_PATH: &str = "/?action=stream";
+const VIDEO: i64 = 1042;
 
 const PAUSE: i64 = 1021;
 const STOP: i64 = 1022;
@@ -55,6 +68,9 @@ pub(crate) static TEST_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::A
 pub struct Cc2 {
     reach: Reach,
     link: Arc<Link>,
+    /// The cameras being read (`elegoo_camera`).
+    relays: Arc<Relays>,
+    video_port: u16,
 }
 
 /// `cs_num_at`: a number, or one written as text.
@@ -161,6 +177,8 @@ pub fn caps_of(status: &Value) -> Caps {
             .collect(),
         light: number(&status["led"]["status"]).map(|_| "led".into()),
         light_shown_only: true,
+        // Said to be there or not (elegoo-link's `cameraConnected`).
+        camera_frames: status["external_device"]["camera"].as_bool() != Some(false),
         slots: Some("canvas"),
         ..Caps::default()
     }
@@ -239,6 +257,7 @@ impl Cc2 {
         connection: &Connection,
         timeouts: Timeouts,
         links: Arc<Links>,
+        relays: Arc<Relays>,
     ) -> Result<Self, String> {
         let code = connection.apikey.as_deref().unwrap_or_default().trim();
         let code = if code.is_empty() { FACTORY } else { code }.to_owned();
@@ -262,10 +281,16 @@ impl Cc2 {
         let reach = Reach {
             http: Http::new(&asked, timeouts)?,
             port,
+            find: FIND_PORT,
             code,
         };
         let link = links.to(&reach);
-        Ok(Self { reach, link })
+        Ok(Self {
+            reach,
+            link,
+            relays,
+            video_port: VIDEO_PORT,
+        })
     }
 }
 
@@ -276,6 +301,34 @@ impl Device for Cc2 {
 
     fn read(&self, caps: &Caps) -> Result<Reading, String> {
         Ok(reading_of(self.link.see(&self.reach)?, caps))
+    }
+
+    /// The camera (`elegoo_camera`).
+    fn camera(&self, action: &str, args: &Value) -> Result<Value, String> {
+        let host = &self.reach.http.address.host;
+        match action {
+            "start" => {
+                let (link, reach) = (self.link.clone(), self.reach.clone());
+                Ok(self.relays.start(Source {
+                    target: Target {
+                        host: host.clone(),
+                        port: self.video_port,
+                        path: VIDEO_PATH.into(),
+                    },
+                    viewers: None,
+                    turn_on: Box::new(move || {
+                        let answer = link.ask(&reach, VIDEO).map_err(|_| Failed::Other)?;
+                        Ok(answer["url"].as_str().map(str::to_owned))
+                    }),
+                }))
+            }
+            "frame" => self.relays.frame(host, args["after"].as_u64()),
+            "stop" => {
+                self.relays.stop(host);
+                Ok(json!({}))
+            }
+            _ => Err(tr(super::NOT_HERE)),
+        }
     }
 
     fn command(&self, _caps: &Caps, command: &Command) -> Result<(), String> {

@@ -1105,7 +1105,9 @@ fn play(
         Video::Enabled => b"GET /none ",
         _ => b"GET /video HTTP/1.0\r\n",
     };
-    if !asked.starts_with(wanted) {
+    // A Centauri Carbon 2's.
+    let second = !matches!(video, Video::Enabled) && asked.starts_with(b"GET /?action=stream ");
+    if !asked.starts_with(wanted) && !second {
         return socket.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
     }
     socket.write_all(

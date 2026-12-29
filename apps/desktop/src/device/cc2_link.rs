@@ -18,12 +18,15 @@
 //!   questions, and longer than "Printers" waits between two of its own.
 //! - It also looks in on a printer nobody looks at, every 5 minutes, for
 //!   its phone hub and notifications. There are none here.
+//! - Where the address has no serial to give (firmware 02.01.01.07 is said
+//!   to answer 404), the printer is asked for it by the datagram that
+//!   elegoo-link finds printers with. The reference gives up there.
 //! - It does not ask the firmware's version (1001), which is not shown.
 
 use std::{
     collections::{HashMap, VecDeque},
     io::{self, Read, Write},
-    net::{Shutdown, TcpStream, ToSocketAddrs},
+    net::{Shutdown, TcpStream, ToSocketAddrs, UdpSocket},
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
@@ -41,6 +44,12 @@ const USER: &str = "elegoo";
 const STATUS: i64 = 1002;
 const CANVAS: i64 = 2005;
 const CHANGED: i64 = 6000;
+
+/// Where printers answer elegoo-link's search, and its question
+/// (elegoo_fdm_cc2_discovery_strategy.cpp).
+pub const FIND_PORT: u16 = 52700;
+const FIND: i64 = 7000;
+const FOUND: Duration = Duration::from_secs(1);
 
 const REACH: Duration = Duration::from_secs(4);
 const REGISTER: Duration = Duration::from_secs(3);
@@ -93,6 +102,8 @@ impl Default for Timing {
 pub struct Reach {
     pub http: Http,
     pub port: u16,
+    /// [`FIND_PORT`], but in the tests.
+    pub find: u16,
     pub code: String,
 }
 
@@ -188,25 +199,61 @@ fn serial(reach: &Reach) -> Result<String, String> {
     if matches!(answer.status, 401 | 403) {
         return Err(tr(REFUSED));
     }
-    let strange = || tr("The printer's answer could not be read.");
-    let body = answer.json().ok_or_else(strange)?;
+    let body = answer.json().unwrap_or_default();
     match body["error_code"].as_i64() {
-        Some(0) => {}
+        Some(0) | None => {}
         code => return Err(error_text(code)),
     }
-    let sn = body["system_info"]["sn"]
-        .as_str()
-        .unwrap_or_default()
-        .trim();
-    // It goes into the topics: nothing that means something there.
-    if sn.is_empty()
-        || !sn
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    {
-        return Err(strange());
+    usable(&body["system_info"]["sn"])
+        .or_else(|| found(reach))
+        .ok_or_else(|| tr("The printer's answer could not be read."))
+}
+
+/// A serial that can stand in the topics: nothing that means something
+/// there.
+fn usable(sn: &Value) -> Option<String> {
+    let sn = sn.as_str()?.trim();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    (!sn.is_empty() && sn.chars().all(plain)).then(|| sn.to_owned())
+}
+
+/// The serial as this one printer says it to a search, asked twice since a
+/// datagram may be lost. No other address is asked, or believed.
+fn found(reach: &Reach) -> Option<String> {
+    let printer = (reach.http.address.host.as_str(), reach.find)
+        .to_socket_addrs()
+        .ok()?
+        .next()?;
+    let own = if printer.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let socket = UdpSocket::bind(own).ok()?;
+    let question = json!({ "id": 0, "method": FIND }).to_string();
+    let mut bytes = [0; 4096];
+    for _ in 0..2 {
+        socket.send_to(question.as_bytes(), printer).ok()?;
+        let until = Instant::now() + FOUND;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            socket.set_read_timeout(Some(left)).ok()?;
+            let Ok((length, from)) = socket.recv_from(&mut bytes) else {
+                break;
+            };
+            if from.ip() != printer.ip() {
+                continue;
+            }
+            let answer: Value = serde_json::from_slice(&bytes[..length]).unwrap_or_default();
+            if let Some(sn) = usable(&answer["result"]["sn"]) {
+                return Some(sn);
+            }
+        }
     }
-    Ok(sn.to_owned())
+    None
 }
 
 /// MQTT over a plain socket, on the local network; one thread's.
@@ -347,7 +394,7 @@ struct State {
     status: Status,
     units: Units,
     told: Vec<Told>,
-    answers: HashMap<u64, Result<(), String>>,
+    answers: HashMap<u64, Result<Value, String>>,
     count: u64,
 }
 
@@ -425,6 +472,11 @@ impl Link {
 
     /// A command, sent once and never again by itself, and its answer.
     pub fn tell(self: &Arc<Self>, reach: &Reach, method: i64) -> Result<(), String> {
+        self.ask(reach, method).map(drop)
+    }
+
+    /// The same, with what the answer says ("result").
+    pub fn ask(self: &Arc<Self>, reach: &Reach, method: i64) -> Result<Value, String> {
         self.demand(reach);
         let until = Instant::now() + COMMAND;
         let mut state = self.lock();
@@ -583,7 +635,7 @@ impl Link {
                     let code = result["error_code"].as_i64();
                     if let Some(command) = pending.remove(&id) {
                         let answer = match code {
-                            Some(0) => Ok(()),
+                            Some(0) => Ok(result.clone()),
                             code => Err(error_text(code)),
                         };
                         self.lock().answers.insert(command, answer);

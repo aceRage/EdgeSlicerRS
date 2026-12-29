@@ -541,6 +541,7 @@ Extruder operation
 Power-loss recovery
 The printer reports an emergency stop.
 The printer reports exception %s.
+Can't read the printer's camera. Check that the printer is on and on this network, and close other programs that show its camera: it may let only one in.
 The printer does not answer.
 The printer refused the access code.
 The printer has too many connections open. Close the other programs connected to it (the Elegoo app, ElegooSlicer, its web page) and try again.
