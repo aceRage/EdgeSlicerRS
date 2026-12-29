@@ -262,7 +262,7 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
         (
             "serial",
             "01P00A12",
-            "The serial number is fifteen characters.",
+            "The serial number is 15 or 18 characters.",
         ),
         ("name", " ", "The name field is not allowed to be empty."),
         ("model", "XX9", "That printer model is not known."),
@@ -271,6 +271,16 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
         args[key] = json!(value);
         assert_eq!(probe.refused("bambu_printer_add", args), said);
     }
+    // An A2L's serial is three characters longer.
+    let mut long = base.clone();
+    long["serial"] = json!("26A00A000000000142");
+    long["model"] = json!("N9");
+    let added = probe.ask("bambu_printer_add", long);
+    assert_eq!(added["selected"], "26A00A000000000142");
+    probe.ask(
+        "bambu_printer_remove",
+        json!({ "dev_id": "26A00A000000000142" }),
+    );
     let printers = probe.add_printer(CODE);
     assert_eq!(
         printers["printers"][0]["dev_id"], SERIAL,
@@ -1450,5 +1460,6 @@ fn printers_on_the_network_are_listed_and_followed_to_a_new_address() {
     assert_eq!(listed["nearby"], json!([]));
     assert_eq!(listed["printers"][0]["ip"], "127.0.0.1");
     assert_eq!(listed["printers"][0]["name"], "Mine");
+    assert_eq!(listed["printers"][0]["heard"], true, "its dot");
     probe.never_said_a_code();
 }

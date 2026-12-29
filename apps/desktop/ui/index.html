@@ -345,17 +345,30 @@
   <!-- Device: the printer of the project shown. With a connection, the printer's own page in a frame
        of its own (hosts.js), and its files; without one, what the preset says of it. -->
   <section id="device" role="tabpanel" hidden>
-    <!-- A Bambu Lab printer on the LAN, through the UltraNet bridge (bambu.js): which printer, its
-         session, the bridge's state. Its page is the Device page below (device.js). -->
-    <div id="device-bambu" hidden>
-      <div class="bambu-head">
-        <label for="bambu-printer" class="colon">Printer</label>
-        <select id="bambu-printer"></select>
-        <button type="button" id="bambu-add" title="Connect the printer using IP and access code">Add</button>
-        <button type="button" id="bambu-remove">Remove</button>
-        <button type="button" id="bambu-connect">Connect</button>
+    <!-- A Bambu Lab printer on the LAN, through the UltraNet bridge (bambu.js), at the page's left as the
+         reference's side bar with its machine list (SelectMachinePop.cpp): the account
+         (ULTRANET_BRIDGE.md section 16; MainFrame.cpp's Account menu), "My Device", "Other Device", the
+         session and the bridge's state. The printer's page beside it is device.js's. -->
+    <aside id="device-bambu" aria-label="Printers" hidden>
+      <section id="bambu-account" aria-label="Bambu Lab account" hidden>
+        <button type="button" id="bambu-account-who" class="account-who" aria-haspopup="menu" hidden></button>
+        <button type="button" id="bambu-sign-in" title="Sign in to your Bambu Lab account to see your cloud printers">Log in to Bambu Account...</button>
+        <p id="bambu-account-said" role="status" hidden></p>
+      </section>
+      <section aria-labelledby="bambu-mine-name">
+        <h3 id="bambu-mine-name" class="caps">My Device</h3>
+        <ul id="bambu-mine" class="bambu-list"></ul>
+        <p id="bambu-none" class="quiet" hidden>No available printers</p>
+      </section>
+      <div class="bambu-session">
         <span id="bambu-session" class="quiet" role="status"></span>
+        <button type="button" id="bambu-connect">Connect</button>
       </div>
+      <section id="bambu-nearby" aria-labelledby="bambu-nearby-name" hidden>
+        <h3 id="bambu-nearby-name" class="caps">Other Device</h3>
+        <ul id="bambu-nearby-list" class="bambu-list"></ul>
+      </section>
+      <button type="button" id="bambu-add" title="Connect the printer using IP and access code">Bind with Access Code</button>
       <div id="bambu-bridge" class="bambu-note" hidden>
         <p id="bambu-bridge-text"></p>
         <button type="button" id="bambu-retry">Retry</button>
@@ -364,24 +377,7 @@
       <div id="bambu-secrets" class="bambu-note" role="status" hidden>
         <p id="bambu-secrets-text"></p>
       </div>
-      <p id="bambu-none" class="quiet" hidden>No available printers</p>
-      <!-- "Other Device" (SelectMachinePop.cpp): the printers heard of on the local network. -->
-      <section id="bambu-nearby" class="bambu-account" aria-labelledby="bambu-nearby-name" hidden>
-        <h3 id="bambu-nearby-name" class="caps">Other Device</h3>
-        <ul id="bambu-nearby-list" class="bambu-account-list"></ul>
-      </section>
-      <!-- The Bambu Lab account (ULTRANET_BRIDGE.md section 16; MainFrame.cpp's Account menu): who is
-           signed in, a button with the account's menu, or "Log in", and the account's printers without their
-           codes. Its page opens in a window of its own. -->
-      <section id="bambu-account" class="bambu-account" aria-label="Bambu Lab account" hidden>
-        <div class="bambu-account-head">
-          <button type="button" id="bambu-account-who" class="account-who" aria-haspopup="menu" hidden></button>
-          <button type="button" id="bambu-sign-in" title="Sign in to your Bambu Lab account to see your cloud printers">Log in to Bambu Account...</button>
-        </div>
-        <p id="bambu-account-said" role="status" hidden></p>
-        <ul id="bambu-account-printers" class="bambu-account-list" hidden></ul>
-      </section>
-    </div>
+    </aside>
     <!-- The Snapmaker account and its U1s, for a project on a U1 (snapmaker.js draws it). -->
     <section id="snapmaker-account" class="bambu-account" aria-label="Snapmaker account" hidden></section>
     <div id="device-bar" hidden>
@@ -1110,12 +1106,13 @@
     </ol>
     <div class="card">
       <div class="card-row"><label for="bambu-ip">IP</label><span class="host-field"><input id="bambu-ip" type="text" autocomplete="off" spellcheck="false" inputmode="decimal"></span></div>
-      <div class="card-row"><label for="bambu-code">Access Code</label><span class="host-field"><input id="bambu-code" type="password" autocomplete="off" spellcheck="false" maxlength="8"></span></div>
-      <div class="card-row"><label for="bambu-sn">SN</label><span class="host-field"><input id="bambu-sn" type="text" autocomplete="off" spellcheck="false" maxlength="15"></span></div>
+      <div class="card-row"><label for="bambu-code">Access Code</label><span class="host-field"><input id="bambu-code" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></span></div>
+      <div class="card-row"><label for="bambu-sn">SN</label><span class="host-field"><input id="bambu-sn" type="text" autocomplete="off" spellcheck="false" maxlength="32"></span></div>
       <div class="card-row"><label for="bambu-model">Printer model</label><select id="bambu-model"></select></div>
       <div class="card-row"><label for="bambu-name">Printer name</label><span class="host-field"><input id="bambu-name" type="text" autocomplete="off" spellcheck="false"></span></div>
     </div>
     <p class="quiet">Where to find your printer's IP and Access Code?</p>
+    <p id="bambu-add-why" class="quiet" role="status" hidden></p>
     <p id="bambu-add-result" role="status" hidden></p>
     <div class="row end">
       <button type="submit" value="ok" class="primary" id="bambu-add-ok" disabled>Connect</button>
