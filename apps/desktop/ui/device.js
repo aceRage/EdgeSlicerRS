@@ -4,7 +4,10 @@
 // on the Bambu monitor's layout (StatusPanel.cpp): "Printing Progress" with
 // Pause / Resume / Stop, the camera where the family's API gives a
 // stream, a page or frames, the temperatures, fans, speed and lamp, the axes and the
-// extruder, the AMS or the toolheads; and Bambu's "HMS" and "Update".
+// extruder, the AMS or the toolheads; and Bambu's "HMS".
+// **Differs**: the reference has "Update" beside it (UpgradePanel.cpp), the
+// versions of the printer's parts and its firmware update: left out, these
+// are done on the printer.
 // A Snapmaker U1's is drawn by device-u1.js.
 // Everything is drawn from what the session says the printer has; a
 // control it has not got is not drawn. Every command is asked first: the
@@ -283,8 +286,6 @@ function drawDevice(answer) {
   }
   drawCamera(caps, r);
   drawHms(r);
-  drawVersions(r);
-  drawUpdate(caps, r);
   for (const control of $('device-native').querySelectorAll('.dv-control')) control.disabled = !online || deviceState.busy;
 }
 
@@ -620,7 +621,7 @@ function drawSlots(caps, r) {
     const units = groups.map((group) => {
       // The slot that is printed from, its filament led out of the unit.
       const fed = group.slots.find((slot) => slot.active && slot.loaded);
-      const unit = el('div', { className: `dv-unit${fed ? ' fed' : ''}` },
+      const unit = el('div', { className: `dv-unit${fed ? ' fed' : ''}${group.slots.length > 8 ? ' many' : ''}` },
         el('div', { className: 'dv-unit-head' },
           el('span', { className: 'dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }), ...airOf(r, group)),
         el('div', { className: 'dv-cans' }, ...group.slots.map(slotTile)));
@@ -1049,41 +1050,6 @@ function drawHms(r) {
     el('span', { className: 'quiet num', textContent: `${item.module} ${item.code}` })))
     : [el('p', { className: 'quiet', textContent: t('N/A') })]));
 }
-
-function drawVersions(r) {
-  const rows = [];
-  for (const v of (r ? r.versions : [])) {
-    rows.push(el('dt', { textContent: v.name }), el('dd', { className: 'num', textContent: `${t('Version:')} ${v.sw || t('N/A')}${v.sn ? `  ${t('Serial:')} ${v.sn}` : ''}` }));
-  }
-  $('dv-versions').replaceChildren(...(rows.length ? rows : [el('dt', { textContent: t('N/A') })]));
-}
-
-// "Update firmware" (UpgradePanel.cpp `show_status`): offered when the
-// printer says it found a newer firmware, with the versions; the state of
-// an update under way; or why it cannot be had from here.
-function drawUpdate(caps, r) {
-  const up = r ? r.update : null;
-  const button = $('dv-update-btn');
-  const unavailable = caps.unavailable && caps.unavailable.update;
-  button.hidden = !caps.update;
-  let line = '';
-  if (unavailable) line = unavailable;
-  else if (!caps.update) line = '';
-  else if (!up || up.state === 0 || up.state === null) line = t('N/A');
-  else if (up.state === 1) {
-    line = up.versions.length
-      ? up.versions.map((v) => `${v.module}: ${v.now} → ${v.new}`).join('\n')
-      : `ota: → ${up.version}`;
-  } else if (up.state === 2) line = `${t('Updating')} ${up.progress ? `${up.progress}%` : ''}`.trim();
-  else if (up.state === 3) line = up.status === 'UPGRADE_FAIL' ? t('Update failed') : t('Update successful');
-  $('dv-update-line').textContent = line;
-  const running = r && ['printing', 'paused', 'preparing'].includes(r.state);
-  button.dataset.version = up && up.state === 1 ? up.version : '';
-  button.disabled = deviceState.busy || !r || running || !(up && up.state === 1 && up.version);
-  button.title = running ? t('The printer is printing: its firmware cannot be updated now.') : '';
-}
-
-$('dv-update-btn').addEventListener('click', () => attempt(() => deviceCommand({ action: 'update', version: $('dv-update-btn').dataset.version })));
 
 // ---- commands ----
 

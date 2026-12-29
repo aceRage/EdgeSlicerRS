@@ -1,5 +1,5 @@
 /* The Device page of every printer family (device.js): the Bambu monitor's
-   layout, "Status", "HMS", "Update". Only what is theirs alone; the cards,
+   layout, "Status", "HMS". Only what is theirs alone; the cards,
    bars and trays are style.css's and bambu.css's. No colour or size here
    that is not a token. */
 
@@ -132,6 +132,13 @@ button.dv-step svg { width: 14px; height: 14px; }
 .dv-unit-name { font-weight: 600; }
 .dv-cans { display: flex; gap: var(--space-2); }
 .dv-canister { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); width: 62px; padding-bottom: 14px; }
+/* More slots than fit at their full width: they share the row there is, and
+   go on in a second one only where it is very narrow. */
+.dv-unit.many { width: 100%; }
+.dv-unit.many .dv-cans { display: grid; grid-template-columns: repeat(auto-fit, minmax(42px, 1fr)); gap: var(--space-2) 6px; }
+.dv-unit.many .dv-canister { width: 100%; max-width: 62px; justify-self: center; }
+.dv-unit.many .dv-can { width: 100%; }
+.dv-unit.many .dv-can-type { padding: 0 1px; line-height: 1.2; white-space: normal; }
 .dv-canister::after { content: ""; position: absolute; bottom: 0; left: calc(50% - 1.5px); width: 3px; height: 12px; background: var(--line-2); }
 .dv-canister.active::after { background: var(--fed, var(--accent)); }
 .dv-can-name { color: var(--text-3); font-size: var(--size-small); }
@@ -168,10 +175,6 @@ button.dv-can-edit { position: absolute; right: 2px; bottom: 16px; width: 22px; 
 .dv-hms { display: grid; grid-template-columns: 88px 1fr max-content; gap: var(--space-3); align-items: baseline; padding: var(--space-2) var(--space-3); border: 1px solid var(--line-2); border-left: 2px solid var(--warn); border-radius: var(--radius-m); background: var(--surface-raised); }
 .dv-hms-level { color: var(--text-2); font-size: var(--size-label); }
 .dv-hms-text { overflow-wrap: anywhere; }
-#device-update dl { max-width: 640px; }
-
-.dv-update { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
-#dv-update-line { margin: 0; white-space: pre-line; }
 
 /* The dialogs of a Bambu Lab printer, and what stands by its AMS units. */
 .dv-air-row { display: flex; align-items: center; gap: var(--space-2); }
@@ -191,6 +194,7 @@ button.dv-can-edit { position: absolute; right: 2px; bottom: 16px; width: 22px; 
    get what the readings and the moves need to stand beside each other. */
 @container device (min-width: 1060px) {
   .dv-grid { grid-template-columns: minmax(0, 1fr) clamp(640px, 42%, 700px); align-items: stretch; max-width: 1860px; }
+  .dv-grid:has(.dv-unit.many) { grid-template-columns: minmax(0, 1fr) clamp(680px, 50%, 900px); }
   #dv-camera-card { flex: 1 1 auto; }
   #dv-camera-card .dv-picture { flex: 1 1 auto; width: 100%; }
   #dv-task { flex: none; }

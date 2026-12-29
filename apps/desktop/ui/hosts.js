@@ -773,10 +773,10 @@ $('queue-error').addEventListener('click', () => {
 
 // Called by `showDevice` (app.js): the printer's Device page. A family
 // with a native page (Bambu through UltraNet, a U1, Klipper, OctoPrint:
-// device.js) has "Status" first, Bambu "HMS" and "Update" too; a print
+// device.js) has "Status" first, Bambu "HMS" too; a print
 // host keeps its own page ("Printer page") and its files ("Storage"). The
 // frame is pointed at the printer only here, when Device is looked at.
-const DEVICE_TABS = ['status', 'storage', 'hms', 'update', 'page'];
+const DEVICE_TABS = ['status', 'storage', 'hms', 'page'];
 
 function showPrinterPage() {
   const info = hostsState.info;
@@ -787,7 +787,7 @@ function showPrinterPage() {
   const cloud = !bambu && accountPrinter();
   const url = !bambu && !cloud && info && info.printer ? info.device_url : null;
   const native = bambu || Boolean(cloud) || Boolean(url && info.native);
-  const has = { status: native, storage: Boolean(url) || Boolean(cloud) || bambu, hms: bambu, update: bambu, page: Boolean(url) };
+  const has = { status: native, storage: Boolean(url) || Boolean(cloud) || bambu, hms: bambu, page: Boolean(url) };
   const shown = bambu || Boolean(cloud) || Boolean(url);
   hostsState.native = native;
   $('device-bar').hidden = !shown;
@@ -813,7 +813,7 @@ function showPrinterPage() {
     tab.hidden = !has[name];
     tab.setAttribute('aria-selected', String(hostsState.deviceTab === name));
   }
-  const panes = { status: 'device-native', storage: 'device-storage', hms: 'device-hms', update: 'device-update', page: 'device-frame' };
+  const panes = { status: 'device-native', storage: 'device-storage', hms: 'device-hms', page: 'device-frame' };
   for (const [name, id] of Object.entries(panes)) $(id).hidden = hostsState.deviceTab !== name;
   // Nothing is asked of the printer until Device is looked at.
   if (state.tab !== 'device') return;
