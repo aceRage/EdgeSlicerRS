@@ -460,8 +460,8 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
     );
     assert!(!listed(&each, "unread", "skirt_type"));
     assert_eq!(each["notes"].get("skirt_type"), None);
-    // The same is said with the print: the engine's notes, and after
-    // them what was set here that the slice never asked for.
+    // Of the same the engine's own notes are said with the print, and not
+    // what was set here and changes nothing in it.
     ask(&session, "slice", json!({ "project": id }));
     assert_eq!(wait(&session, id)["state"], "done");
     let summary = ask(&session, "summary", json!({ "project": id }));
@@ -472,12 +472,7 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
         .map(|gap| gap.as_str().unwrap())
         .collect();
     assert!(!gaps.iter().any(|gap| gap.contains("skirt")), "{gaps:?}");
-    assert!(
-        gaps.contains(
-            &"notes \"a word\": not read by the engine; it changes nothing in this print"
-        ),
-        "{gaps:?}"
-    );
+    assert!(!gaps.iter().any(|gap| gap.contains("a word")), "{gaps:?}");
     // Where the engine says it already, it is said once, in the engine's
     // words.
     assert_eq!(

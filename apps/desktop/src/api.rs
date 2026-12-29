@@ -418,9 +418,6 @@ struct Done {
     model: PathBuf,
     /// How the bed surface was settled when none was chosen.
     bed_type: BedType,
-    /// The settings set by hand that nothing in this slice read, each
-    /// with its value: they changed nothing in the print.
-    unread: Vec<(String, String)>,
     /// Of a calibration's print: Preview's view of what it varies.
     view: Option<&'static str>,
 }
@@ -1247,9 +1244,6 @@ fn slice_plate(
     work: &Work,
 ) -> Result<Done, edge_engine::Failure> {
     let loaded = file.model.place_for(plate, chosen, overrides)?;
-    // What the slice asks for by name is noted, so that a setting set by
-    // hand that nothing read can be said with the print.
-    let reads = edge_config::Reads::default();
     // A calibration's own for this plate ("PA Pattern" draws round the
     // handles standing on it).
     let placed;
@@ -1263,7 +1257,7 @@ fn slice_plate(
         }
         None => overrides,
     };
-    let job = edge_engine::prepare_noted(loaded, chosen, overrides, &reads)?;
+    let job = edge_engine::prepare(loaded, chosen, overrides)?;
     let bed_type = job.bed_type.clone();
     let sliced = edge_engine::slice(job, &Watch(work))?;
     {
@@ -1274,29 +1268,6 @@ fn slice_plate(
     let gcode = sliced
         .gcode_with(&edge_engine::timestamp(), prices)
         .map_err(|e| e.to_string());
-    let read = reads.keys();
-    let mut unread: Vec<(String, String)> = overrides
-        .settings
-        .iter()
-        // What is said for the file alone (`save.rs` `different_settings`)
-        // is no setting of the person's.
-        .filter(|(key, _)| !read.contains(*key) && *key != "different_settings_to_system")
-        .map(|(key, value)| (key.to_owned(), edge_config::serialized(key, value)))
-        .collect();
-    // A filament's or an extruder's own, named with whose it is.
-    for (whose, own) in [
-        ("filament", &overrides.filaments),
-        ("extruder", &overrides.extruders),
-    ] {
-        for (index, settings) in own.iter().enumerate() {
-            for (key, value) in settings.iter().filter(|(key, _)| !read.contains(*key)) {
-                unread.push((
-                    format!("{key} ({whose} {})", index + 1),
-                    edge_config::serialized(key, value),
-                ));
-            }
-        }
-    }
     Ok(Done {
         view: (overrides.calibration.as_ref())
             .and_then(|calibration| calib::view(calibration.mode)),
@@ -1305,7 +1276,6 @@ fn slice_plate(
         gcode,
         model: file.named(),
         bed_type,
-        unread,
     })
 }
 
@@ -3073,9 +3043,12 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
             | edge_engine::Warning::ShortFanVisits(_) => {
                 problems.push(said);
             }
+            // A warm bed under a soft filament, as most PLA on textured PEI
+            // has it: found out by the reference's window too, which does
+            // not show it.
+            edge_engine::Warning::Softens(_) => {}
             // The reference's window finds the others out and does not show
-            // them; its remote slicing tells them. It is so of most PLA on a
-            // warm bed.
+            // them; its remote slicing tells them.
             _ => remarks.push(said),
         }
     }
@@ -3095,22 +3068,8 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
         ));
     }
     gaps.extend(sliced.notes().cloned());
-    // Set by hand, and asked for by nothing: said in the form of the
-    // engine's own notes, after them, unless the engine said it already.
-    let engine_says = |key: &str| {
-        gaps.iter().any(|note| {
-            note.strip_prefix(key)
-                .is_some_and(|rest| rest.starts_with([' ', ':']))
-        })
-    };
-    let unread: Vec<String> = (done.unread.iter())
-        // A filament's own is named "key (filament N)".
-        .filter(|(key, _)| !engine_says(key.split(" (").next().unwrap_or(key)))
-        .map(|(key, value)| {
-            format!("{key} \"{value}\": not read by the engine; it changes nothing in this print")
-        })
-        .collect();
-    gaps.extend(unread);
+    // What was set and never asked for changes nothing in the print: it is not
+    // said with it. The settings pages mark such a setting.
 
     let gcode = match &done.gcode {
         Err(error) => json!({ "error": error }),

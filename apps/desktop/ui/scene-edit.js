@@ -440,7 +440,12 @@
       const drawings = paths.filter((path) => /\.svg$/i.test(path));
       const how = GL.svger && GL.svger.asking(drawings.length);
       for (const path of drawings) await GL.svger.bring('part', null, null, { path }, how);
-      await this.addFiles(paths.filter((path) => !drawings.includes(path)));
+      const models = paths.filter((path) => !drawings.includes(path));
+      // One project file is asked about as one dropped is, so that it can be
+      // opened whole from here too. **Differs**: the reference's "Add"
+      // offers its models only (`import_project_dialog`).
+      if (models.length === 1 && /\.3mf$/i.test(models[0])) await attempt(() => this.takeProject(models[0], models[0].split(/[\\/]/).pop(), true));
+      else await this.addFiles(models);
     },
 
     // Models' files put on the plate, in one step; a STEP file asks first
@@ -524,13 +529,14 @@
     // What was chosen is offered first the next time
     // (`import_project_action`). Opened, it is a project of its own here and
     // does not take the place of the one shown.
-    async takeProject(path, name) {
+    // `added`: picked with "Add", which asks unless only models are wanted.
+    async takeProject(path, name, added = false) {
       const actions = ['open', 'geometry', 'settings'];
       const how = Prefs.get('project_load_behaviour');
       let action = { load_geometry_only: 1, load_geometry_with_settings: 2 }[how] || 0;
-      if (how === 'always_ask' || (how === 'ask_when_relevant' && this.data()?.objects.length)) {
+      if ((added && !action) || how === 'always_ask' || (how === 'ask_when_relevant' && this.data()?.objects.length)) {
         const { remembered } = this.host;
-        action = await confirmBox(t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'), [
+        action = await confirmBox(added ? t('Import project file') : t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'), [
           { name: t('Open as project'), tip: t('Replaces the current project with this one. Its printer, filament and process settings and all its objects come in.') },
           { name: t('Import geometry only'), tip: t('Adds only the models to the current project. Settings set on an object or on one of its parts (and on modifiers) are not kept, so the models follow the current project\'s settings. The file\'s printer, filament and process settings are not imported.') },
           { name: t('Import with object settings'), tip: t('Adds the models to the current project and keeps the settings set on each object, each part and each modifier (including height-range settings). Scripts, host addresses and similar settings are removed, and filaments the current project does not have become filament 1. The file\'s printer, filament and process settings are not imported.') },
