@@ -1,14 +1,36 @@
 //! Generic shapes ("Add Primitive"; "Cube", "Cylinder" and the rest under
 //! "Add part", "Add modifier"): the dimensions asked for before one is
 //! added (PrimitiveSizeDialog.cpp; GUI_ObjectList.cpp `primitive_size`),
-//! and those a person keeps for a shape.
+//! and those a person keeps for a shape. And the models shipped with the
+//! app ("Add Handy models", GUI_Factories.cpp
+//! `append_submenu_add_handy_model`).
 
 use serde_json::{Value, json};
 
 use super::super::{Session, lock, needed, prefs};
 
 /// The calls answered here.
-pub(in crate::api) const JSON: [&str; 2] = ["primitive", "primitive_keep"];
+pub(in crate::api) const JSON: [&str; 3] = ["primitive", "primitive_keep", "handy_model"];
+
+/// The models shipped, by their names in the menu (shapes.js): the files
+/// of each, and whether they are arranged once they are in, lying on top
+/// of each other as they are.
+const HANDY: [(&str, &[&str], bool); 10] = [
+    ("Orca Cube", &["OrcaCube_v2.3mf", "OrcaPlug_v2.stl"], true),
+    (
+        "OrcaSliced Combo",
+        &["OrcaSliced.3mf", "OrcaCube_v2.3mf", "OrcaPlug_v2.stl"],
+        true,
+    ),
+    ("Orca Badge", &["OrcaBadge.3mf"], false),
+    ("Orca Tolerance Test", &["OrcaToleranceTest.stl"], false),
+    ("3DBenchy", &["3DBenchy.3mf"], false),
+    ("Cali Cat", &["calicat.stl"], false),
+    ("Autodesk FDM Test", &["ksr_fdmtest_v4.3mf"], false),
+    ("Voron Cube", &["Voron_Design_Cube_v7.3mf"], false),
+    ("Stanford Bunny", &["Stanford_Bunny.3mf"], false),
+    ("Orca String Hell", &["Orca_stringhell.3mf"], false),
+];
 
 /// The size an edit gives its shape, when it gives one.
 pub(super) fn size_of(args: &Value) -> Result<Option<Vec<f64>>, String> {
@@ -41,11 +63,33 @@ fn read(kept: &str, count: usize) -> Option<Vec<f64>> {
 }
 
 impl Session {
+    /// The files of a model shipped: `{ paths, arrange }`.
+    fn handy_model(&self, name: &str) -> Result<Value, String> {
+        let (_, files, arrange) = (HANDY.iter())
+            .find(|(known, ..)| *known == name)
+            .ok_or_else(|| format!("there is no model named {name}"))?;
+        let dir = (self.resources_dir())
+            .ok_or("the app's own models are not there")?
+            .join("handy_models");
+        let mut paths = Vec::new();
+        for file in *files {
+            let path = dir.join(file);
+            if !path.is_file() {
+                return Err(format!("{file} is not among the app's own models"));
+            }
+            paths.push(path.to_string_lossy().into_owned());
+        }
+        Ok(json!({ "paths": paths, "arrange": arrange }))
+    }
+
     pub(in crate::api) fn primitives_json(
         &self,
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        if name == "handy_model" {
+            return self.handy_model(needed(args, "name")?);
+        }
         let shape = needed(args, "shape")?;
         let stage = self.stage_of(args)?;
         let bed = stage

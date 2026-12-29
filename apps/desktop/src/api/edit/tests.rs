@@ -3873,3 +3873,36 @@ fn what_was_cut_is_pasted_in_any_open_project() {
     ask("undo", json!({}));
     assert_eq!(ask("scene", json!({}))["objects"], json!([]));
 }
+
+/// "Add Handy models": every one the menu names (ui/shapes.js) is shipped,
+/// and an empty project takes them, given no plate.
+#[test]
+fn the_shipped_models_are_added_to_an_empty_project() {
+    let session = Arc::new(Session::new(Some(reference("resources/profiles").into())));
+    let page = include_str!("../../../ui/shapes.js");
+    let listed = page.split("const HANDY = [").nth(1).unwrap();
+    let names: Vec<&str> = (listed.split(']').next().unwrap())
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .collect();
+    assert_eq!(names.len(), 10);
+    for name in names {
+        let model = ask(&session, "handy_model", json!({ "name": name }));
+        assert!(!model["paths"].as_array().unwrap().is_empty(), "{name}");
+    }
+    assert!(refused(&session, "handy_model", json!({ "name": "../x" })).contains("no model"));
+
+    let project = whole(&ask(&session, "project_new", json!({})), "id").unwrap();
+    choose_presets(&session, project);
+    let cube = ask(&session, "handy_model", json!({ "name": "Orca Cube" }));
+    assert_eq!(cube["arrange"], true);
+    for path in cube["paths"].as_array().unwrap() {
+        edit(&session, json!({ "op": "add", "path": path }));
+    }
+    let count = |scene: &Value| scene["scene"]["objects"].as_array().unwrap().len();
+    let before = count(&edit(&session, json!({ "op": "add_plate" })));
+    assert!(before >= 2);
+    let scene = edit(&session, json!({ "op": "primitive_add", "shape": "Cube" }));
+    assert_eq!(count(&scene), before + 1);
+}

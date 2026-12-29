@@ -1259,9 +1259,11 @@
         // A click on a plate selects the plate and lets go of the objects.
         this.select([]);
         if (hit.plate.id !== null && hit.plate.id !== this.plateId()) this.host.plate(hit.plate.id);
-      } else if (hit && hit.plate && press.button === 2 && hit.plate.id !== null && GL.edit) {
-        // The right button on a plate opens the plate's menu.
-        GL.edit.plateMenu(event.clientX, event.clientY, hit.plate.id);
+      } else if (press.button === 2 && GL.edit) {
+        // The right button on a plate opens the plate's menu; beside them,
+        // and on the bed of an empty project, what can be added.
+        if (!hit) this.select([]);
+        GL.edit.plateMenu(event.clientX, event.clientY, hit && hit.plate ? hit.plate.id : null);
       } else if (!event.shiftKey) {
         this.select([]);
       }

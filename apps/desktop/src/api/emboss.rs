@@ -621,7 +621,7 @@ impl Session {
     }
 
     /// The reference's resources, which the profiles are read from.
-    fn resources_dir(&self) -> Option<PathBuf> {
+    pub(super) fn resources_dir(&self) -> Option<PathBuf> {
         let state = lock(&self.state);
         let library = state.library.as_ref()?;
         library.dir().parent().map(Path::to_owned)

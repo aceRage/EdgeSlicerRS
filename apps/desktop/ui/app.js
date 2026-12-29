@@ -2123,7 +2123,6 @@ async function showStage({ entering = false } = {}) {
 }
 
 function emptyText(project, preview) {
-  if (project.empty) return 'The project is empty. Open a model (STL, OBJ, STEP…) or a 3MF project.';
   if (!preview) return '';
   if (project.sliced || slicingNow()) return '';
   if (project.failed) return project.failed;

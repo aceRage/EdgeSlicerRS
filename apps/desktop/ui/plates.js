@@ -102,7 +102,8 @@
         [t('Reload All'), () => this.edit().reload({ all: true }), { disabled: !on.length, title: t('reload all from disk') }],
         [t('Auto Rotate'), () => this.commit({ op: 'orient', plate: id }), { disabled: !on.length, title: t('auto rotate current plate') }],
         [t('Delete Plate'), () => this.commit({ op: 'delete_plate', plate: id }), { disabled: count < 2, title: t('Remove the selected plate') }],
-        [t('Add Primitive'), null, { items: window.Shapes.items((shape, size) => this.commit({ op: 'primitive_add', plate: id, shape, size }, { select: true }), !this.edit().hasPrinter()).concat([null, ...this.edit().drawings('part', null)]) }],
+        null,
+        ...this.adding(id),
         null,
         [plate.locked ? t('Unlock') : t('Lock'), () => this.commit({ op: 'plate_lock', plate: id, value: !plate.locked })],
         [t('Edit Plate Name'), () => this.rename(id)],
@@ -111,6 +112,29 @@
         [t('Move plate to the front'), () => this.commit({ op: 'plate_front', plate: id }), { disabled: id === 1 }],
         [t('Duplicate Current Plate'), () => this.commit({ op: 'plate_duplicate', plate: id }, { select: true }), { title: t('Duplicate the current plate') }],
       ]);
+    },
+
+    // The ways to add an object, on the plate `id` or where there is room
+    // (`create_plate_menu`, `create_default_menu`).
+    adding(id) {
+      const edit = this.edit();
+      const plate = id === null ? {} : { plate: id };
+      const disabled = !edit.hasPrinter();
+      const shape = (one, size) => this.commit({ op: 'primitive_add', ...plate, shape: one, size }, { select: true });
+      const handy = async (paths, arrange) => {
+        if (await edit.addFiles(paths, 'leave', { shipped: true, ...plate }) && arrange) await this.commit({ op: 'arrange', plate: this.shown || id || 1 });
+      };
+      return [
+        [t('Add Primitive'), null, { items: window.Shapes.items(shape, disabled).concat([null, ...edit.drawings('part', null)]) }],
+        [t('Add Handy models'), null, { items: window.Shapes.handy(handy, disabled) }],
+        [t('Add Models'), () => edit.add(), { disabled }],
+      ];
+    },
+
+    // The right button beside the objects and the plates, and on the bed of
+    // a project that has nothing yet (`create_default_menu`).
+    defaultMenu(x, y) {
+      if (this.edit() && this.edit().editing() && !this.edit().busy) this.host.menu(x, y, this.adding(null));
     },
 
     // The menu from the keys, under what has them (Shift+F10, the menu key).

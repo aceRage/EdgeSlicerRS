@@ -373,10 +373,11 @@ const isBambu = () => Boolean(hostsState.info && hostsState.info.bambu);
 // send it cannot do.
 function printAction() {
   const picked = Prefs.printAction();
-  if (picked === 'send' && canSend()[0]) return 'send';
+  const send = !isBambu() && canSend()[0];
+  if (picked === 'send' && send) return 'send';
   if (picked === 'export' || picked === 'sliced' || picked === 'all_sliced') return picked;
   if ((picked === 'bambu_connect' || picked === 'bambu_print') && isBambu()) return picked;
-  if (canSend()[0]) return 'send';
+  if (send) return 'send';
   // A Bambu Lab printer prints through the network plug-in ("Print plate").
   return isBambu() ? 'bambu_print' : 'export';
 }
@@ -387,19 +388,20 @@ $('export-more').addEventListener('click', (event) => {
   const choose = (what) => () => { Prefs.choosePrintAction(what); showButtons(); };
   const [can, why] = canSend();
   showMenu(box.right - 220, box.bottom + 4, [
-    // A Bambu Lab printer: "Print plate" through UltraNet (bambu.js).
-    ...(isBambu() ? [[t('Print plate'), choose('bambu_print'), { checked: action === 'bambu_print' }]] : []),
-    [t('Print'), choose('send'), { checked: action === 'send', title: can ? 'Send the plate to the printer' : why }],
-    // MainFrame.cpp `available_print_actions`: a printer not Bambu Lab's
-    // is offered both sliced files as well.
+    // MainFrame.cpp `available_print_actions`: a Bambu Lab printer's "Print
+    // plate" (through UltraNet, bambu.js), any other's "Print" to its host;
+    // both sliced files for either.
+    isBambu() ? [t('Print plate'), choose('bambu_print'), { checked: action === 'bambu_print' }]
+      : [t('Print'), choose('send'), { checked: action === 'send', title: can ? 'Send the plate to the printer' : why }],
     [t('Export plate sliced file'), choose('sliced'), { checked: action === 'sliced' }],
     [t('Export all sliced file'), choose('all_sliced'), { checked: action === 'all_sliced' }],
     [t('Export G-code file'), choose('export'), { checked: action === 'export' }],
     // MainFrame.cpp l.2581: a Bambu Lab printer's sliced file to Bambu
     // Connect (menu.js `sendToBambuConnect`).
     ...(isBambu() ? [[t('Send to Bambu Connect'), choose('bambu_connect'), { checked: action === 'bambu_connect' }]] : []),
-    null,
-    [t('Print host upload queue'), () => attempt(openQueue)],
+    // The uploads to a printer by its address, while one is going (the
+    // window opens by itself when one is sent).
+    ...(hostsState.queue.busy ? [null, [t('Print host upload queue'), () => attempt(openQueue)]] : []),
   ]);
 });
 
