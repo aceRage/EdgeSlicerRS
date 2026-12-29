@@ -981,7 +981,7 @@ async function showSidebar() {
     }
     return Filaments.row(project, index, name);
   }));
-  Filaments.applyAll(project, lists ? [...(lists.inside_filaments || []), ...lists.user_filaments, ...offered] : []);
+  Filaments.applyAll(project, lists);
 
   // Process.
   $('process-row').hidden = !fromPresets;
