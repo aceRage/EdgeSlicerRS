@@ -337,9 +337,13 @@ impl Session {
 
     /// `{ caps, reading }`, or `{ online: false, error }` when the printer
     /// does not answer (the page keeps the last caps then). `refresh` asks
-    /// what the printer has again.
+    /// what the printer has again, and one of the account's at once,
+    /// however often it was tried before.
     fn device_read(&self, args: &Value) -> Result<Value, String> {
         let refresh = args.get("refresh").and_then(Value::as_bool) == Some(true);
+        if let (true, Some(id)) = (refresh, cloud(args)) {
+            self.snapmaker_afresh(id);
+        }
         Ok(self.devices.read(self.found(args), refresh))
     }
 

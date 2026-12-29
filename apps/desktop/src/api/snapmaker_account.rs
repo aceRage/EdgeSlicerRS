@@ -390,6 +390,18 @@ impl Session {
         self.snapmaker.keep(state)
     }
 
+    /// The person looks at one of the account's printers, or presses "Try
+    /// again": no wait after a failure is kept to.
+    pub(super) fn snapmaker_afresh(&self, id: &str) {
+        let known = {
+            let state = lock(&self.snapmaker.state);
+            (state.bound(id).ok()).map(|printer| (state.broker.clone(), printer.sn.clone()))
+        };
+        if let Some((broker, serial)) = known {
+            broker.afresh(&serial);
+        }
+    }
+
     /// What one of the account's printers is called.
     pub(super) fn snapmaker_name(&self, id: &str) -> Result<String, String> {
         let state = lock(&self.snapmaker.state);

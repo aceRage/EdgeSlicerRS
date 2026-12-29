@@ -119,5 +119,11 @@ label.device-pick[hidden] { display: none; }
 #send-map-note { white-space: pre-line; margin: 0; }
 #device-status { flex: 1 1 0; min-width: 0; padding-left: var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--size-label); color: var(--text-2); }
 #device-status.state-printing { color: var(--accent); }
+/* Not answering: "Try again" stands right beside what is said. */
+#device-status:has(+ #device-again:not([hidden])) { flex: 0 1 auto; }
+#device-status.waiting::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: var(--space-2); border: 2px solid var(--line-1); border-top-color: var(--accent); border-radius: 50%; vertical-align: -1px; animation: spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { #device-status.waiting::before { animation: none; } }
+#device-again { flex: none; margin-right: auto; padding: 2px var(--space-2); font-size: var(--size-label); }
+#device-again[hidden] { display: none; }
 #device-status.state-error, #device-status.error { color: var(--danger); }
 .storage-head .colon::after { content: ":"; }

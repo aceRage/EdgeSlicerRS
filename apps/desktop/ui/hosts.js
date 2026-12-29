@@ -805,6 +805,7 @@ function showPrinterPage() {
   $('device-reload').hidden = !url;
   $('device-connect').hidden = !url;
   $('device-status').hidden = !native;
+  if (!native) $('device-again').hidden = true;
   for (const name of DEVICE_TABS) {
     const tab = $(`device-tab-${name}`);
     tab.hidden = !has[name];

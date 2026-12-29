@@ -10,6 +10,7 @@ fn times() -> Times {
         connect: Duration::from_secs(8),
         unused: Duration::from_secs(20),
         again: Duration::from_millis(100),
+        first: Duration::from_secs(8),
     }
 }
 
@@ -61,6 +62,7 @@ fn a_printer_answers_over_the_broker() {
 fn a_silent_printer_and_one_not_the_accounts_are_said() {
     let mock = mock::Broker::start(mock::HOST, answering());
     let printer = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    assert!(ask(&printer, "printer.info").is_ok());
     let silent = printer.ask("silence", &json!({}), Duration::from_millis(700));
     let Err(Failure::Error(said)) = silent else {
         panic!("{silent:?}");
@@ -223,6 +225,8 @@ fn the_broker_is_opened_to_each_printer_on_each_connection() {
         panic!("open");
     };
     assert!(said.contains("was to be listened to"), "{said}");
+    // Once more at once, and then not before a while.
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 2);
 
     let asked = Arc::new(Mutex::new(Vec::new()));
     let opening = |serial: &'static str| -> Allow {
@@ -246,7 +250,7 @@ fn the_broker_is_opened_to_each_printer_on_each_connection() {
         assert!(ask(printer, "printer.info").is_ok());
     }
     assert_eq!(*lock(&asked), [SERIAL, OTHER]);
-    assert_eq!(mock.connections.load(Ordering::Relaxed), 2);
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 3);
     shut();
     mock.cut();
     let until = Instant::now() + Duration::from_secs(10);
@@ -261,7 +265,11 @@ fn the_broker_is_opened_to_each_printer_on_each_connection() {
 #[test]
 fn a_printer_refused_leaves_the_others_and_an_old_certificate_is_replaced() {
     let mock = mock::Broker::start(mock::HOST, answering());
-    let one = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    let slow = Times {
+        again: Duration::from_secs(20),
+        ..times()
+    };
+    let one = printer(&mock, mock.trust.clone(), slow, SERIAL);
     let count = Arc::new(AtomicU64::new(0));
     let asked = count.clone();
     let refused = Printer {
@@ -300,4 +308,92 @@ fn a_printer_refused_leaves_the_others_and_an_old_certificate_is_replaced() {
     assert_eq!(passes.load(Ordering::Relaxed), 1);
     assert_eq!(tries.load(Ordering::Relaxed), 2);
     assert_eq!(mock.connections.load(Ordering::Relaxed), 2);
+}
+
+/// The first tries fail as they do in the field: the broker cuts the line
+/// off, or takes the question and never passes it on. The printer is there
+/// without anybody picking another one in between.
+#[test]
+fn a_printer_is_reached_though_the_first_tries_fail() {
+    // Cut off once: one question is enough.
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let tries = Arc::new(AtomicU64::new(0));
+    let closing = |mock: &mock::Broker, tries: &Arc<AtomicU64>, opened_at: u64| -> Allow {
+        let (closed, tries) = (mock.closed.clone(), tries.clone());
+        Arc::new(move |_| {
+            if tries.fetch_add(1, Ordering::Relaxed) + 1 >= opened_at {
+                lock(&closed).remove(SERIAL);
+            }
+            Ok(())
+        })
+    };
+    lock(&mock.closed).insert(SERIAL.into());
+    let mut late = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    late.allow = closing(&mock, &tries, 2);
+    assert!(ask(&late, "printer.info").is_ok());
+    assert_eq!(tries.load(Ordering::Relaxed), 2);
+    assert_eq!(mock.methods(), ["printer.info"]);
+
+    // Silent: the way is opened anew each time, on another connection.
+    let deaf = Arc::new(AtomicU64::new(2));
+    let left = deaf.clone();
+    let mock = mock::Broker::start(
+        mock::HOST,
+        Arc::new(move |_, _| {
+            let deaf = left.load(Ordering::Relaxed);
+            left.store(deaf.saturating_sub(1), Ordering::Relaxed);
+            (deaf == 0).then(|| json!({ "result": 1 }))
+        }),
+    );
+    let short = Times {
+        first: Duration::from_millis(300),
+        ..times()
+    };
+    let tries = Arc::new(AtomicU64::new(0));
+    let mut silent = printer(&mock, mock.trust.clone(), short, SERIAL);
+    silent.allow = closing(&mock, &tries, 1);
+    let list = "printer.objects.list";
+    let began = Instant::now();
+    assert!(ask(&silent, list).is_err());
+    assert!(ask(&silent, list).is_err());
+    assert_eq!(ask(&silent, list), Ok(json!(1)));
+    assert!(began.elapsed() < Duration::from_secs(6));
+    assert_eq!(tries.load(Ordering::Relaxed), 3);
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 3);
+}
+
+/// One that is off is asked less often after a while, unless the person
+/// wants it now; and it leaves the others their connection.
+#[test]
+fn a_printer_that_is_off_is_let_be_until_somebody_wants_it() {
+    let mock = mock::Broker::start(
+        mock::HOST,
+        Arc::new(|serial, _| (serial != "SN0002").then(|| json!({ "result": 1 }))),
+    );
+    let slow = Times {
+        first: Duration::from_millis(100),
+        again: Duration::from_secs(20),
+        ..times()
+    };
+    let on = printer(&mock, mock.trust.clone(), slow, SERIAL);
+    let off = Printer {
+        broker: on.broker.clone(),
+        source: on.source.clone(),
+        allow: on.allow.clone(),
+        serial: "SN0002".into(),
+    };
+    let list = "printer.objects.list";
+    assert!(ask(&on, list).is_ok());
+    for _ in 0..8 {
+        let Err(Failure::Error(said)) = ask(&off, list) else {
+            panic!("answered");
+        };
+        assert!(said.contains("did not answer"), "{said}");
+    }
+    assert_eq!(mock.methods().len(), 5);
+    on.broker.afresh("SN0002");
+    assert!(ask(&off, list).is_err());
+    assert_eq!(mock.methods().len(), 6);
+    assert!(ask(&on, list).is_ok());
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 1);
 }

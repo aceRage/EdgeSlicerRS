@@ -23,6 +23,10 @@ const deviceState = {
   device: undefined,
   fresh: false,
   busy: false,
+  // Since when the printer has not answered (null: it does), and which
+  // question is the last one: an answer to one before it is not taken.
+  silent: null,
+  turn: 0,
   // The AMS slot picked (`slotKey`).
   slot: null,
 };
@@ -34,6 +38,33 @@ const deviceState = {
 const liveCamera = { on: null, kind: null, turn: 0, timer: null, seq: null, failed: '' };
 
 const heaterText = (h) => (h ? `${Math.round(h.now)} / ${Math.round(h.target)} °C` : t('N/A'));
+
+// A printer that does not answer is asked again and again. One of the
+// account's is reached over Snapmaker's broker, which often takes more than
+// one go: said to be connecting that long (ms), and not offline at once.
+// Bambu Lab's connect as their own line says, with its "Connect".
+const CONNECTING = 20000;
+function drawAnswer(answer) {
+  if (answer.reading || answer.native === false) deviceState.silent = null;
+  else {
+    deviceState.silent ??= Date.now();
+    const connecting = accountPrinter() && Date.now() - deviceState.silent < CONNECTING;
+    const said = answer.said === t('Offline') && !isBambu() ? t('Offline, trying again...') : answer.said;
+    answer = { ...answer, waiting: connecting, said: connecting ? t('Connecting...') : said, error: connecting ? '' : answer.error };
+  }
+  drawDevice(answer);
+}
+
+function drawConnecting() {
+  deviceState.silent = Date.now();
+  drawDevice({ said: t('Connecting...'), error: '', waiting: true });
+}
+
+// "Try again": at once, whatever is still waited for.
+$('device-again').addEventListener('click', () => {
+  drawConnecting();
+  watchDevice(true);
+});
 
 // The printer's state, every few seconds while one of its native tabs is
 // looked at. `refresh` asks what the printer has again (Device opened).
@@ -50,7 +81,7 @@ function watchDevice(refresh = false) {
     cameraNote('');
     // Nothing of the printer before is left standing under this one's name
     // while it is asked (one that is off takes seconds to say so).
-    drawDevice({ said: '…', error: '' });
+    drawConnecting();
   }
   const looking = () => state.tab === 'device' && hostsState.native && activeId() === project && onDevice().device === device;
   if (!looking()) {
@@ -67,6 +98,8 @@ function watchDevice(refresh = false) {
     stopCamera();
     closeU1Film();
   }
+  if (refresh) deviceState.turn += 1;
+  const { turn } = deviceState;
   deviceState.timer = setTimeout(async () => {
     let answer;
     try {
@@ -74,11 +107,12 @@ function watchDevice(refresh = false) {
     } catch (error) {
       answer = { online: false, said: t('Offline'), error: error.message };
     }
+    if (turn !== deviceState.turn) return;
     if (!looking()) {
       stopCamera();
       return;
     }
-    drawDevice(answer);
+    drawAnswer(answer);
     watchDevice(false);
   }, refresh ? 0 : 2500);
 }
@@ -196,7 +230,8 @@ function drawDevice(answer) {
   // The state over the tabs, as the reference's printer header says it.
   const line = $('device-status');
   line.hidden = false;
-  line.className = online ? `state-${r.state}` : (answer.error ? 'error' : 'quiet');
+  $('device-again').hidden = online || isBambu();
+  line.className = online ? `state-${r.state}` : (answer.waiting ? 'waiting' : answer.error ? 'error' : 'quiet');
   line.textContent = online ? [r.said, r.file].filter(Boolean).join(' · ') : answer.said;
   line.title = online ? (r.message || '') : (answer.error || '');
   $('device-native').classList.toggle('offline', !online);
