@@ -409,60 +409,67 @@
       <!-- One page for every family (device.js, src/device): drawn from what the session says the
            printer can do; a control its API has not got is not drawn. -->
       <div id="device-native" hidden>
+        <!-- The places of the reference's monitor (StatusPanel.cpp): the camera over "Printing Progress", and
+             "Control" beside them: what it reads, the axes, the bed, the extruder, and the AMS under them. -->
         <div class="dv-grid" id="dv-grid">
           <div class="dv-column">
-            <section class="card dv-card" id="dv-camera-card" hidden>
-              <h3 class="caps">Camera</h3>
-              <div class="dv-picture" id="dv-picture">
-                <!-- A stream or page of the printer's own (device.js `showCamera`): another origin, sandboxed;
-                     scripts only for a page that plays the camera with them. -->
-                <iframe id="dv-camera" title="Camera" sandbox="allow-same-origin" referrerpolicy="no-referrer" hidden></iframe>
-                <!-- Frames the session hands over as data: Bambu (ULTRANET_BRIDGE.md section 15), a U1's own firmware. -->
-                <img id="dv-camera-img" alt="Camera" hidden>
-                <div id="dv-camera-note" role="status" hidden><p id="dv-camera-said"></p><button type="button" id="dv-camera-again" hidden>Try again</button></div>
-              </div>
+            <section class="card u1-panel" id="dv-camera-card" aria-labelledby="dv-camera-name" hidden>
+              <header class="u1-bar"><h3 id="dv-camera-name">Camera</h3><span id="dv-storage" class="dv-storage" role="img" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5,2.8h7l3.2,3.2v11.2H5zM7.8,2.8v3.4M10.2,2.8v3.4"/></svg></span></header>
+          <div class="dv-picture" id="dv-picture">
+            <!-- A stream or page of the printer's own (device.js `showCamera`): another origin, sandboxed;
+                 scripts only for a page that plays the camera with them. -->
+            <iframe id="dv-camera" title="Camera" sandbox="allow-same-origin" referrerpolicy="no-referrer" hidden></iframe>
+            <!-- Frames the session hands over as data: Bambu (ULTRANET_BRIDGE.md section 15), a U1's own firmware. -->
+            <img id="dv-camera-img" alt="Camera" hidden>
+            <div id="dv-camera-note" role="status" hidden><p id="dv-camera-said"></p><button type="button" id="dv-camera-again" hidden>Try again</button></div>
+          </div>
             </section>
-            <section class="card dv-card">
-              <h3 class="caps">Printing Progress</h3>
-              <p id="dv-file" class="bambu-file"></p>
-              <div class="bambu-progress"><div class="queue-bar"><span id="dv-bar"></span></div><span id="dv-percent" class="num"></span></div>
-              <p class="bambu-line"><span id="dv-said"></span><span id="dv-layer"></span><span id="dv-left"></span></p>
+            <section class="card u1-panel" id="dv-task" aria-labelledby="dv-task-name">
+              <header class="u1-bar"><h3 id="dv-task-name">Printing Progress</h3></header>
+              <div class="dv-job">
+                <div class="dv-plate"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10,2.5l6.5,3.7v7.6L10,17.5l-6.5-3.7V6.2zM3.5,6.2L10,10l6.5-3.8M10,10v7.5"/></svg></div>
+                <p id="dv-file"></p>
+                <p class="dv-far"><b id="dv-percent"></b><span id="dv-layer"></span><span id="dv-left"></span></p>
+                <div class="dv-gauge">
+                  <div class="queue-bar"><span id="dv-bar"></span></div>
+                  <button type="button" class="u1-round" id="dv-pause" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid play" d="M7,4.5l8.5,5.5L7,15.5z"/><path class="pause" d="M7.4,5v10M12.6,5v10"/></svg></button>
+                  <button type="button" class="u1-round" id="dv-stop" title="Stop" aria-label="Stop" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><rect class="solid" x="5.5" y="5.5" width="9" height="9" rx="1"/></svg></button>
+                </div>
+                <p class="dv-stage"><span id="dv-said"></span><span id="dv-end"></span></p>
+              </div>
               <p id="dv-message" class="quiet" hidden></p>
-              <div class="row">
-                <button type="button" id="dv-pause" disabled>Pause</button>
-                <button type="button" id="dv-stop" disabled>Stop</button>
-              </div>
             </section>
           </div>
-          <div class="dv-column">
-            <section class="card dv-card">
-              <div class="dv-card-head"><h3 class="caps">Control</h3><button type="button" id="dv-parts" hidden>Printer Parts</button><button type="button" id="dv-print-options" hidden>Print Options</button><button type="button" id="dv-calibration" hidden>Calibration</button></div>
-              <div id="dv-heaters" class="dv-rows"></div>
-              <div id="dv-rack" hidden></div>
-              <div id="dv-fans" class="dv-rows"></div>
-              <div id="dv-speed-row" class="dv-row" hidden><label for="dv-speed">Speed</label><span class="num" id="dv-speed-now"></span><span id="dv-speed-box"></span></div>
-              <div id="dv-light-row" class="dv-row" hidden><label class="tick"><input type="checkbox" id="dv-light"> Lamp</label></div>
-            </section>
-            <section class="card dv-card" id="dv-axes" hidden>
-              <h3 class="caps">Axes</h3>
-              <div class="dv-jog">
-                <div class="dv-ring" id="dv-ring"></div>
-                <div class="dv-z"><span id="dv-z-label" class="quiet"></span><div id="dv-z"></div></div>
-                <div class="dv-z" id="dv-e-box"><span class="quiet">Extruder</span><div id="dv-e"></div><button type="button" id="dv-withdraw" hidden>Unload</button></div>
+          <section class="card u1-panel dv-control-panel" aria-labelledby="dv-control-name">
+            <header class="u1-bar"><h3 id="dv-control-name">Control</h3><div class="dv-heads"><button type="button" id="dv-parts" hidden>Printer Parts</button><button type="button" id="dv-print-options" hidden>Print Options</button><button type="button" id="dv-calibration" hidden>Calibration</button></div></header>
+            <div class="dv-machine">
+              <div class="dv-readings">
+                <div id="dv-heaters"></div>
+                <div class="dv-pair" id="dv-speed-lamp">
+                  <button type="button" class="dv-tile dv-control" id="dv-speed" hidden></button>
+                  <button type="button" class="dv-tile dv-control" id="dv-light" aria-pressed="false" hidden></button>
+                </div>
+                <div id="dv-fans" class="dv-fans"></div>
               </div>
-            </section>
-          </div>
-          <section class="card dv-card dv-wide" id="dv-slots-card" hidden>
-            <div class="dv-card-head"><h3 class="caps" id="dv-slots-title"></h3><button type="button" id="dv-ams-settings" hidden>AMS Settings</button></div>
-            <div id="dv-slots" class="bambu-ams"></div>
-            <!-- The slot picked: AMSControl's "Load" and "Unload", and the pencil of its filament. -->
-            <div id="dv-slot" class="dv-slot" hidden>
-              <span id="dv-slot-name"></span>
-              <button type="button" id="dv-load">Load</button>
-              <button type="button" id="dv-unload">Unload</button>
-              <button type="button" id="dv-edit">Edit</button>
-              <span id="dv-slot-why" class="quiet"></span>
+              <div id="dv-axes" class="dv-jog" hidden>
+                <div class="dv-ring" id="dv-ring" role="group" aria-label="Axes"></div>
+                <div class="dv-z"><div id="dv-z"></div><span id="dv-z-label" class="dv-under"></span></div>
+                <div class="dv-z" id="dv-e-box"><div id="dv-e"></div><button type="button" id="dv-withdraw" hidden>Unload</button><span class="dv-under">Extruder</span></div>
+              </div>
             </div>
+            <div id="dv-rack" class="dv-rack-box" hidden></div>
+            <section id="dv-slots-card" class="dv-ams" aria-labelledby="dv-slots-title" hidden>
+              <h4 class="caps" id="dv-slots-title"></h4>
+              <div id="dv-slots" class="dv-units"></div>
+              <!-- AMSControl's row: its settings, the slot picked, "Unload" and "Load". -->
+              <div id="dv-slot" class="dv-slot">
+                <button type="button" id="dv-ams-settings" hidden>AMS Settings</button>
+                <span id="dv-slot-name"></span>
+                <button type="button" id="dv-unload">Unload</button>
+                <button type="button" id="dv-load">Load</button>
+                <span id="dv-slot-why" class="quiet"></span>
+              </div>
+            </section>
           </section>
         </div>
         <!-- A Snapmaker U1's page (device-u1.js), with the panels, icons and controls of the reference's

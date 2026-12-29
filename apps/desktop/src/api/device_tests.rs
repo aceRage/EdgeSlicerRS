@@ -415,7 +415,7 @@ fn a_bridge_of_protocol_1_0_shows_bambu_s_camera_storage_and_update_unavailable_
     ] {
         let why = caps["unavailable"][part].as_str().unwrap();
         assert!(
-            why.contains("protocol 1.0") && why.contains(method),
+            why.contains("needs a newer UltraNet bridge") && why.contains(method),
             "{why}"
         );
     }

@@ -62,7 +62,7 @@ p.warn { margin: 0; color: var(--warn); }
 /* -- Device with a connection: a bar over the printer's page -- */
 
 #device:has(#device-view:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
-#device-bar { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); border-bottom: 1px solid var(--line-1); background: var(--surface-panel); }
+#device-bar { flex: none; display: flex; align-items: center; min-height: var(--control-l); gap: var(--space-2); padding: 0 var(--space-3); border-bottom: 1px solid var(--line-1); background: var(--surface-panel); }
 #device-bar[hidden] { display: none; }
 #device-bar .tabs { border-bottom: 0; flex: none; }
 label.device-pick { flex-direction: row; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-2); font-size: var(--size-label); }
