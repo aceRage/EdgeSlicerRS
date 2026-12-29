@@ -1913,12 +1913,17 @@ impl Session {
         };
         let path = folder.join(format!("{project_name}.gcode.3mf"));
         let saving = self.saving(&ready.choices, Some(&ready.file))?;
+        let pictures = super::export::pictures(args)?;
+        // Shown on Device while it is printed, whatever the printer keeps.
+        let picture = (pictures.get(&plate.plate))
+            .filter(|drawn| !drawn.plate.is_empty())
+            .map(|drawn| super::printers::base64(&drawn.plate));
         ready
             .write(
                 &path,
                 saving,
                 false,
-                super::export::pictures(args)?,
+                pictures,
                 // A Bambu Lab printer's G-code has none of its own.
                 &Default::default(),
             )
@@ -2024,12 +2029,17 @@ impl Session {
             printer: Some(printer.name.clone())
                 .filter(|name| !name.eq_ignore_ascii_case(&printer.dev_id))
                 .unwrap_or_default(),
-            file: project_name,
+            file: project_name.clone(),
         };
         let sending = self.sending(args, &ready.plates(), &way)?;
         let used = self.spools_used(&ready.plates());
         let session = Arc::downgrade(self);
+        let shown = (client.clone(), printer.dev_id.clone(), plate.plate);
         let sent = move || {
+            if let Some(picture) = picture {
+                let (client, dev_id, plate) = shown;
+                client.sent_picture(&dev_id, &project_name, plate, picture);
+            }
             if let Some(session) = session.upgrade() {
                 session.sent(sending, None);
                 session.take_off_spools(used);

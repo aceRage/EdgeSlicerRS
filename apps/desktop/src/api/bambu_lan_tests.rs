@@ -44,6 +44,8 @@ pub(super) fn quick() -> Timeouts {
         started: Duration::from_secs(5),
         restart: Duration::from_millis(0),
         account: Duration::from_secs(5),
+        picture: Duration::from_secs(5),
+        picture_again: Duration::from_millis(50),
     }
 }
 
@@ -340,11 +342,24 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
 
     let sent = probe.ask(
         "bambu_send",
-        json!({ "project": project, "options": { "bed_leveling": false, "flow_cali": true, "timelapse": false, "use_ams": true }, "confirmed": "printer" }),
+        json!({ "project": project, "options": { "bed_leveling": false, "flow_cali": true, "timelapse": false, "use_ams": true }, "confirmed": "printer",
+            "pictures": { "1": { "plate": crate::ultranet::mock::PNG } } }),
     );
     let task = sent["task"].as_u64().unwrap_or_else(|| panic!("{sent}"));
     let end = probe.task_end(task);
     assert_eq!(end["ok"], true, "{end}");
+    // Its picture is on Device at once, whatever the bridge can read.
+    let shown = probe.until("the job", || {
+        probe.ask("device_read", json!({ "project": project }))["reading"]["picture"].as_u64()
+    });
+    assert_eq!(
+        probe.ask(
+            "device_picture",
+            json!({ "project": project, "number": shown })
+        )["picture"],
+        format!("data:image/png;base64,{}", crate::ultranet::mock::PNG)
+    );
+    assert!(mock.requests("plate_picture").is_empty());
     // What the print weighs is taken off it, once.
     probe.until("the weight", || {
         (probe.ask("spoolman_said", json!({}))["pending"] == false).then_some(())

@@ -22,6 +22,8 @@ fn quick() -> Timeouts {
         started: Duration::from_millis(500),
         restart: Duration::from_millis(0),
         account: Duration::from_secs(5),
+        picture: Duration::from_secs(5),
+        picture_again: Duration::from_millis(50),
     }
 }
 

@@ -21,11 +21,12 @@ use crate::device::{self, Caps, Command, Device};
 use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 7] = [
+pub(super) const JSON: [&str; 8] = [
     "device_info",
     "device_read",
     "device_command",
     "device_camera",
+    "device_picture",
     "device_files",
     "device_file_delete",
     "device_slot",
@@ -212,7 +213,13 @@ impl Session {
             "device_command" => self.device_command(args),
             "device_camera" => {
                 let found = self.found(args)?.ok_or_else(|| tr(device::NOT_HERE))?;
-                found.device.camera(super::needed(args, "action")?)
+                found.device.camera(super::needed(args, "action")?, args)
+            }
+            // `{ picture }`: null for one that has gone.
+            "device_picture" => {
+                let found = self.found(args)?.ok_or_else(|| tr(device::NOT_HERE))?;
+                let number = args.get("number").and_then(Value::as_u64);
+                Ok(json!({ "picture": number.and_then(|n| found.device.picture(n)) }))
             }
             "device_files" => self.device_files(args),
             "device_slot" => self.device_slot(args),

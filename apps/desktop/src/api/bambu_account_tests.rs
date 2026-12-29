@@ -35,6 +35,8 @@ fn quick() -> Timeouts {
         started: d,
         restart: std::time::Duration::from_millis(0),
         account: d,
+        picture: d,
+        picture_again: d,
     }
 }
 

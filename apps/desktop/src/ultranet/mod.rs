@@ -8,6 +8,7 @@ pub mod account;
 pub mod callback;
 pub mod client;
 pub mod link;
+pub mod live;
 pub mod machine;
 pub mod mapping;
 #[cfg(test)]

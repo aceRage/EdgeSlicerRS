@@ -513,3 +513,5 @@ A slot keeps its spool in every project. Bindings are used when deducting usage.
 Offline, trying again...
 Connect to the printer again now
 Bambu Lab account
+# The camera of a Bambu Lab printer (device-video.js).
+The camera's video could not be decoded.

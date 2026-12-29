@@ -35,7 +35,7 @@ const deviceState = {
 // none is shown), a word for the start or check it is at, so that an answer
 // to one given up is not taken for this one's, the last frame, and what
 // went wrong (kept until "Try again" or Device is opened again).
-const liveCamera = { on: null, kind: null, turn: 0, timer: null, seq: null, failed: '' };
+const liveCamera = { on: null, kind: null, turn: 0, timer: null, seq: null, failed: '', video: null };
 
 const heaterText = (h) => (h ? `${Math.round(h.now)} / ${Math.round(h.target)} °C` : t('N/A'));
 
@@ -135,6 +135,9 @@ function stopCamera() {
   $('dv-camera').hidden = true;
   $('dv-camera-img').removeAttribute('src');
   $('dv-camera-img').hidden = true;
+  $('dv-camera-video').hidden = true;
+  if (liveCamera.video) liveCamera.video.close();
+  liveCamera.video = null;
   if (kind === 'frames') call('device_camera', { ...on, action: 'stop' }).catch(() => {});
 }
 
@@ -165,10 +168,19 @@ function showCamera(kind, page) {
   const mine = () => liveCamera.turn === turn;
   if (kind === 'frames') {
     // Started by the session (a Bambu Lab printer's by the bridge); the
-    // latest frame is asked for again and again and shown as data.
-    call('device_camera', { ...on, action: 'start' }).then((started) => {
-      if (mine()) nextFrame(turn, started.pace || 500);
-    }, (error) => { if (mine()) cameraFailed(error.message); });
+    // latest frame, or the H.264 since the last, is asked for again and
+    // again and shown.
+    canPlayH264().then((h264) => (mine() ? call('device_camera', { ...on, action: 'start', h264 }) : null)).then((started) => {
+      if (!mine()) return;
+      if (started.kind === 'h264') {
+        liveCamera.video = new CameraVideo($('dv-camera-video'), () => {
+          if (!mine()) return;
+          $('dv-camera-video').hidden = false;
+          cameraNote('');
+        });
+      }
+      nextFrame(turn, started.pace || 500);
+    }).catch((error) => { if (mine()) cameraFailed(error.message); });
     return;
   }
   const show = () => {
@@ -191,8 +203,11 @@ function nextFrame(turn, pace) {
       return;
     }
     try {
-      const frame = await call('device_camera', { ...liveCamera.on, action: 'frame' });
+      const frame = await call('device_camera', { ...liveCamera.on, action: 'frame', after: liveCamera.video ? liveCamera.video.seq : null });
       if (liveCamera.turn !== turn) return;
+      // Cut, and being connected again: said over the last picture.
+      if (frame.waiting) cameraNote(frame.waiting);
+      if (liveCamera.video) liveCamera.video.feed(frame.units || []);
       if (frame.picture && frame.seq !== liveCamera.seq) {
         liveCamera.seq = frame.seq;
         $('dv-camera-img').src = frame.picture;
@@ -266,7 +281,33 @@ function drawDevice(answer) {
   for (const control of $('device-native').querySelectorAll('.dv-control')) control.disabled = !online || deviceState.busy;
 }
 
+// The picture of the plate being printed, where the session has one
+// (`reading.picture`, its number): fetched when the number changes, and
+// not with every reading.
+const platePicture = { of: null };
+async function drawPlate(r) {
+  const on = onDevice();
+  const number = (r && r.picture) ?? null;
+  const of = number === null ? null : JSON.stringify([on, number]);
+  if (platePicture.of === of) return;
+  platePicture.of = of;
+  const img = $('dv-plate-img');
+  img.hidden = true;
+  img.removeAttribute('src');
+  if (!of) return;
+  try {
+    const { picture } = await call('device_picture', { ...on, number });
+    if (platePicture.of !== of || !picture) return;
+    img.src = picture;
+    img.hidden = false;
+  } catch {
+    // The placeholder stays; the next reading asks again.
+    if (platePicture.of === of) platePicture.of = null;
+  }
+}
+
 function drawProgress(caps, r, answer) {
+  drawPlate(r);
   $('dv-file').textContent = (r && r.file) || t('N/A');
   $('dv-file').title = (r && r.file) || '';
   const percent = r && r.percent !== null && r.percent !== undefined ? r.percent : null;
