@@ -331,6 +331,129 @@ fn the_regions_are_kept_apart() {
     );
 }
 
+/// One question of the browser's: the answer's first line and its
+/// `Location`, and the whole.
+fn browse(address: &str) -> (String, String) {
+    use std::io::{Read, Write};
+    let url = url::Url::parse(address).unwrap();
+    let port = url.port().unwrap();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let target = &url[url::Position::BeforePath..];
+    write!(
+        stream,
+        "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    let location = (text.lines())
+        .find_map(|line| line.strip_prefix("Location: "))
+        .unwrap_or_default()
+        .to_owned();
+    (location, text)
+}
+
+/// The system's browser signs in and brings the token to the one address
+/// it was given; the window is not opened.
+#[test]
+fn the_browser_brings_the_token_back() {
+    let side = side();
+    let probe = Probe::new(&side);
+    let opened: Arc<Mutex<Vec<url::Url>>> = Arc::default();
+    let (noted, session) = (opened.clone(), Arc::downgrade(&probe.session));
+    probe
+        .session
+        .set_snapmaker_browser(Arc::new(move |page: &url::Url| {
+            let page = session.upgrade().unwrap().snapmaker_browser_page(page)?;
+            noted.lock().unwrap().push(page);
+            Ok(())
+        }));
+    let waiting = probe.ask("snapmaker_account_sign_in");
+    assert_eq!(
+        (&waiting["phase"], &waiting["browser"]),
+        (&json!("window"), &json!(true))
+    );
+    assert!(probe.opened.lock().unwrap().is_empty(), "no window");
+    // Asked again: the same address, in the browser once more.
+    probe.ask("snapmaker_account_sign_in");
+    let pages = opened.lock().unwrap().clone();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0], pages[1]);
+    let back = (pages[0].query_pairs())
+        .find(|(key, _)| key == "redirect")
+        .map(|(_, back)| back.into_owned())
+        .unwrap();
+    assert!(back.starts_with("http://localhost:"), "{back}");
+    // Another path, or one without a token, is nobody's sign-in.
+    let root = &back[..back.rfind('/').unwrap()];
+    for wrong in [
+        format!("{root}/?token={TOKEN}"),
+        format!("{root}/x?token={TOKEN}"),
+        back.clone(),
+    ] {
+        assert!(browse(&wrong).1.starts_with("HTTP/1.1 404"), "{wrong}");
+    }
+    assert_eq!(probe.ask("snapmaker_account")["signed_in"], false);
+    // The browser is sent on, away from the address with the token.
+    let (location, answer) = browse(&format!("{back}?token={TOKEN}"));
+    assert!(answer.starts_with("HTTP/1.1 303"), "{answer}");
+    assert!(!answer.contains(TOKEN));
+    let (_, page) = browse(&format!("{root}{location}"));
+    assert!(
+        page.contains("signed in to your Snapmaker account"),
+        "{page}"
+    );
+    let after = probe.ask("snapmaker_account");
+    assert_eq!(after["signed_in"], true, "{after}");
+    assert_eq!(
+        (&after["phase"], &after["browser"]),
+        (&json!("idle"), &json!(false))
+    );
+    assert!(probe.holds_token());
+}
+
+/// The app's own window where it is asked for, for China's account, and
+/// where no browser opens.
+#[test]
+fn the_window_stands_in_for_the_browser() {
+    let side = side();
+    let probe = Probe::new(&side);
+    let session = Arc::downgrade(&probe.session);
+    let windows = || probe.opened.lock().unwrap().len();
+    probe
+        .session
+        .set_snapmaker_browser(Arc::new(move |page: &url::Url| {
+            (session.upgrade().unwrap().snapmaker_browser_page(page)).map(|_| ())
+        }));
+    assert_eq!(probe.ask("snapmaker_account_sign_in")["browser"], true);
+    let window = probe
+        .call("snapmaker_account_sign_in", json!({ "window": true }))
+        .unwrap();
+    assert_eq!(
+        (&window["phase"], &window["browser"]),
+        (&json!("window"), &json!(false))
+    );
+    assert_eq!(windows(), 1);
+    probe.session.snapmaker_window_closed();
+    let china = probe
+        .call("snapmaker_account_sign_in", json!({ "region": "china" }))
+        .unwrap();
+    assert_eq!(china["browser"], false);
+    assert_eq!(windows(), 2);
+    probe.session.snapmaker_window_closed();
+    probe
+        .session
+        .set_snapmaker_browser(Arc::new(|_: &url::Url| Err("none".into())));
+    let none = probe
+        .call("snapmaker_account_sign_in", json!({ "region": "global" }))
+        .unwrap();
+    assert_eq!(
+        (&none["phase"], &none["browser"]),
+        (&json!("window"), &json!(false))
+    );
+    assert_eq!(windows(), 3);
+}
+
 #[test]
 fn a_browser_cannot_sign_in() {
     let session = Arc::new(Session::new(None));

@@ -312,6 +312,8 @@ A temperature below 0 °C cannot be set.
 # was refused after any failed check, PrintJob.cpp l.228-233).
 Print this plate on %s (%s)?
 From your Bambu Lab account
+Finish signing in in your browser.
+Use the app's window
 The IP address is not valid.
 The access code is eight letters or digits.
 The serial number is 15 or 18 characters.

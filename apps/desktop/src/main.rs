@@ -305,12 +305,14 @@ fn close_window(window: tauri::Window, session: tauri::State<'_, Arc<Session>>) 
 }
 
 /// A page of a sign-in window's, in the system's browser.
-fn open_outside(address: &str) {
+fn open_outside(address: &str) -> bool {
     if let Some(page) = outside::web_page(address)
         && let outside::Outcome::Failed(_) = outside::perform(&outside::HandOff::Web(page))
     {
         eprintln!("the system's browser could not be opened");
+        return false;
     }
+    outside::web_page(address).is_some()
 }
 
 /// What a sign-in window wants to show in a new one (a link to the terms,
@@ -391,7 +393,9 @@ fn open_sign_in(
                             session.bambu_sign_in_outside();
                             open_outside(&page);
                         }
-                        Message::Page(page) => open_outside(&page),
+                        Message::Page(page) => {
+                            let _ = open_outside(&page);
+                        }
                         message => {
                             if session.bambu_sign_in_message(message) {
                                 close();
@@ -512,6 +516,16 @@ fn main() {
             let for_window = session.clone();
             session.set_snapmaker_window(Arc::new(move |page: &url::Url| {
                 open_snapmaker_sign_in(&handle, &for_window, page)
+            }));
+            let for_browser = Arc::downgrade(&session);
+            session.set_snapmaker_browser(Arc::new(move |page: &url::Url| {
+                let session = for_browser.upgrade().ok_or("The app is closing.")?;
+                let page = session.snapmaker_browser_page(page)?;
+                if open_outside(page.as_str()) {
+                    Ok(())
+                } else {
+                    Err("The system's browser could not be opened.".into())
+                }
             }));
             if let Ok(tree) = first_menu.call("menu", &json!({ "window": true })) {
                 app.state::<menubar::Bar>().apply(app.handle(), &tree)?;

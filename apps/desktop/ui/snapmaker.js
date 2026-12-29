@@ -37,12 +37,14 @@ const snapmakerParts = (() => {
     region: el('select', { id: 'snapmaker-region' }, new Option(t('Global'), 'global'), new Option(t('China'), 'china')),
     signIn: button('snapmaker-sign-in', 'Log in to Snapmaker Account...', 'Sign in to your Snapmaker account'),
     said: el('p', { id: 'snapmaker-said' }),
+    // Where the browser does not come back.
+    here: button('snapmaker-here', "Use the app's window"),
   };
   parts.who.setAttribute('aria-haspopup', 'menu');
   parts.region.setAttribute('aria-label', t('Region'));
   parts.said.setAttribute('role', 'status');
   $('snapmaker-account').replaceChildren(
-    el('div', { className: 'bambu-account-head' }, parts.who, parts.signIn, parts.region),
+    el('div', { className: 'bambu-account-head' }, parts.who, parts.signIn, parts.here, parts.region),
     parts.said,
   );
   listbox(parts.region, { bare: true });
@@ -99,7 +101,8 @@ function drawSnapmakerAccount(account) {
   parts.signIn.disabled = account.phase === 'working' || !account.can_sign_in;
   parts.signIn.title = account.can_sign_in ? t('Sign in to your Snapmaker account') : t("Signing in needs the app's own window.");
   const none = account.signed_in && !busy && !account.printers.length;
-  const said = account.said || (account.phase === 'working' ? t('connecting...') : none ? t('No printer is bound to this account.') : '');
+  parts.here.hidden = !account.browser;
+  const said = account.said || (account.browser ? t('Finish signing in in your browser.') : account.phase === 'working' ? t('connecting...') : none ? t('No printer is bound to this account.') : '');
   parts.said.hidden = !said;
   parts.said.textContent = said;
   parts.said.className = account.said ? 'error' : 'quiet';
@@ -138,6 +141,7 @@ async function showSnapmakerAccount(name = 'snapmaker_account', args = {}) {
 }
 
 snapmakerParts.signIn.addEventListener('click', () => attempt(() => showSnapmakerAccount('snapmaker_account_sign_in', { region: snapmakerParts.region.value })));
+snapmakerParts.here.addEventListener('click', () => attempt(() => showSnapmakerAccount('snapmaker_account_sign_in', { window: true })));
 snapmakerParts.who.addEventListener('click', () => {
   const box = snapmakerParts.who.getBoundingClientRect();
   showMenu(box.left, box.bottom + 4, [
