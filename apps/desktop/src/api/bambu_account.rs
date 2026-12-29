@@ -21,7 +21,7 @@
 //! store. Who is signed in and the account's printers, without codes, are
 //! kept in the plain list meanwhile.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
 
@@ -29,6 +29,7 @@ use super::{Session, lock};
 use crate::api::i18n::tr;
 use crate::ultranet::{
     account::{self, AccountSecret, AccountSession, Message, User},
+    callback::{self, Callback},
     client::{ACCOUNT, State},
 };
 
@@ -61,6 +62,8 @@ pub(super) struct AccountState {
     /// What the panel says: a failure, an expired session.
     pub(super) said: Option<String>,
     pub(super) opener: Option<Opener>,
+    /// Where the system's browser hands a sign-in back.
+    callback: Option<Callback>,
 }
 
 /// `ret` of section 16.2.
@@ -97,8 +100,9 @@ impl Session {
         }
     }
 
-    /// `{ signed_in, name, phase, said, offered, can_sign_in }`: who, never
-    /// a token.
+    /// `{ signed_in, name, phase, browser, said, offered, can_sign_in }`:
+    /// who, never a token. `browser`: a sign-in in the system's browser is
+    /// waited for.
     pub(super) fn account_status(&self) -> Value {
         if self.bambu.client.take_expired() {
             self.account_expired();
@@ -121,6 +125,7 @@ impl Session {
                 Phase::Window => "window",
                 Phase::Working => "working",
             },
+            "browser": state.callback.as_ref().is_some_and(Callback::waiting),
             "said": state.said.as_deref().map(|said| client.scrub(said)),
             "offered": offered,
             "can_sign_in": state.opener.is_some(),
@@ -136,10 +141,11 @@ impl Session {
     }
 
     /// The window's sign-in taken up: only one, and only while the window
-    /// is open (a page that posts twice would sign out the first).
-    fn begin_sign_in(&self) -> bool {
+    /// is open (a page that posts twice would sign out the first). One the
+    /// system's browser brings may come after the window was closed.
+    fn begin_sign_in(&self, browser: bool) -> bool {
         let mut state = lock(&self.bambu.account);
-        if state.phase != Phase::Window {
+        if state.phase == Phase::Working || (state.phase == Phase::Idle && !browser) {
             return false;
         }
         state.phase = Phase::Working;
@@ -176,6 +182,10 @@ impl Session {
         }
         let url = account::sign_in_url_from_env()?;
         self.say_account(None);
+        if phase == Phase::Idle {
+            // A sign-in in the browser given up for a new one.
+            lock(&self.bambu.account).callback = None;
+        }
         self.set_phase(Phase::Window);
         if let Err(why) = opener(&url) {
             self.set_phase(Phase::Idle);
@@ -198,37 +208,13 @@ impl Session {
     /// own.
     pub fn bambu_sign_in_message(&self, message: Message) -> bool {
         match message {
-            Message::Ignored => false,
-            Message::ThirdParty => {
-                self.say_account(Some(
-                    "Signing in with Google or Apple is not offered here: sign in with your Bambu Lab account's e-mail and password.".into(),
-                ));
-                false
-            }
-            Message::Ticket(ticket) => {
-                if !self.begin_sign_in() {
-                    return false;
-                }
-                self.bambu.client.set_codes(vec![ticket.clone()]);
-                let answer = self
-                    .bambu
-                    .client
-                    .ask_account("account_sign_in", json!({ "ticket": ticket }));
-                match answer {
-                    Ok(result) if result["ret"] == 0 => {
-                        let session = AccountSession::from(&result["session"]);
-                        let user = User::from(&result["user"]);
-                        match session {
-                            Some(session) => self.signed_in(user, session),
-                            None => self.sign_in_failed(),
-                        }
-                    }
-                    _ => self.sign_in_failed(),
-                }
-                true
-            }
+            Message::Ignored
+            | Message::Callback(_)
+            | Message::SignInOutside(_)
+            | Message::Page(_) => false,
+            Message::Ticket(ticket) => self.take_ticket(ticket, false),
             Message::Tokens(session, user) => {
-                if !self.begin_sign_in() {
+                if !self.begin_sign_in(false) {
                     return false;
                 }
                 self.bambu.client.set_codes(session.secrets());
@@ -245,6 +231,74 @@ impl Session {
                 }
                 true
             }
+        }
+    }
+
+    /// Signs in with a ticket, the window's or the browser's. Answers
+    /// whether it was looked at.
+    fn take_ticket(&self, ticket: String, browser: bool) -> bool {
+        if !self.begin_sign_in(browser) {
+            return false;
+        }
+        self.bambu.client.set_codes(vec![ticket.clone()]);
+        let answer = self
+            .bambu
+            .client
+            .ask_account("account_sign_in", json!({ "ticket": ticket }));
+        match answer {
+            Ok(result) if result["ret"] == 0 => {
+                let session = AccountSession::from(&result["session"]);
+                let user = User::from(&result["user"]);
+                match session {
+                    Some(session) => self.signed_in(user, session),
+                    None => self.sign_in_failed(),
+                }
+            }
+            _ => self.sign_in_failed(),
+        }
+        true
+    }
+
+    /// The page asks where the system's browser is to hand a sign-in back:
+    /// listened for from now on, and the script that says where. `close`
+    /// closes the sign-in window, once one was handed back. None when the
+    /// window is no longer open.
+    pub fn bambu_sign_in_callback(
+        self: &Arc<Self>,
+        id: &Value,
+        close: impl Fn() + Send + Sync + 'static,
+    ) -> Option<String> {
+        let mut state = lock(&self.bambu.account);
+        if state.phase != Phase::Window {
+            return None;
+        }
+        if !state.callback.as_ref().is_some_and(Callback::open) {
+            let session: Weak<Self> = Arc::downgrade(self);
+            state.callback = Callback::start(callback::PORT, move |ticket| {
+                let Some(session) = session.upgrade() else {
+                    return false;
+                };
+                if session.take_ticket(ticket.to_owned(), true) {
+                    close();
+                }
+                lock(&session.bambu.kept).account.is_some()
+            })
+            .ok();
+        }
+        let port = state.callback.as_ref().map(Callback::port);
+        Some(account::callback_script(id, port))
+    }
+
+    /// The page sends somebody to Google, Apple or Facebook in the system's
+    /// browser: what comes back from there is taken.
+    pub fn bambu_sign_in_outside(&self) {
+        let state = lock(&self.bambu.account);
+        if let Some(callback) = state
+            .callback
+            .as_ref()
+            .filter(|_| state.phase == Phase::Window)
+        {
+            callback.arm();
         }
     }
 
@@ -273,6 +327,9 @@ impl Session {
         match kept {
             Ok(()) => {
                 self.say_account(None);
+                if let Some(callback) = &lock(&self.bambu.account).callback {
+                    callback.done();
+                }
                 self.account_printers();
             }
             Err(why) => self.say_account(Some(why)),

@@ -33,7 +33,7 @@ const snapmakerParts = (() => {
   const button = (id, text, title = '') => el('button', { type: 'button', id, textContent: t(text), title: title && t(title) });
   const parts = {
     // Signed in, the name is the button, with the account's menu.
-    who: el('button', { type: 'button', id: 'snapmaker-who' }),
+    who: el('button', { type: 'button', id: 'snapmaker-who', className: 'account-who' }),
     region: el('select', { id: 'snapmaker-region' }, new Option(t('Global'), 'global'), new Option(t('China'), 'china')),
     signIn: button('snapmaker-sign-in', 'Log in to Snapmaker Account...', 'Sign in to your Snapmaker account'),
     said: el('p', { id: 'snapmaker-said' }),

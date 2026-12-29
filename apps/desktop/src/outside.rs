@@ -60,6 +60,19 @@ pub fn is_connect_url(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// A web page for the system's browser: a plain `https` address, as it is
+/// written out; None for any other, which is not opened.
+pub fn web_page(address: &str) -> Option<String> {
+    let url = url::Url::parse(address).ok()?;
+    let plain = url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none();
+    let written = url.to_string();
+    let clean = !written.chars().any(|c| c.is_whitespace() || c.is_control());
+    (plain && clean && written.len() <= 16 * 1024).then_some(written)
+}
+
 fn ends_with_ignoring_case(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len()
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
@@ -426,6 +439,9 @@ pub enum HandOff {
     /// Bambu Connect's own page ([`CONNECT_INFO_URL`] alone), in the
     /// system's browser.
     Page(String),
+    /// A page a sign-in window asks for ([`web_page`]), in the system's
+    /// browser.
+    Web(String),
     /// A project file (`.3mf`) Bambu Studio is to open.
     BambuStudio(PathBuf),
 }
@@ -526,9 +542,10 @@ pub fn perform(what: &HandOff) -> Outcome {
         command.spawn().is_ok()
     };
     match what {
-        HandOff::Connect(url) | HandOff::Page(url) => {
+        HandOff::Connect(url) | HandOff::Page(url) | HandOff::Web(url) => {
             let allowed = match what {
                 HandOff::Page(_) => url == CONNECT_INFO_URL,
+                HandOff::Web(_) => web_page(url).as_ref() == Some(url),
                 _ => is_connect_url(url),
             };
             if !allowed {

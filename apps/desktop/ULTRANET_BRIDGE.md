@@ -689,7 +689,8 @@ of a JSON text (WebUserLoginDialog.cpp l.273-424):
 | --- | --- | --- | --- |
 | `user_ticket_login` | `ticket`: a short-lived ticket | l.303-370: `get_my_token(ticket)`, then `get_my_profile(accessToken)`, then `change_user` with the tokens and the profile | `account_sign_in {ticket}` |
 | `user_login` | `token`, `refresh_token`, `expires_in`, `refresh_expires_in`, `user {uid, name, account, avatar}` | l.285-302: `change_user(<the message>)` | `account_restore` with those tokens |
-| `get_localhost_url`, `thirdparty_login`, `new_webpage` | | l.371-419: Google / Apple sign-in through the system's browser and a listener on `localhost:13650` | **not built**: it needs a listening port (section 11: nothing listens) and another application; the app says that the sign-in with the account's e-mail and password is the one offered, and the window stays open |
+| `get_localhost_url` | (`sequence_id`) | l.394-423: a listener on `localhost:13650`, its address posted to the page | the same (`src/ultranet/callback.rs`), another port where that is taken; the ticket the browser brings goes to `account_sign_in` |
+| `thirdparty_login`, `new_webpage` | `url` | l.424-441: opened in the system's browser | the same, `https` pages only |
 | `autotest_token` | | l.281-284 | ignored |
 
 ### 16.2 Methods
@@ -836,8 +837,8 @@ address.
 A window of the app's own (`bambu-sign-in`), titled "Login", 650 x 840
 (WebUserLoginDialog.cpp l.131-134), that shows only the sign-in page: it
 navigates only to `https` pages of `bambulab.com` and its subdomains
-(anything else is refused and not opened elsewhere), opens no other
-window, has no access to the app's calls (Tauri allows none to a remote
+(and the usual checks that somebody is there, in a frame; a link elsewhere
+opens in the system's browser), opens no other window, has no access to the app's calls (Tauri allows none to a remote
 page, and each of the app's commands refuses any window but the main one),
 and hands the result back without a call: a script the window runs first
 defines `window.wx.postMessage` (and `window.webkit.messageHandlers.wx`
