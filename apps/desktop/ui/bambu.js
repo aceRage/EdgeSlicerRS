@@ -21,6 +21,9 @@ const bambuState = {
   task: null,
   // Device was looked at once with this printer: it was connected then.
   dialled: new Set(),
+  linking: false,       // the session is being made
+  live: false,          // it is there: its first report follows
+  retrying: false,      // the printer did not answer: dialled again and again
   looks: 0,             // Device's looks at it, every third at the lists too
   // The account: its list refreshed once this run by itself, the wait for
   // the sign-in window, the account's printer the add dialog is for.
@@ -137,6 +140,7 @@ function drawBambuLists(printers) {
     remove.setAttribute('aria-label', `${t('Remove')} ${p.name}`);
     remove.addEventListener('click', () => attempt(() => removeBambuPrinter(p)));
     return row(p, { online: p.heard || Boolean(cloud.get(p.dev_id)?.online), selected: p.selected, more: [remove], pick: async () => {
+      if (!p.selected && typeof forgetDevice === 'function') forgetDevice();
       await call('bambu_select', { dev_id: p.dev_id });
       bambuState.dialled.delete(p.dev_id);
       await showBambuPage();
@@ -175,7 +179,9 @@ function drawBambuAccount(printers) {
   const busy = account.phase !== 'idle';
   const who = $('bambu-account-who');
   who.hidden = !account.signed_in;
-  who.textContent = [t('Bambu Lab'), account.name].filter(Boolean).join(': ');
+  const name = [t('Bambu Lab'), account.name].filter(Boolean).join(': ');
+  who.replaceChildren(el('span', { textContent: name }));
+  who.title = name;
   who.disabled = busy;
   $('bambu-sign-in').hidden = account.signed_in;
   // While its window is open: brought forward.
@@ -259,38 +265,62 @@ async function showBambuDevice() {
   bambuBridgeNote(printers.bridge);
   bambuSecretsNote(printers);
   drawBambuAccount(printers);
-  // The account's list refreshed once a run, by itself only where the store
-  // is at hand (reading it may make the system ask the person).
-  if (printers.account && printers.account.signed_in && printers.secrets.at_hand && printers.bridge.state !== 'absent'
-      && !bambuState.accountRefreshed && state.tab === 'device') {
-    bambuState.accountRefreshed = true;
-    // Shown again as a whole: the printer list names the account's as well.
-    attempt(async () => {
-      await call('bambu_account_refresh', {});
-      await showBambuDevice();
-    });
-  }
   if (state.tab !== 'device') return;
   if (none) {
+    refreshBambuAccount(printers, printers.secrets.at_hand);
     watchBambu();
     return;
   }
   // Looked at: the printer is dialled, once, as the reference dials the
-  // printer it selects. A bridge that is absent is not started. Only where
-  // the code is at hand: the system's store is read at the person's first
-  // Connect or send, never because a page was looked at (reading it may
-  // make the system ask them).
+  // printer it selects; `bambu_state` dials one again that did not answer
+  // or was lost. A bridge that is absent is not started. The first time in
+  // a run this reads the code from the system's store, which may make the
+  // system ask the person once ("Always Allow" is kept).
   const selected = printers.printers.find((p) => p.selected);
-  if (selected && selected.has_access_code && printers.secrets.at_hand && printers.bridge.state !== 'absent' && !bambuState.dialled.has(selected.dev_id)) {
+  let atHand = printers.secrets.at_hand;
+  if (selected && selected.has_access_code && printers.bridge.state !== 'absent' && !bambuState.dialled.has(selected.dev_id)) {
     bambuState.dialled.add(selected.dev_id);
-    $('bambu-session').textContent = t('connecting...');
-    try {
-      drawBambu(await call('bambu_connect', { dev_id: selected.dev_id }));
-    } catch (error) {
-      say(error.message, true);
-    }
+    atHand = await dialBambu(selected.dev_id) || atHand;
   }
+  refreshBambuAccount(printers, atHand);
   watchBambu();
+}
+
+// Connects to a printer added (the one selected without `devId`): said to
+// be connecting meanwhile, here and on its page. Whether the session could
+// be asked.
+async function dialBambu(devId) {
+  bambuState.linking = true;
+  bambuState.retrying = false;
+  $('bambu-session').className = 'quiet';
+  $('bambu-session').textContent = t('connecting...');
+  $('bambu-connect').hidden = true;
+  if (typeof drawConnecting === 'function' && !deviceState.reading) drawConnecting();
+  try {
+    drawBambu(await call('bambu_connect', devId ? { dev_id: devId } : {}));
+    return true;
+  } catch (error) {
+    bambuState.linking = false;
+    $('bambu-session').textContent = '';
+    $('bambu-connect').hidden = false;
+    say(error.message, true);
+    return false;
+  } finally {
+    if (typeof watchDevice === 'function') watchDevice();
+  }
+}
+
+// The account's list refreshed once a run, by itself only where the store
+// was read already (reading it may make the system ask the person).
+function refreshBambuAccount(printers, atHand) {
+  if (!printers.account || !printers.account.signed_in || !atHand || printers.bridge.state === 'absent'
+      || bambuState.accountRefreshed || state.tab !== 'device') return;
+  bambuState.accountRefreshed = true;
+  // Shown again as a whole: the printer list names the account's as well.
+  attempt(async () => {
+    await call('bambu_account_refresh', {});
+    await showBambuDevice();
+  });
 }
 
 function hideBambuDevice() {
@@ -333,13 +363,20 @@ const SESSION_WORDS = { idle: '', connecting: 'connecting...', connected: '', lo
 // Device page's, device.js).
 function drawBambu(s) {
   if (!s || !s.machine) {
+    bambuState.linking = false;
     if (s && s.error) $('bambu-session').textContent = s.error;
+    $('bambu-connect').hidden = false;
     if (s && s.bridge) bambuBridgeNote(s.bridge);
     return;
   }
   bambuBridgeNote(s.bridge);
-  $('bambu-session').textContent = s.said || (SESSION_WORDS[s.session] ? t(SESSION_WORDS[s.session]) : '');
-  $('bambu-session').className = s.session === 'failed' || s.session === 'lost' ? 'error' : 'quiet';
+  bambuState.linking = s.session === 'connecting';
+  bambuState.live = s.session === 'connected';
+  // One that does not answer is off, most often: why is in the title.
+  bambuState.retrying = s.session === 'lost' || (s.session === 'failed' && !s.refused);
+  $('bambu-session').textContent = bambuState.retrying ? t('Offline, trying again...') : s.said || (SESSION_WORDS[s.session] ? t(SESSION_WORDS[s.session]) : '');
+  $('bambu-session').title = bambuState.retrying ? s.said || '' : '';
+  $('bambu-session').className = s.session === 'failed' && s.refused ? 'error' : 'quiet';
   $('bambu-connect').hidden = s.session === 'connected' || s.session === 'connecting';
   // Connected is online, heard of or not (another network, a VPN).
   const dot = document.querySelector('#bambu-mine [aria-current] .bambu-dot');
@@ -350,8 +387,7 @@ function drawBambu(s) {
 }
 
 $('bambu-connect').addEventListener('click', () => attempt(async () => {
-  $('bambu-session').textContent = t('connecting...');
-  drawBambu(await call('bambu_connect', {}));
+  await dialBambu();
   bambuSecretsNote(await bambuPrinters());
 }));
 $('bambu-retry').addEventListener('click', () => attempt(async () => {

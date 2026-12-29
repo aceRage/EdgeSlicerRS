@@ -66,6 +66,8 @@ pub struct Setup {
     pub names_failure: bool,
     /// Its camera sends H.264 (an X1's), not JPEGs.
     pub h264: bool,
+    /// The first dials it does not answer (it is still off).
+    pub unanswered: usize,
 }
 
 /// A PNG's first bytes, as `plate_picture` gives them here.
@@ -152,6 +154,7 @@ impl Default for Setup {
             upload_fails: None,
             names_failure: true,
             h264: false,
+            unanswered: 0,
         }
     }
 }
@@ -440,6 +443,17 @@ impl Mock {
                 }
                 "connect_printer" => {
                     answer(json!({ "ret": 0 }));
+                    let dials = self.requests("connect_printer").len();
+                    if dials <= setup.unanswered {
+                        send(
+                            &out,
+                            &event(
+                                "local_connect",
+                                json!({ "status": 1, "dev_id": p["dev_id"], "msg": "no route to host" }),
+                            ),
+                        );
+                        continue;
+                    }
                     let ok =
                         p["password"] == json!(setup.code) && p["dev_id"] == json!(setup.serial);
                     let msg = if ok {

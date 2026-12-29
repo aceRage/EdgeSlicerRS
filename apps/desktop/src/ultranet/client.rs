@@ -90,6 +90,11 @@ pub struct Timeouts {
     /// be had it is asked for again.
     pub picture: Duration,
     pub picture_again: Duration,
+    /// How long after a session was lost, or one the printer did not
+    /// answer failed, Device dials again (`LanReconnectLadder`: from 15 s
+    /// on to 60 s; the bridge dials one that was lost by itself as well).
+    pub redial_lost: Duration,
+    pub redial_failed: Duration,
 }
 
 impl Default for Timeouts {
@@ -103,6 +108,8 @@ impl Default for Timeouts {
             account: Duration::from_secs(160),
             picture: Duration::from_secs(55),
             picture_again: Duration::from_secs(30),
+            redial_lost: Duration::from_secs(10),
+            redial_failed: Duration::from_secs(30),
         }
     }
 }

@@ -46,6 +46,8 @@ pub(super) fn quick() -> Timeouts {
         account: Duration::from_secs(5),
         picture: Duration::from_secs(5),
         picture_again: Duration::from_millis(50),
+        redial_lost: Duration::from_secs(10),
+        redial_failed: Duration::from_millis(50),
     }
 }
 
@@ -538,6 +540,31 @@ fn an_old_bridge_is_refused_before_anything_is_sent() {
     probe.never_said_a_code();
 }
 
+/// A printer that is off when Device is opened is dialled again until it
+/// answers; one that refused the code is not (below).
+#[test]
+fn a_printer_that_did_not_answer_is_dialled_again() {
+    let mock = Mock::new(Setup {
+        unanswered: 2,
+        ..Setup::default()
+    });
+    let probe = Probe::new(Some(&mock));
+    probe.add_printer(CODE);
+    let state = probe.ask("bambu_connect", json!({}));
+    assert_eq!(state["session"], "failed");
+    assert_eq!(state["refused"], false);
+    // Only where Device looks at it.
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(probe.ask("bambu_state", json!({}))["session"], "failed");
+    assert_eq!(mock.requests("connect_printer").len(), 1);
+    probe.until("the printer to answer", || {
+        let state = probe.ask("bambu_state", json!({ "redial": true }));
+        (state["session"] == "connected").then_some(state)
+    });
+    assert_eq!(mock.requests("connect_printer").len(), 3);
+    probe.never_said_a_code();
+}
+
 #[test]
 fn a_wrong_access_code_is_said_without_the_code() {
     // A bridge that echoes the code it was given, as the reference's own
@@ -552,6 +579,10 @@ fn a_wrong_access_code_is_said_without_the_code() {
     assert_eq!(state["session"], "failed");
     assert_eq!(state["refused"], true);
     assert_eq!(state["said"], "Incorrect password");
+    // Not dialled again with it.
+    std::thread::sleep(Duration::from_millis(80));
+    probe.ask("bambu_state", json!({ "redial": true }));
+    assert_eq!(mock.requests("connect_printer").len(), 1);
     // Forgotten, to be entered again (`erase_user_access_code`).
     let printers = probe.ask("bambu_printers", json!({}));
     assert_eq!(printers["printers"][0]["has_access_code"], false);
@@ -1149,7 +1180,7 @@ fn the_keychain_is_asked_only_when_a_code_is_needed_and_once_a_run() {
     assert_eq!(printers["printers"][0]["has_access_code"], true);
     assert_eq!(
         printers["secrets"]["at_hand"], false,
-        "the page does not dial by itself"
+        "not asked of the store yet"
     );
     ask("bambu_state", json!({ "redial": true }));
     ask("bambu_bridge", json!({}));

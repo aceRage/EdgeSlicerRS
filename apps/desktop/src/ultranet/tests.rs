@@ -24,6 +24,8 @@ fn quick() -> Timeouts {
         account: Duration::from_secs(5),
         picture: Duration::from_secs(5),
         picture_again: Duration::from_millis(50),
+        redial_lost: Duration::from_secs(10),
+        redial_failed: Duration::from_millis(50),
     }
 }
 
