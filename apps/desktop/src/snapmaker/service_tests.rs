@@ -26,6 +26,8 @@ fn the_code_counts_not_the_status() {
             "Snapmaker's service refused (602000): Nosuch".into()
         ))
     );
+    let over = of(200, json!({ "code": 601005 }));
+    assert_eq!(over, Err(Trouble::Certificate));
     assert_eq!(
         read(502, "<html>"),
         Err(Trouble::Said("Snapmaker's service refused (502).".into()))

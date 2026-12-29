@@ -30,7 +30,7 @@ use crate::snapmaker::{
     account::{self, CloudPrinter, Region, Sites, User},
     broker::{Broker, Printer, Trust},
     send::{self, SnapmakerCloud},
-    service::{Service, Timeouts, Trouble},
+    service::{CERTIFICATE_OVER, Service, Timeouts, Trouble},
 };
 
 /// The calls answered here.
@@ -330,6 +330,7 @@ impl Session {
             }
             Err(Trouble::Unreachable) => tr(UNREACHED),
             Err(Trouble::Ended) => tr(REFUSED),
+            Err(Trouble::Certificate) => format!("{}\n{CERTIFICATE_OVER}", tr(REFUSED)),
             Err(Trouble::Said(said)) => format!("{}\n{said}", tr(REFUSED)),
         };
         let mut state = lock(&self.snapmaker.state);
@@ -416,22 +417,28 @@ impl Session {
             let state = lock(&self.snapmaker.state);
             (state.region, state.broker.clone(), state.bound(id)?.clone())
         };
-        let token = match broker.has_pass() {
+        let token = match broker.stands_for(&printer.sn) {
             true => None,
             false => Some(self.snapmaker_token_kept(region)?),
         };
         let service = self.snapmaker.service(region)?;
-        let source = Arc::new(move || match &token {
-            Some(Some(token)) => service.broker(token),
-            Some(None) => Err(Trouble::Ended),
+        let token = Arc::new(move || match &token {
+            Some(token) => token.clone().ok_or(Trouble::Ended),
             // The way known a moment ago is over: the next question has the
             // token with it.
             None => Err(Trouble::Unreachable),
         });
         let name = printer.shown().to_owned();
+        let (asked, with, id, sn) = (
+            service.clone(),
+            token.clone(),
+            printer.id,
+            printer.sn.clone(),
+        );
         let way = Printer {
             broker,
-            source,
+            source: Arc::new(move || service.broker(&token()?)),
+            allow: Arc::new(move |pass| asked.allow(&with()?, pass, &id, &sn)),
             serial: printer.sn,
         };
         Ok((Http::over(Arc::new(way), self.hosts.timeouts), name))

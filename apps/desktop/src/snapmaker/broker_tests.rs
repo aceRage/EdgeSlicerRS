@@ -27,6 +27,7 @@ fn printer(mock: &mock::Broker, trust: Trust, times: Times, serial: &str) -> Pri
     Printer {
         broker: Arc::new(Broker::with(trust, times)),
         source: Arc::new(move || Ok(pass.clone())),
+        allow: Arc::new(|_| Ok(())),
         serial: serial.into(),
     }
 }
@@ -70,6 +71,7 @@ fn a_silent_printer_and_one_not_the_accounts_are_said() {
     let other = Printer {
         broker: printer.broker.clone(),
         source: printer.source.clone(),
+        allow: printer.allow.clone(),
         serial: mock::FORBIDDEN.into(),
     };
     let Err(Failure::Error(said)) = ask(&other, "printer.info") else {
@@ -112,7 +114,10 @@ fn a_cut_line_is_made_again_and_nothing_is_sent_twice() {
         mock.cut();
         asking.join().unwrap()
     });
-    assert_eq!(failed, Err(Failure::Error(broke())));
+    let Err(Failure::Error(said)) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(said.contains("when the printer was asked"), "{said}");
     assert!(began.elapsed() < Duration::from_secs(15));
     let until = Instant::now() + Duration::from_secs(10);
     while ask(&printer, "printer.info").is_err() {
@@ -140,6 +145,7 @@ fn it_is_not_tried_again_at_once_nor_kept_unused() {
             count.fetch_add(1, Ordering::Relaxed);
             Err(Trouble::Said("no pass".into()))
         }),
+        allow: Arc::new(|_| Ok(())),
         serial: SERIAL.into(),
     };
     for _ in 0..3 {
@@ -189,11 +195,109 @@ fn signed_out_there_is_no_way_back() {
     let printer = printer(&mock, mock.trust.clone(), times(), SERIAL);
     assert!(ask(&printer, "printer.info").is_ok());
     printer.broker.end();
-    assert!(!printer.broker.has_pass());
+    assert!(!printer.broker.stands_for(SERIAL));
     for _ in 0..2 {
         assert!(ask(&printer, "printer.info").is_err());
         std::thread::sleep(Duration::from_millis(250));
     }
     assert_eq!(mock.connections.load(Ordering::Relaxed), 1);
     assert_eq!(mock.methods(), ["printer.info"]);
+}
+
+/// The broker takes the account, but is not open to a printer until the
+/// service was asked for it, on each connection.
+#[test]
+fn the_broker_is_opened_to_each_printer_on_each_connection() {
+    const OTHER: &str = "SN0002";
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let shut = || {
+        mock.closed
+            .lock()
+            .unwrap()
+            .extend([SERIAL.into(), OTHER.into()])
+    };
+    shut();
+    let mut one = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    // Not asked for: cut off, and it is said at what.
+    let Err(Failure::Error(said)) = ask(&one, "printer.info") else {
+        panic!("open");
+    };
+    assert!(said.contains("was to be listened to"), "{said}");
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let opening = |serial: &'static str| -> Allow {
+        let (closed, asked) = (mock.closed.clone(), asked.clone());
+        Arc::new(move |pass| {
+            assert_eq!(pass.client_id, "app-42");
+            lock(&closed).remove(serial);
+            lock(&asked).push(serial);
+            Ok(())
+        })
+    };
+    one.broker = Arc::new(Broker::with(mock.trust.clone(), times()));
+    one.allow = opening(SERIAL);
+    let other = Printer {
+        broker: one.broker.clone(),
+        source: one.source.clone(),
+        allow: opening(OTHER),
+        serial: OTHER.into(),
+    };
+    for printer in [&one, &other, &one] {
+        assert!(ask(printer, "printer.info").is_ok());
+    }
+    assert_eq!(*lock(&asked), [SERIAL, OTHER]);
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 2);
+    shut();
+    mock.cut();
+    let until = Instant::now() + Duration::from_secs(10);
+    while lock(&asked).len() < 3 || ask(&one, "printer.info").is_err() {
+        assert!(Instant::now() < until, "not opened again");
+        let _ = ask(&one, "printer.info");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(*lock(&asked), [SERIAL, OTHER, SERIAL]);
+}
+
+#[test]
+fn a_printer_refused_leaves_the_others_and_an_old_certificate_is_replaced() {
+    let mock = mock::Broker::start(mock::HOST, answering());
+    let one = printer(&mock, mock.trust.clone(), times(), SERIAL);
+    let count = Arc::new(AtomicU64::new(0));
+    let asked = count.clone();
+    let refused = Printer {
+        broker: one.broker.clone(),
+        source: one.source.clone(),
+        allow: Arc::new(move |_| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Err(Trouble::Said("not yours".into()))
+        }),
+        serial: "SN0009".into(),
+    };
+    for _ in 0..3 {
+        let failed = ask(&refused, "printer.info");
+        assert_eq!(failed, Err(Failure::Error("not yours".into())));
+        assert!(ask(&one, "printer.info").is_ok());
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 1);
+
+    // The certificate kept is over: another is asked for, once.
+    let (passes, tries) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (new, tried, source) = (passes.clone(), tries.clone(), one.source.clone());
+    let late = Printer {
+        broker: one.broker.clone(),
+        source: Arc::new(move || {
+            new.fetch_add(1, Ordering::Relaxed);
+            source()
+        }),
+        allow: Arc::new(move |_| match tried.fetch_add(1, Ordering::Relaxed) {
+            0 => Err(Trouble::Certificate),
+            _ => Ok(()),
+        }),
+        serial: "SN0002".into(),
+    };
+    assert!(ask(&late, "printer.info").is_ok());
+    assert_eq!(passes.load(Ordering::Relaxed), 1);
+    assert_eq!(tries.load(Ordering::Relaxed), 2);
+    assert_eq!(mock.connections.load(Ordering::Relaxed), 2);
 }

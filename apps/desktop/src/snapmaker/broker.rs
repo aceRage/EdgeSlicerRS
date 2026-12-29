@@ -5,7 +5,11 @@
 //! `<serial>/request` and `<serial>/response`, QoS 1, the body),
 //! `Utils/TimeSyncManager.cpp` (`cli_time`, `dev_time`), and Snapmaker's
 //! bundled page (`/user/device/getMqttCert`, whose client certificate the
-//! account signs in to the broker with; keep alive 30 s).
+//! account signs in to the broker with; keep alive 30 s). Before each
+//! connection the page has the service open the broker to the printer for
+//! that certificate (`/user/device/checkAuth`); without it the broker takes
+//! the account, and ends the connection at the first question about the
+//! printer without a word.
 //!
 //! **Differs**: the reference checks the broker's certificate but not whose
 //! it is (`Utils/MQTT.cpp` l.213, `set_verify(false)`), and writes the
@@ -21,7 +25,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant, SystemTime},
@@ -31,7 +35,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde_json::{Value, json};
 
 use super::mqtt::{self, Broken, Packet, Wire};
-use super::service::Trouble;
+use super::service::{CERTIFICATE_OVER, Trouble};
 use crate::api::i18n::tr;
 use crate::hosts::{over_rpc::Way, rpc::Failure};
 
@@ -172,6 +176,9 @@ struct Link {
     ahead: Mutex<HashMap<String, i64>>,
     since: Instant,
     used: Mutex<Instant>,
+    /// What was done last ([`HEARING`], [`ASKING`], [`ANSWERED`]), to say
+    /// where it broke: the broker gives no reason.
+    step: AtomicU8,
     packets: AtomicU16,
     broken: AtomicBool,
     /// Ended because nobody used it.
@@ -191,6 +198,7 @@ impl Link {
             ahead: Mutex::default(),
             since: Instant::now(),
             used: Mutex::new(Instant::now()),
+            step: AtomicU8::new(ANSWERED),
             packets: AtomicU16::new(0),
             broken: AtomicBool::new(false),
             unused: AtomicBool::new(false),
@@ -294,6 +302,7 @@ impl Link {
         // answers come here as well.
         let waiting = (answer["id"].as_u64()).and_then(|id| lock(&self.waiting).remove(&id));
         if let Some(waiting) = waiting {
+            self.step.store(ANSWERED, Ordering::Release);
             let _ = waiting.send(answer);
         }
     }
@@ -317,6 +326,7 @@ impl Link {
         let (tell, told) = mpsc::channel();
         let id = self.packet();
         lock(&self.subscribed).insert(id, tell);
+        self.step.store(HEARING, Ordering::Release);
         let topic = format!("{serial}{}", self.pass.response);
         let taken = self.sent(&mqtt::subscribe(id, &topic), &told, until);
         lock(&self.subscribed).remove(&id);
@@ -337,16 +347,26 @@ impl Link {
     ) -> Result<T, String> {
         // Broken before the question was put down: nobody would be told.
         if self.wire.send(packet).is_err() || self.broken.load(Ordering::Acquire) {
-            return Err(broke());
+            return Err(self.broke());
         }
         (told.recv_timeout(until.saturating_duration_since(Instant::now()))).map_err(|error| {
             match error {
                 mpsc::RecvTimeoutError::Timeout => {
                     "The printer did not answer through Snapmaker's broker.".into()
                 }
-                mpsc::RecvTimeoutError::Disconnected => broke(),
+                mpsc::RecvTimeoutError::Disconnected => self.broke(),
             }
         })
+    }
+
+    /// That it broke off, and at what.
+    fn broke(&self) -> String {
+        match self.step.load(Ordering::Acquire) {
+            HEARING => "Snapmaker's broker broke the connection off when the printer was to be listened to.",
+            ASKING => "Snapmaker's broker broke the connection off when the printer was asked.",
+            _ => "The connection to Snapmaker's broker broke off.",
+        }
+        .into()
     }
 
     fn ask(
@@ -372,15 +392,16 @@ impl Link {
         }
         let topic = format!("{serial}{}", self.pass.request);
         let packet = mqtt::publish(self.packet(), &topic, body.to_string().as_bytes());
+        self.step.store(ASKING, Ordering::Release);
         let answer = self.sent(&packet, &told, until);
         lock(&self.waiting).remove(&id);
         answer
     }
 }
 
-fn broke() -> String {
-    "The connection to Snapmaker's broker broke off.".into()
-}
+const HEARING: u8 = 1;
+const ASKING: u8 = 2;
+const ANSWERED: u8 = 3;
 
 /// Why there is no connection. The system's words are not shown: they can
 /// hold the address.
@@ -423,6 +444,9 @@ const OVER: &str = "Login information expired. Please login again.";
 /// Where the pass comes from: the account's service.
 pub type Source = Arc<dyn Fn() -> Result<Pass, Trouble> + Send + Sync>;
 
+/// Has the service open the broker to one printer for a pass.
+pub type Allow = Arc<dyn Fn(&Pass) -> Result<(), Trouble> + Send + Sync>;
+
 /// The account's broker, connected when it is needed.
 pub struct Broker {
     now: Mutex<Standing>,
@@ -434,6 +458,9 @@ pub struct Broker {
 struct Standing {
     link: Option<Arc<Link>>,
     pass: Option<Pass>,
+    /// By serial, what the service said for this connection: a printer the
+    /// broker is open to, or why it is not and when to ask again.
+    allowed: HashMap<String, Result<(), (Instant, String)>>,
     /// Failures in a row, when it may be tried again, and the last reason.
     failed: u32,
     not_before: Option<Instant>,
@@ -463,9 +490,11 @@ impl Broker {
         }
     }
 
-    /// Whether the account's service need not be asked for a way in.
-    pub fn has_pass(&self) -> bool {
-        lock(&self.now).pass.is_some()
+    /// Whether the printer can be asked without the account's service.
+    pub fn stands_for(&self, serial: &str) -> bool {
+        let now = lock(&self.now);
+        (now.link.as_ref()).is_some_and(|link| !link.broken.load(Ordering::Acquire))
+            && matches!(now.allowed.get(serial), Some(Ok(())))
     }
 
     /// Whether the service said that the account's session is over.
@@ -488,59 +517,108 @@ impl Broker {
         }
     }
 
-    /// The connection, made if there is none. Held while it is made: the
-    /// broker takes one connection for an account.
-    fn link(&self, source: &Source) -> Result<Arc<Link>, String> {
+    /// The connection, made if there is none, and open to the printer. Held
+    /// while it is made: the broker takes one connection for an account.
+    fn link(&self, printer: &Printer) -> Result<Arc<Link>, String> {
         let mut now = lock(&self.now);
         if now.ended {
             return Err(tr(OVER));
         }
-        if let Some(link) = &now.link {
-            if !link.broken.load(Ordering::Acquire) {
-                return Ok(link.clone());
-            }
-            let unused = link.unused.load(Ordering::Acquire);
-            now.link = None;
-            if !unused {
+        if let Some(link) = now.link.take_if(|link| link.broken.load(Ordering::Acquire)) {
+            // Each connection is opened to its printers anew.
+            now.allowed.clear();
+            if !link.unused.load(Ordering::Acquire) {
                 // Another program of the account may have taken its place
                 // at the broker, and would again.
-                now.why = broke();
+                now.why = link.broke();
                 now.fail(self.times.again);
             }
         }
-        if now.not_before.is_some_and(|at| Instant::now() < at) {
-            return Err(now.why.clone());
-        }
-        let made = match now.pass.clone() {
-            Some(pass) => Ok(pass),
-            None => source().map_err(|trouble| match trouble {
-                Trouble::Ended => {
-                    now.refused = true;
-                    tr(OVER)
-                }
-                Trouble::Unreachable => "Snapmaker's service could not be reached.".into(),
-                Trouble::Said(said) => said,
-            }),
-        }
-        .and_then(|pass| Ok((Link::open(&pass, &self.trust, &self.times)?, pass)));
-        match made {
-            Ok((link, pass)) => {
-                now.link = Some(link.clone());
-                now.pass = Some(pass);
-                Ok(link)
+        match (&now.link, now.allowed.get(&printer.serial)) {
+            (Some(link), Some(Ok(()))) => return Ok(link.clone()),
+            (_, Some(Err((until, why)))) if Instant::now() < *until => return Err(why.clone()),
+            (None, _) if now.not_before.is_some_and(|at| Instant::now() < at) => {
+                return Err(now.why.clone());
             }
-            Err(why) => {
-                // A new pass is asked for next time: this one may be over.
+            _ => {}
+        }
+        let (mut pass, kept) = match now.pass.clone() {
+            Some(pass) => (pass, true),
+            None => (now.ask_pass(&printer.source, self.times.again)?, false),
+        };
+        let mut allowed = (printer.allow)(&pass);
+        if kept && allowed == Err(Trouble::Certificate) {
+            // The pass is over: once more with another.
+            if let Some(link) = now.link.take() {
+                link.wire.close();
+            }
+            now.allowed.clear();
+            pass = now.ask_pass(&printer.source, self.times.again)?;
+            allowed = (printer.allow)(&pass);
+        }
+        if let Err(trouble) = allowed {
+            if trouble == Trouble::Certificate {
                 now.pass = None;
-                now.why = why.clone();
-                now.fail(self.times.again);
-                Err(why)
             }
+            // This printer only: the others may well be open.
+            let why = now.said(trouble);
+            let until = Instant::now() + self.times.again * 4;
+            now.allowed
+                .insert(printer.serial.clone(), Err((until, why.clone())));
+            return Err(why);
         }
+        let link = match now.link.clone() {
+            Some(link) => link,
+            None => match Link::open(&pass, &self.trust, &self.times) {
+                Ok(link) => link,
+                Err(why) => {
+                    now.failed_with(&why, self.times.again);
+                    return Err(why);
+                }
+            },
+        };
+        now.link = Some(link.clone());
+        now.allowed.insert(printer.serial.clone(), Ok(()));
+        Ok(link)
     }
 }
 
 impl Standing {
+    /// Another pass from the service.
+    fn ask_pass(&mut self, source: &Source, again: Duration) -> Result<Pass, String> {
+        match source() {
+            Ok(pass) => {
+                self.pass = Some(pass.clone());
+                Ok(pass)
+            }
+            Err(trouble) => {
+                let why = self.said(trouble);
+                self.failed_with(&why, again);
+                Err(why)
+            }
+        }
+    }
+
+    /// The service's trouble in words.
+    fn said(&mut self, trouble: Trouble) -> String {
+        match trouble {
+            Trouble::Ended => {
+                self.refused = true;
+                tr(OVER)
+            }
+            Trouble::Unreachable => "Snapmaker's service could not be reached.".into(),
+            Trouble::Certificate => CERTIFICATE_OVER.into(),
+            Trouble::Said(said) => said,
+        }
+    }
+
+    fn failed_with(&mut self, why: &str, again: Duration) {
+        // A new pass is asked for next time: this one may be over.
+        self.pass = None;
+        self.why = why.to_owned();
+        self.fail(again);
+    }
+
     fn fail(&mut self, again: Duration) {
         let wait = again * 2u32.pow(self.failed.min(3));
         self.failed += 1;
@@ -552,12 +630,13 @@ impl Standing {
 pub struct Printer {
     pub broker: Arc<Broker>,
     pub source: Source,
+    pub allow: Allow,
     pub serial: String,
 }
 
 impl Way for Printer {
     fn ask(&self, method: &str, params: &Value, within: Duration) -> Result<Value, Failure> {
-        let link = self.broker.link(&self.source).map_err(Failure::Error)?;
+        let link = self.broker.link(self).map_err(Failure::Error)?;
         let until = Instant::now() + within;
         let answer = link
             .ask(&self.serial, method, params, until)

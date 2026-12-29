@@ -9,7 +9,8 @@
 //!   as Snapmaker's bundled page asks (main.*.js).
 //!
 //! - The way to its printers: `GET .../user/device/getMqttCert`, the same
-//!   way ([`super::broker`]).
+//!   way ([`super::broker`]), and before each connection
+//!   `GET .../user/device/checkAuth?deviceId&certId&sn` for a printer.
 //!
 //! An answer is `{ code, msg, data }`: 200 or 0 is success, whatever the
 //! HTTP status; 401, 100110 and 100000 to 199999 mean that the session is
@@ -25,6 +26,7 @@ use serde_json::{Value, json};
 
 use super::account::{CloudPrinter, Sites, User};
 use super::broker::Pass;
+use crate::hosts::snapmaker::encode;
 
 /// Why the service gave nothing.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,9 +35,15 @@ pub enum Trouble {
     Ended,
     /// It did not answer.
     Unreachable,
+    /// The certificate for the broker is over (601005 `deviceCertInvalid`).
+    Certificate,
     /// Anything else, in words to show.
     Said(String),
 }
+
+/// [`Trouble::Certificate`] in words.
+pub const CERTIFICATE_OVER: &str =
+    "Snapmaker's service no longer takes the account's certificate for its broker.";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
@@ -166,6 +174,22 @@ impl Service {
             Trouble::Said("Snapmaker's service answered without a way to its broker.".into())
         })
     }
+
+    /// Has the broker opened to a printer for the certificate of `pass`,
+    /// which goes by the client's id there. The page asks before each
+    /// connection.
+    pub fn allow(&self, token: &str, pass: &Pass, id: &str, sn: &str) -> Result<(), Trouble> {
+        let url = format!(
+            "{}/user/device/checkAuth?deviceId={}&certId={}&sn={}",
+            self.sites.api,
+            encode(id, false),
+            encode(&pass.client_id, false),
+            encode(sn, false),
+        );
+        self.ask(&url, Some(&format!("Bearer {token}")), &Ask::Get)
+            .map(|_| ())
+            .map_err(|trouble| clean(trouble, token))
+    }
 }
 
 /// The token out of what the service said.
@@ -184,6 +208,7 @@ fn read(status: u16, body: &str) -> Result<Value, Trouble> {
     let over = |code: i64| code == 401 || (100_000..=199_999).contains(&code);
     match code {
         Some(code) if over(code) => Err(Trouble::Ended),
+        Some(601_005) => Err(Trouble::Certificate),
         _ if status == 401 || status == 403 => Err(Trouble::Ended),
         Some(0 | 200) => Ok(answer["data"].clone()),
         None if (200..300).contains(&status) && answer.is_object() => Ok(answer["data"].clone()),

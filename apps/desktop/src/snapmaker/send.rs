@@ -20,7 +20,7 @@ use std::{io::Read, sync::atomic::Ordering, time::Duration};
 
 use serde_json::{Value, json};
 
-use super::service::{Service, Trouble};
+use super::service::{CERTIFICATE_OVER, Service, Trouble};
 use crate::hosts::{
     Failure, Host, Http, NO_UNLOAD, Progress, Status, Toolhead, Upload, base64, rpc,
     snapmaker::{Preferences, SnapmakerLan, file_name, identity_mapping, mapping_script},
@@ -72,6 +72,7 @@ fn said(trouble: Trouble) -> String {
     match trouble {
         Trouble::Ended => crate::api::i18n::tr("Login information expired. Please login again."),
         Trouble::Unreachable => "Snapmaker's service could not be reached.".into(),
+        Trouble::Certificate => CERTIFICATE_OVER.into(),
         Trouble::Said(said) => said,
     }
 }
