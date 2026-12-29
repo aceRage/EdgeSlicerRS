@@ -61,7 +61,8 @@ pub const PART: usize = 1024 * 1024;
 /// The port of the printer's websocket (ElegooLink.cpp l.602).
 pub const WEBSOCKET_PORT: u16 = 3030;
 
-/// The Centauri Carbon 2 is another protocol (`ElegooCc2`), not built:
+/// The Centauri Carbon 2 is another protocol (`ElegooCc2`): Device has it
+/// (`device::cc2`), sending to it is not built;
 /// the reference's test for it (ElegooLink.cpp `config_is_cc2`,
 /// ElegooCc2.cpp `is_cc2_model`).
 pub fn is_cc2(printer_model: &str) -> bool {

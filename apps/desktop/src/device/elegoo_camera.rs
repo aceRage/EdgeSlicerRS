@@ -12,6 +12,9 @@
 //!   is; that is taken on the printer's own host alone (`target_of`).
 //! - A stream that breaks off is asked for again twice.
 //!
+//! A Centauri Carbon 2's is read the same way from its own address
+//! (`Source`, made in `cc2`).
+//!
 //! The page takes the frames through the session (`Device::camera`), as a
 //! Snapmaker U1's (`u1_camera`). A page that went away without saying so is
 //! noticed by its asking no more.
@@ -30,11 +33,14 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::hosts::{base64, elegoo::ElegooLink};
+use crate::{
+    api::i18n::tr,
+    hosts::{base64, elegoo::ElegooLink},
+};
 
 /// `kVideoPort`, `kStreamLimit`.
 pub const VIDEO_PORT: u16 = 3031;
-const VIEWERS: u32 = 4;
+pub const VIEWERS: u32 = 4;
 /// How long after one frame the page asks for the next, in milliseconds.
 const PACE: u64 = 100;
 /// `kMaxReconnects`; and how long a stream plays to have them again.
@@ -114,23 +120,63 @@ pub fn target_of(said: &str, printer: &str) -> Option<Target> {
     })
 }
 
+/// Asks a printer for its camera: the address it says, where it says one.
+type TurnOn = Box<dyn Fn() -> Result<Option<String>, Failed> + Send>;
+
+/// A printer's camera: where its stream is, and how the printer is asked
+/// for it when that gives nothing.
+pub struct Source {
+    pub target: Target,
+    /// How many it lets in, where that is known.
+    pub viewers: Option<u32>,
+    pub turn_on: TurnOn,
+}
+
+impl From<ElegooLink> for Source {
+    /// The first Carbon's, with command 386.
+    fn from(link: ElegooLink) -> Self {
+        Self {
+            target: Target {
+                host: link.host().to_owned(),
+                port: link.video_port,
+                path: "/video".into(),
+            },
+            viewers: Some(VIEWERS),
+            turn_on: Box::new(move || {
+                let answer = link
+                    .ask(386, json!({ "Enable": 1 }))
+                    .map_err(|_| Failed::Other)?;
+                match answer["Ack"].as_i64() {
+                    Some(0) => Ok(answer["VideoUrl"].as_str().map(str::to_owned)),
+                    Some(1) => Err(Failed::Busy),
+                    Some(2) => Err(Failed::NoCamera),
+                    _ => Err(Failed::Other),
+                }
+            }),
+        }
+    }
+}
+
 /// Why there is no picture (`message_for`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Failed {
+pub enum Failed {
     Busy,
     NoCamera,
     Other,
 }
 
 impl Failed {
-    fn said(self) -> String {
-        match self {
-            Self::Busy => {
-                format!("Camera busy: too many viewers (Elegoo allows {VIEWERS}).")
+    fn said(self, viewers: Option<u32>) -> String {
+        match (self, viewers) {
+            (Self::Busy, Some(viewers)) => {
+                format!("Camera busy: too many viewers (Elegoo allows {viewers}).")
             }
-            Self::NoCamera => "This printer reports no camera.".into(),
-            Self::Other => format!(
-                "Can't read the printer's camera. Check that it is on and on this network. If other viewers are open, the printer lets only {VIEWERS} in."
+            (Self::NoCamera, _) => "This printer reports no camera.".into(),
+            (Self::Other, Some(viewers)) => format!(
+                "Can't read the printer's camera. Check that it is on and on this network. If other viewers are open, the printer lets only {viewers} in."
+            ),
+            (Self::Busy | Self::Other, None) => tr(
+                "Can't read the printer's camera. Check that the printer is on and on this network, and close other programs that show its camera: it may let only one in.",
             ),
         }
     }
@@ -193,6 +239,7 @@ pub struct Relays {
 }
 
 struct Relay {
+    viewers: Option<u32>,
     now: Mutex<Now>,
 }
 
@@ -234,12 +281,12 @@ impl Relay {
     }
 
     /// Reads until the relay ends: `Ok` when nobody looks any more.
-    fn run(&self, link: &ElegooLink, times: &Times) -> Result<(), Failed> {
-        let mut target = Target {
-            host: link.host().to_owned(),
-            port: link.video_port,
-            path: "/video".into(),
-        };
+    fn run(&self, source: Source, times: &Times) -> Result<(), Failed> {
+        let Source {
+            mut target,
+            turn_on,
+            ..
+        } = source;
         let mut enable = true;
         let mut again = 0;
         loop {
@@ -266,20 +313,8 @@ impl Relay {
                 _ => {}
             }
             enable = false;
-            // Command 386, since the address alone gave nothing.
-            let answer = link
-                .ask(386, json!({ "Enable": 1 }))
-                .map_err(|_| Failed::Other)?;
-            match answer["Ack"].as_i64() {
-                Some(0) => {}
-                Some(1) => return Err(Failed::Busy),
-                Some(2) => return Err(Failed::NoCamera),
-                _ => return Err(Failed::Other),
-            }
-            if let Some(said) = answer["VideoUrl"]
-                .as_str()
-                .and_then(|said| target_of(said, link.host()))
-            {
+            // The printer is asked, since the address alone gave nothing.
+            if let Some(said) = turn_on()?.and_then(|said| target_of(&said, &target.host)) {
                 target = said;
             }
         }
@@ -372,9 +407,10 @@ impl Relays {
     }
 
     /// Somebody looks: at the connection there is, or a new one.
-    pub fn start(self: &Arc<Self>, link: ElegooLink) -> Value {
+    pub fn start(self: &Arc<Self>, source: impl Into<Source>) -> Value {
+        let source = source.into();
         let mut running = lock(&self.running);
-        let host = link.host().to_owned();
+        let host = source.target.host.clone();
         let live = running.get(&host).is_some_and(|relay| {
             let mut now = lock(&relay.now);
             let live = !now.ended && now.failed.is_none();
@@ -386,6 +422,7 @@ impl Relays {
         });
         if !live {
             let relay = Arc::new(Relay {
+                viewers: source.viewers,
                 now: Mutex::new(Now {
                     began: Instant::now(),
                     asked: Instant::now(),
@@ -400,7 +437,7 @@ impl Relays {
             running.insert(host, relay.clone());
             let times = self.times;
             std::thread::spawn(move || {
-                let ended = relay.run(&link, &times);
+                let ended = relay.run(source, &times);
                 let mut now = lock(&relay.now);
                 now.failed = ended.err();
                 now.ended = true;
@@ -425,7 +462,7 @@ impl Relays {
         if now.ended || late {
             now.ended = true;
             running.remove(host);
-            return Err(now.failed.unwrap_or(Failed::Other).said());
+            return Err(now.failed.unwrap_or(Failed::Other).said(relay.viewers));
         }
         now.asked = Instant::now();
         now.left = None;
