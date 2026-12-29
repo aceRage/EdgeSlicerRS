@@ -8,7 +8,10 @@
 //! (`print_host`). Nothing is asked of a printer but when the page asks,
 //! while Device is looked at. No answer holds a key or an access code.
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use serde_json::{Value, json};
 
@@ -39,6 +42,8 @@ pub(super) struct Devices {
     /// read, by printer and file; one confirmation, one start
     /// (ElegooSdcpFiles.cpp `m_confirmed_plan`).
     pub(super) confirmed: Mutex<HashMap<String, String>>,
+    /// The cameras of U1s running (`u1_camera`).
+    monitors: Arc<device::u1_camera::Monitors>,
     /// What each printer of "Printers" last answered (`all_printers`).
     pub(super) board: Mutex<HashMap<String, super::all_printers::Known>>,
 }
@@ -118,12 +123,14 @@ impl Devices {
                 Box::new(device::klipper::Klipper {
                     http: Http::new(&connection, timeouts)?,
                     u1: true,
+                    monitors: self.monitors.clone(),
                 })
             }
             "octoprint" => match self.octo_kind(&connection, timeouts)? {
                 "moonraker" => Box::new(device::klipper::Klipper {
                     http: Http::new(&connection, timeouts)?,
                     u1: false,
+                    monitors: self.monitors.clone(),
                 }),
                 _ => Box::new(device::octo::Octo {
                     http: Http::new(&connection, timeouts)?,
@@ -187,6 +194,11 @@ impl Devices {
 }
 
 impl Session {
+    /// The app ends: no printer is left with its camera running for it.
+    pub fn cameras_off(&self) {
+        self.devices.monitors.end();
+    }
+
     pub(super) fn device_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "device_info" => self.device_info(args),

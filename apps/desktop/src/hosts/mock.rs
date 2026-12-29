@@ -124,6 +124,16 @@ impl Printer {
     /// `script` is given each request and those before it. `slow` waits
     /// that long before reading a request's body (to see a cancel).
     pub fn start(script: Box<Script>, slow: Option<Duration>) -> Self {
+        Self::with_socket(script, slow, None)
+    }
+
+    /// With a websocket at the same port, as Moonraker has (`/websocket`):
+    /// each message is answered as `says` says, on a thread of its own.
+    pub fn with_socket(
+        script: Box<Script>,
+        slow: Option<Duration>,
+        says: Option<Arc<Says>>,
+    ) -> Self {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("a port on 127.0.0.1");
         let port = server.server_addr().to_ip().expect("an IP address").port();
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -138,7 +148,10 @@ impl Printer {
                     std::thread::sleep(wait);
                 }
                 let mut body = Vec::new();
-                let _ = request.as_reader().read_to_end(&mut body);
+                // A websocket's request has no body: what follows is its own.
+                if request.url() != "/websocket" {
+                    let _ = request.as_reader().read_to_end(&mut body);
+                }
                 let one = Got {
                     method: request.method().to_string(),
                     url: request.url().to_owned(),
@@ -149,6 +162,25 @@ impl Printer {
                         .collect(),
                     body,
                 };
+                if one.url == "/websocket"
+                    && let Some(says) = says.clone()
+                {
+                    let key = one
+                        .header("Sec-WebSocket-Key")
+                        .unwrap_or_default()
+                        .to_owned();
+                    let before = kept.lock().unwrap().clone();
+                    // The key is wanted here as anywhere.
+                    let (status, text) = script(&one, &before);
+                    kept.lock().unwrap().push(one);
+                    if status == 401 {
+                        let _ = request
+                            .respond(tiny_http::Response::from_string(text).with_status_code(401));
+                    } else {
+                        std::thread::spawn(move || upgraded(request, &key, &*says));
+                    }
+                    continue;
+                }
                 let before = kept.lock().unwrap().clone();
                 let (status, text) = script(&one, &before);
                 kept.lock().unwrap().push(one);
@@ -188,6 +220,35 @@ impl Printer {
 impl Drop for Printer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The websocket a request asked for, until its other end closes it.
+fn upgraded(request: tiny_http::Request, key: &str, says: &Says) {
+    let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let header = |name: &str, value: &str| {
+        tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
+    };
+    let answer = tiny_http::Response::empty(101)
+        .with_header(header("Upgrade", "websocket"))
+        .with_header(header("Connection", "Upgrade"))
+        .with_header(header("Sec-WebSocket-Accept", &accept));
+    let stream = request.upgrade("websocket", answer);
+    let role = tungstenite::protocol::Role::Server;
+    let mut socket = tungstenite::WebSocket::from_raw_socket(stream, role, None);
+    let mut count = 0;
+    while let Ok(message) = socket.read() {
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let message = serde_json::from_str(text.as_str()).unwrap_or_default();
+        // Moonraker tells everyone its notifications in between.
+        let told = serde_json::json!({ "jsonrpc": "2.0", "method": "notify_proc_stat_update", "params": [{}] });
+        let _ = socket.send(Message::text(told.to_string()));
+        if let Some(answer) = says(&message, count) {
+            let _ = socket.send(Message::text(answer.to_string()));
+        }
+        count += 1;
     }
 }
 
@@ -329,6 +390,36 @@ pub struct U1Setup {
     /// Klipper's) and its webcam: (service, stream URL).
     pub objects: Vec<&'static str>,
     pub webcam: Option<(&'static str, &'static str)>,
+    /// How its own firmware's camera behaves.
+    pub camera: Camera,
+}
+
+/// A U1's camera under its own firmware (`device::u1_camera`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Camera {
+    /// A new picture each time one is fetched.
+    Live,
+    /// The same picture for ever.
+    Still,
+    /// It starts, and no picture is there.
+    Missing,
+    /// It starts, and what is there is no picture.
+    NoPicture,
+    /// It names an encrypted picture.
+    Encrypted,
+    /// It does not start, and says why.
+    Refused,
+    /// The firmware has no such call.
+    Unknown,
+    /// Nothing is answered.
+    Silent,
+}
+
+/// A picture by its first bytes, and a number that makes it another.
+pub fn jpeg(number: u64) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    bytes.extend(number.to_be_bytes());
+    bytes
 }
 
 /// A U1's objects, as the reference queries them (SnapmakerLan.cpp l.803).
@@ -368,6 +459,7 @@ impl Default for U1Setup {
             steps: 4,
             objects: U1_OBJECTS.to_vec(),
             webcam: Some(("webrtc-camerastreamer", "/webcam/webrtc")),
+            camera: Camera::Live,
         }
     }
 }
@@ -390,6 +482,51 @@ pub struct U1State {
     pub led: bool,
     pub homed: String,
     pub commands: Vec<String>,
+    /// Whether it keeps its camera's picture, the camera's calls it was
+    /// sent with their parameters, and the pictures fetched.
+    pub monitor: bool,
+    pub camera_calls: Vec<(String, Value)>,
+    pub pictures: u64,
+}
+
+/// What a U1 answers its camera's calls (`resources/web/flutter_web`: what
+/// the page makes of them).
+fn camera_answer(u1: &mut U1State, camera: Camera, message: &Value) -> Option<Value> {
+    let method = message["method"].as_str().unwrap_or_default().to_owned();
+    if camera == Camera::Silent {
+        return None;
+    }
+    let answer = |key: &str, value: Value| {
+        Some(serde_json::json!({ "jsonrpc": "2.0", key: value, "id": message["id"] }))
+    };
+    if camera == Camera::Unknown || !method.starts_with("camera.") {
+        return answer(
+            "error",
+            serde_json::json!({ "code": -32601, "message": "Method not found" }),
+        );
+    }
+    u1.camera_calls
+        .push((method.clone(), message["params"].clone()));
+    if method == "camera.stop_monitor" {
+        u1.monitor = false;
+        return answer("result", serde_json::json!({ "state": "success" }));
+    }
+    if camera == Camera::Refused {
+        return answer(
+            "result",
+            serde_json::json!({ "state": "error", "message": "camera busy" }),
+        );
+    }
+    u1.monitor = true;
+    let name = if camera == Camera::Encrypted {
+        "monitor.jpg.enc"
+    } else {
+        "monitor.jpg"
+    };
+    answer(
+        "result",
+        serde_json::json!({ "state": "success", "url": format!("/files/camera/{name}") }),
+    )
 }
 
 /// What a script the Device page sends does to the mock's state.
@@ -444,7 +581,11 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
         ..U1State::default()
     }));
     let kept = shared.clone();
-    let printer = Printer::start(
+    let (watched, camera) = (shared.clone(), setup.camera);
+    let says = move |message: &Value, _: usize| {
+        camera_answer(&mut watched.lock().unwrap(), camera, message)
+    };
+    let printer = Printer::with_socket(
         Box::new(move |got: &Got, _: &[Got]| {
             let unauthorised = || {
                 (
@@ -627,6 +768,15 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                     "name": "cam", "enabled": true, "service": service, "stream_url": url, "snapshot_url": "/webcam/?action=snapshot",
                 })).collect::<Vec<_>>() })),
                 ("GET", "/webcam/") => (200, "mjpeg".into()),
+                ("GET", "/websocket") => (400, "Can \"Upgrade\" only to \"WebSocket\".".into()),
+                ("GET", "/server/files/camera/monitor.jpg") if u1.monitor && setup.camera != Camera::Missing => {
+                    u1.pictures += 1;
+                    match setup.camera {
+                        Camera::NoPicture => (200, "<html>not a picture</html>".into()),
+                        Camera::Still => (200, bytes_body(&jpeg(7))),
+                        _ => (200, bytes_body(&jpeg(u1.pictures))),
+                    }
+                }
                 ("POST", "/printer/print/pause" | "/printer/print/resume" | "/printer/print/cancel") => {
                     let action = path.rsplit('/').next().unwrap_or_default().to_owned();
                     let (from, to) = match action.as_str() {
@@ -658,6 +808,7 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
             }
         }),
         None,
+        Some(Arc::new(says)),
     );
     (printer, shared)
 }

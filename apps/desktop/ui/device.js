@@ -2,8 +2,8 @@
 
 // The Device page of every printer family (src/device, src/api/device.rs),
 // on the Bambu monitor's layout (StatusPanel.cpp): "Printing Progress" with
-// Pause / Resume / Stop, the camera where the family's API gives a plain
-// stream, the temperatures, fans, speed and lamp, the axes and the
+// Pause / Resume / Stop, the camera where the family's API gives a
+// stream, a page or frames, the temperatures, fans, speed and lamp, the axes and the
 // extruder, the AMS or the toolheads; and Bambu's "HMS" and "Update".
 // Everything is drawn from what the session says the printer has; a
 // control it has not got is not drawn. Every command is asked first: the
@@ -24,11 +24,13 @@ const deviceState = {
   busy: false,
   // The AMS slot picked (`slotKey`).
   slot: null,
-  // Bambu's camera through the bridge: started, and the frame poll.
-  frames: false,
-  frameTimer: null,
-  frameSeq: null,
 };
+
+// The camera while Status is looked at: whose it is (`onDevice`, null while
+// none is shown), a word for the start or check it is at, so that an answer
+// to one given up is not taken for this one's, the last frame, and what
+// went wrong (kept until "Try again" or Device is opened again).
+const liveCamera = { on: null, kind: null, turn: 0, timer: null, seq: null, failed: '' };
 
 const heaterText = (h) => (h ? `${Math.round(h.now)} / ${Math.round(h.target)} °C` : t('N/A'));
 
@@ -43,6 +45,8 @@ function watchDevice(refresh = false) {
     deviceState.caps = null;
     deviceState.reading = null;
     refresh = true;
+    stopCamera();
+    cameraNote('');
     // Nothing of the printer before is left standing under this one's name
     // while it is asked (one that is off takes seconds to say so).
     drawDevice({ said: '…', error: '' });
@@ -52,6 +56,9 @@ function watchDevice(refresh = false) {
     stopCamera();
     return;
   }
+  // Opened again: the camera is tried again too.
+  if (refresh) liveCamera.failed = '';
+  if (hostsState.deviceTab !== 'status') stopCamera();
   deviceState.timer = setTimeout(async () => {
     let answer;
     try {
@@ -59,7 +66,10 @@ function watchDevice(refresh = false) {
     } catch (error) {
       answer = { online: false, said: t('Offline'), error: error.message };
     }
-    if (!looking()) return;
+    if (!looking()) {
+      stopCamera();
+      return;
+    }
     drawDevice(answer);
     watchDevice(false);
   }, refresh ? 0 : 2500);
@@ -70,55 +80,100 @@ function stopDevice() {
   stopCamera();
 }
 
-// The stream is let go as soon as Device is not looked at.
+// The camera is let go as soon as Status is not looked at: the frame is
+// pointed at nothing, and a printer that was told to start is told to stop.
 function stopCamera() {
-  stopFrames();
-  if (!$('dv-camera').dataset.src) return;
-  delete $('dv-camera').dataset.src;
+  clearTimeout(liveCamera.timer);
+  const { on, kind } = liveCamera;
+  if (!on) return;
+  liveCamera.turn += 1;
+  Object.assign(liveCamera, { on: null, kind: null, seq: null });
   $('dv-camera').removeAttribute('src');
-}
-
-// Bambu's camera (section 15 of ULTRANET_BRIDGE.md): the bridge is told
-// to start it, the latest frame is asked for twice a second and shown as
-// data; told to stop when Status is not looked at.
-function startFrames() {
-  if (deviceState.frames) return;
-  deviceState.frames = true;
-  deviceState.frameSeq = null;
-  const project = activeId();
-  call('device_camera', { project, action: 'start' }).then(() => pollFrame(project), (error) => {
-    deviceState.frames = false;
-    $('dv-camera-note').hidden = false;
-    $('dv-camera-note').textContent = error.message;
-  });
-}
-
-function pollFrame(project) {
-  clearTimeout(deviceState.frameTimer);
-  if (!deviceState.frames) return;
-  deviceState.frameTimer = setTimeout(async () => {
-    let frame = null;
-    try {
-      frame = await call('device_camera', { project, action: 'frame' });
-    } catch {
-      frame = null;
-    }
-    if (!deviceState.frames) return;
-    if (frame && frame.picture && frame.seq !== deviceState.frameSeq) {
-      deviceState.frameSeq = frame.seq;
-      $('dv-camera-img').src = frame.picture;
-    }
-    pollFrame(project);
-  }, 500);
-}
-
-function stopFrames() {
-  clearTimeout(deviceState.frameTimer);
-  if (!deviceState.frames) return;
-  deviceState.frames = false;
+  $('dv-camera').hidden = true;
   $('dv-camera-img').removeAttribute('src');
-  call('device_camera', { project: deviceState.project, action: 'stop' }).catch(() => {});
+  $('dv-camera-img').hidden = true;
+  if (kind === 'frames') call('device_camera', { ...on, action: 'stop' }).catch(() => {});
 }
+
+function cameraNote(text, again = false) {
+  $('dv-camera-note').hidden = !text;
+  $('dv-camera-said').textContent = text;
+  $('dv-camera-again').hidden = !again;
+}
+
+// The camera could not be had: said in its place, and nothing asked again
+// until the person wants it.
+function cameraFailed(why) {
+  stopCamera();
+  liveCamera.failed = why || t('N/A');
+  cameraNote(liveCamera.failed, true);
+}
+
+// The camera shown is `kind` of the printer looked at: "frames", or the
+// address of a stream or page. Asks for itself alone; the readings go on.
+function showCamera(kind, page) {
+  const on = onDevice();
+  if (liveCamera.on && liveCamera.kind === kind && JSON.stringify(liveCamera.on) === JSON.stringify(on)) return;
+  stopCamera();
+  liveCamera.turn += 1;
+  const { turn } = liveCamera;
+  Object.assign(liveCamera, { on, kind });
+  cameraNote(t('Loading...'));
+  const mine = () => liveCamera.turn === turn;
+  if (kind === 'frames') {
+    // Started by the session (a Bambu Lab printer's by the bridge); the
+    // latest frame is asked for again and again and shown as data.
+    call('device_camera', { ...on, action: 'start' }).then((started) => {
+      if (mine()) nextFrame(turn, started.pace || 500);
+    }, (error) => { if (mine()) cameraFailed(error.message); });
+    return;
+  }
+  const show = () => {
+    const frame = $('dv-camera');
+    // No scripts but for a page that plays the camera with them, which is
+    // the printer's own and stays in its origin.
+    frame.setAttribute('sandbox', page ? 'allow-scripts allow-same-origin' : 'allow-same-origin');
+    frame.src = kind;
+    frame.hidden = false;
+    cameraNote('');
+  };
+  if (!page) show();
+  else call('device_camera', { ...on, action: 'check' }).then(() => { if (mine()) show(); }, (error) => { if (mine()) cameraFailed(error.message); });
+}
+
+function nextFrame(turn, pace) {
+  liveCamera.timer = setTimeout(async () => {
+    if (state.tab !== 'device') {
+      stopCamera();
+      return;
+    }
+    try {
+      const frame = await call('device_camera', { ...liveCamera.on, action: 'frame' });
+      if (liveCamera.turn !== turn) return;
+      if (frame.picture && frame.seq !== liveCamera.seq) {
+        liveCamera.seq = frame.seq;
+        $('dv-camera-img').src = frame.picture;
+        $('dv-camera-img').hidden = false;
+        cameraNote('');
+      }
+    } catch (error) {
+      if (liveCamera.turn === turn) cameraFailed(error.message);
+      return;
+    }
+    nextFrame(turn, pace);
+  }, pace);
+}
+
+$('dv-camera-again').addEventListener('click', () => {
+  liveCamera.failed = '';
+  if (deviceState.caps) drawCamera(deviceState.caps, deviceState.reading);
+});
+
+// The window hidden is Device not looked at.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopCamera();
+  else if (deviceState.caps && state.tab === 'device' && hostsState.native) drawCamera(deviceState.caps, deviceState.reading);
+});
 
 // ---- drawing ----
 
@@ -710,32 +765,21 @@ $('slot-ok').addEventListener('click', (event) => {
 });
 $('slot-cancel').addEventListener('click', () => $('slot-dialog').close('cancel'));
 
-// The camera: a plain stream the printer names, in a frame of its own
-// (no scripts: the sandbox allows its own origin only, which a browser
-// needs to show the stream), only where the page may frame its address.
+// The camera, where the printer has one this page can show: an address
+// only where the page may frame it (`framable`); or why there is none.
 function drawCamera(caps, r) {
   const unavailable = caps.unavailable && caps.unavailable.camera;
-  if (caps.camera_frames || unavailable) {
-    // Bambu: the frames, or why there are none.
-    $('dv-camera-card').hidden = false;
-    $('dv-camera').hidden = true;
-    $('dv-camera-img').hidden = !caps.camera_frames;
-    $('dv-camera-note').hidden = !unavailable;
-    $('dv-camera-note').textContent = unavailable || '';
-    if (caps.camera_frames && r && hostsState.deviceTab === 'status') startFrames();
-    else stopFrames();
-    return;
-  }
-  $('dv-camera').hidden = false;
-  $('dv-camera-img').hidden = true;
-  $('dv-camera-note').hidden = true;
   const url = caps.camera && r && r.camera && framable(r.camera) ? r.camera : null;
-  $('dv-camera-card').hidden = !url;
-  if (url && $('dv-camera').dataset.src !== url) {
-    $('dv-camera').dataset.src = url;
-    $('dv-camera').src = url;
-  }
-  if (!url) stopCamera();
+  const kind = caps.camera_frames ? 'frames' : url;
+  $('dv-camera-card').hidden = !(caps.camera_frames || unavailable || url);
+  if (unavailable) {
+    stopCamera();
+    cameraNote(unavailable);
+  } else if (!kind || !r || document.hidden || hostsState.deviceTab !== 'status') {
+    stopCamera();
+    cameraNote(r ? '' : t('Offline'));
+  } else if (liveCamera.failed) cameraNote(liveCamera.failed, true);
+  else showCamera(kind, caps.camera_page);
 }
 
 function drawHms(r) {

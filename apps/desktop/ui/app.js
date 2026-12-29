@@ -1214,6 +1214,7 @@ async function selectTab(tab) {
     showDevice();
     return;
   }
+  stopDevice();
   if (tab === 'printers') {
     AllPrinters.show();
     return;
