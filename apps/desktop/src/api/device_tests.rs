@@ -957,6 +957,22 @@ fn a_u1_is_drawn_with_its_four_toolheads_and_what_they_hold() {
 }
 
 #[test]
+fn the_toolhead_a_u1_prints_with_is_marked_and_none_at_rest() {
+    let (printer, shared) = hosts_mock::u1(U1Setup::default());
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    let marked = |state: &str| -> Vec<bool> {
+        shared.lock().unwrap().state = state.into();
+        let read = probe.read();
+        let heads = read["reading"]["slots"][0]["slots"].as_array().unwrap();
+        heads.iter().map(|head| head["active"] == true).collect()
+    };
+    assert_eq!(marked("printing"), [false, true, false, false]);
+    assert_eq!(marked("paused"), [false, true, false, false]);
+    // Klipper names one all the same.
+    assert_eq!(marked("standby"), [false; 4]);
+}
+
+#[test]
 fn every_u1_command_is_asked_first_and_sent_as_the_fork_sends_it() {
     let (printer, shared) = hosts_mock::u1(U1Setup::default());
     let probe = Probe::on_host(U1, &printer.address(), None);

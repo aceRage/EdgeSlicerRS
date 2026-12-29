@@ -298,6 +298,8 @@ impl Device for Klipper {
         let on_job = matches!(state, "printing" | "paused");
         let mut slots = Vec::new();
         if caps.slots.is_some() {
+            // Klipper names one at rest too: it is marked while it works.
+            let working = s["toolhead"]["extruder"].as_str().filter(|_| on_job);
             let heads: Vec<Slot> = moonraker::toolheads_of(s)
                 .iter()
                 .map(|head| Slot {
@@ -306,7 +308,7 @@ impl Device for Klipper {
                     kind: head.filament_type.clone(),
                     color: head.color.clone(),
                     loaded: head.loaded,
-                    active: false,
+                    active: working == Some(moonraker::extruder_key(head.index).as_str()),
                     remain: -1,
                     detail: [head.vendor.as_str(), head.sub_type.as_str()]
                         .iter()

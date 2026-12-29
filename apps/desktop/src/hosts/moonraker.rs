@@ -26,7 +26,7 @@ pub fn status_query() -> String {
     )
 }
 
-fn extruder_key(index: usize) -> String {
+pub fn extruder_key(index: usize) -> String {
     if index == 0 {
         "extruder".into()
     } else {

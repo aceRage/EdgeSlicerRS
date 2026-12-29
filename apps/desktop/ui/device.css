@@ -24,7 +24,7 @@
 .dv-row[hidden] { display: none; }
 .dv-row > select, .dv-row > input, #dv-speed-box > * { width: 100%; }
 .dv-label, .dv-row > label { color: var(--text-2); }
-.dv-now { text-align: right; }
+.dv-now, #dv-speed-now { text-align: right; }
 .dv-rack { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); margin-top: var(--space-1); }
 .dv-nozzle { display: flex; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); font-size: var(--size-small); }
 .dv-nozzle.active { border-color: var(--accent); }
@@ -95,3 +95,64 @@ button.bambu-tray.empty { color: var(--text-off); }
 .dv-flow [aria-current] { color: var(--accent); font-weight: 600; }
 .dv-card-head { flex-wrap: wrap; gap: var(--space-2); }
 .dv-card-head button, #parts-form .fill-row > span { white-space: nowrap; }
+
+/* A Snapmaker U1: the camera and the print first, its four toolheads, then
+   what is set and moved, and its files. Three widths of the page itself,
+   whatever stands beside it. Every card keeps its size as readings arrive. */
+#device-native.u1 { container: device / inline-size; }
+.u1 .dv-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: stretch; max-width: 1680px; margin-inline: auto; }
+.u1 .dv-column { display: contents; }
+.u1 .dv-grid .dv-card, .u1 .dv-heads { grid-column: 1 / -1; }
+/* Before it has answered the camera's place is there already. */
+#device-native.waiting.u1 #dv-camera-card { display: flex; }
+.u1 .dv-picture { flex: 1 0 auto; }
+.u1 #dv-file { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.4; min-height: 2.8em; }
+.u1 .dv-card:has(#dv-file) > .row { margin-top: auto; }
+.u1 #dv-said, .u1 #dv-layer, .u1 #dv-left { font-variant-numeric: tabular-nums; }
+
+.dv-heads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.dv-heads[hidden] { display: none; }
+.dv-head { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); min-width: 0; }
+.dv-head > * + * { border-top: 0; }
+.dv-head.active { border-color: var(--accent); }
+#device-native.offline .dv-head { opacity: 0.75; }
+.dv-head-holds { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.dv-head-holds h3 { margin: 0; }
+.dv-head .swatch { width: 22px; height: 22px; }
+.dv-head-type { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.dv-head.empty .dv-head-type { color: var(--text-off); font-weight: 400; }
+.dv-head-detail { margin: 0 0 auto; min-height: 1.5em; line-height: 1.5; font-size: var(--size-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-head-temp { display: grid; grid-template-columns: minmax(0, 1fr) 64px max-content; align-items: center; gap: var(--space-2); }
+.dv-head-temp .dv-now { text-align: left; font-size: var(--size-title); white-space: nowrap; }
+.dv-head-temp > input { width: 100%; }
+
+.u1 .dv-jog { flex-wrap: nowrap; gap: var(--space-3); }
+.u1 .dv-ring { flex: 0 1 276px; min-width: 0; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.u1 .dv-z { flex: none; white-space: nowrap; }
+.u1 .dv-step { white-space: nowrap; }
+
+.dv-files { display: flex; flex-direction: column; }
+.dv-files:empty { display: none; }
+.dv-file { display: flex; flex-direction: column; align-items: stretch; justify-content: center; height: auto; min-height: var(--control-m); padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-m); background: none; text-align: left; }
+.dv-file:hover { background: var(--fill-hover); }
+.dv-file-more { font-size: var(--size-small); font-variant-numeric: tabular-nums; }
+#dv-files-all { margin-block: calc(-1 * var(--space-1)); }
+.dv-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#dv-files-note { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+
+@container device (min-width: 620px) {
+  .u1 .dv-grid #dv-camera-card { grid-column: span 7; }
+  .u1 .dv-grid .dv-card:has(#dv-file) { grid-column: span 5; }
+  .u1.no-camera .dv-grid .dv-card:has(#dv-file) { grid-column: 1 / -1; }
+  .u1 .dv-heads { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .u1 .dv-grid .dv-card:has(#dv-heaters), .u1 .dv-grid #dv-axes { grid-column: span 6; }
+}
+/* The print and the toolheads beside the camera, the rest in one row. */
+@container device (min-width: 1000px) {
+  .u1 .dv-grid { grid-template-rows: auto 1fr; }
+  .u1 .dv-grid #dv-camera-card { grid-row: span 2; }
+  .u1 .dv-heads { grid-column: span 5; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .u1.no-camera .dv-grid .dv-card:has(#dv-file) { grid-column: span 5; }
+  .u1.no-camera .dv-heads { grid-column: span 7; }
+  .u1 .dv-grid .dv-card:has(#dv-heaters), .u1 .dv-grid #dv-axes, .u1 .dv-grid #dv-files-card { grid-column: span 4; }
+}
