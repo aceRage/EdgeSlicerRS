@@ -17,6 +17,7 @@ mod menubar;
 mod outside;
 mod secrets;
 mod serve;
+mod snapmaker;
 mod ultranet;
 
 use std::sync::Arc;
@@ -368,6 +369,66 @@ fn open_sign_in(
     Ok(())
 }
 
+/// Snapmaker's sign-in page in a window of its own
+/// (WebSMUserLoginDialog.cpp): the sign-in host alone, no other window,
+/// none of the app's commands (`main_only`), and the token read from the
+/// navigation that carries it, which is stopped. `incognito`: its cookies
+/// go with the window, so that a sign-out leaves nothing to sign in with.
+fn open_snapmaker_sign_in(
+    app: &tauri::AppHandle,
+    session: &Arc<Session>,
+    page: &url::Url,
+) -> Result<(), String> {
+    use snapmaker::account::{Navigation, WINDOW, navigation};
+    if let Some(open) = app.get_webview_window(WINDOW) {
+        let _ = open.set_focus();
+        return Ok(());
+    }
+    let (title, _) = session.sign_in_window_words();
+    let guard_page = page.clone();
+    let for_token = session.clone();
+    let for_close = app.clone();
+    let mut window =
+        tauri::WebviewWindowBuilder::new(app, WINDOW, tauri::WebviewUrl::External(page.clone()));
+    if cfg!(not(target_os = "macos"))
+        && let Ok(none) = tauri::menu::Menu::new(app)
+    {
+        window = window.menu(none);
+    }
+    let window = window
+        .title(title)
+        .inner_size(650.0, 840.0)
+        .incognito(true)
+        .on_navigation(move |url| match navigation(url, &guard_page) {
+            Navigation::Allow => true,
+            Navigation::Refuse(host) => {
+                for_token.snapmaker_refused(&host);
+                false
+            }
+            Navigation::Token(token) => {
+                let session = for_token.clone();
+                let app = for_close.clone();
+                std::thread::spawn(move || {
+                    session.snapmaker_token(&token);
+                    if let Some(window) = app.get_webview_window(WINDOW) {
+                        let _ = window.close();
+                    }
+                });
+                false
+            }
+        })
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()
+        .map_err(|error| format!("The sign-in window could not be opened ({error})."))?;
+    let session = session.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            session.snapmaker_window_closed();
+        }
+    });
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let serving = args.iter().position(|arg| arg == "--serve");
@@ -401,6 +462,11 @@ fn main() {
             session.set_sign_in_window(Arc::new(move |start: &url::Url| {
                 open_sign_in(&handle, &for_window, start)
             }));
+            let handle = app.handle().clone();
+            let for_window = session.clone();
+            session.set_snapmaker_window(Arc::new(move |page: &url::Url| {
+                open_snapmaker_sign_in(&handle, &for_window, page)
+            }));
             if let Ok(tree) = first_menu.call("menu", &json!({ "window": true })) {
                 app.state::<menubar::Bar>().apply(app.handle(), &tree)?;
             }
@@ -417,9 +483,12 @@ fn main() {
             // not keep it running without the page.
             if let tauri::WindowEvent::Destroyed = event
                 && window.label() == MAIN
-                && let Some(sign_in) = window.app_handle().get_webview_window(account::WINDOW)
             {
-                let _ = sign_in.destroy();
+                for label in [account::WINDOW, snapmaker::account::WINDOW] {
+                    if let Some(sign_in) = window.app_handle().get_webview_window(label) {
+                        let _ = sign_in.destroy();
+                    }
+                }
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == MAIN

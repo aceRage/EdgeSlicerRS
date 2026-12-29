@@ -760,6 +760,7 @@ function showPrinterPage() {
   const bambu = isBambu() && typeof showBambuDevice === 'function';
   if (bambu) showBambuDevice();
   else if (typeof hideBambuDevice === 'function') hideBambuDevice();
+  if (typeof showSnapmakerAccount === 'function') showSnapmakerAccount();
   const url = !bambu && info && info.printer ? info.device_url : null;
   const native = bambu || Boolean(url && info.native);
   const has = { status: native, storage: Boolean(url) || bambu, hms: bambu, update: bambu, page: Boolean(url) };

@@ -102,12 +102,14 @@ const EDIT: [(&str, &str); 52] = [
 /// closes.
 const SAVE_SCRIPT: &str = include_str!("../ui/save.js");
 /// Sending to printers, and the printer's page in Device.
-const HOSTS: [(&str, &str); 8] = [
+const HOSTS: [(&str, &str); 9] = [
     ("hosts.js", include_str!("../ui/hosts.js")),
     ("hosts.css", include_str!("../ui/hosts.css")),
     // A Bambu Lab printer over LAN, through the UltraNet bridge.
     ("bambu.js", include_str!("../ui/bambu.js")),
     ("bambu.css", include_str!("../ui/bambu.css")),
+    // The Snapmaker account.
+    ("snapmaker.js", include_str!("../ui/snapmaker.js")),
     ("device.js", include_str!("../ui/device.js")),
     ("device.css", include_str!("../ui/device.css")),
     // Every printer at a glance (all_printers.rs).
