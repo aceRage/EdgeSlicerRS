@@ -352,6 +352,12 @@ $('host-form').addEventListener('submit', (event) => {
     }
     $('host-dialog').close('ok');
     const added = hostsState.info.devices.find((device) => !before.has(device.id));
+    if (!$('devices-dialog').open) {
+      // From the list at Device's left: one added there is shown.
+      if (added) await pickHost(added.id);
+      else await refreshPrintHost();
+      return;
+    }
     if (added) devicesState.selected = added.id;
     devicesResult(null);
     askDevices();
@@ -784,6 +790,7 @@ function showPrinterPage() {
   if (bambu) showBambuDevice();
   else if (typeof hideBambuDevice === 'function') hideBambuDevice();
   if (typeof showSnapmakerAccount === 'function') showSnapmakerAccount();
+  const listed = typeof showHostList === 'function' && showHostList();
   const cloud = !bambu && accountPrinter();
   const url = !bambu && !cloud && info && info.printer ? info.device_url : null;
   const native = bambu || Boolean(cloud) || Boolean(url && info.native);
@@ -801,11 +808,12 @@ function showPrinterPage() {
     return;
   }
   if (!has[hostsState.deviceTab]) hostsState.deviceTab = native ? 'status' : 'page';
-  const several = drawDevicePick();
+  // The list at the left has them, their addresses and "Add".
+  const several = drawDevicePick() || listed;
   $('device-address').textContent = several ? '' : cloud ? cloud.name : url || '';
   $('device-address').title = url ? (info.from === 'kept' ? info.target : 'As the printer preset gives it') : '';
   $('device-reload').hidden = !url;
-  $('device-connect').hidden = !url;
+  $('device-connect').hidden = !url || listed;
   $('device-status').hidden = !native;
   if (!native) $('device-again').hidden = true;
   for (const name of DEVICE_TABS) {
@@ -833,12 +841,13 @@ function showPrinterPage() {
 }
 
 // "Printer:" with several of the model: those added, each with its own
-// address, and those of the Snapmaker account.
+// address, and those of the Snapmaker account. Not beside the list of them
+// (host-list.js).
 function drawDevicePick() {
   const info = hostsState.info;
   const near = !isBambu() && info && info.device_url ? info.devices : [];
   const far = isBambu() ? [] : accountDevices();
-  const several = near.length + far.length > 1;
+  const several = $('device-hosts').hidden && near.length + far.length > 1;
   $('device-pick').hidden = !several;
   if (several) {
     fill(
@@ -856,7 +865,13 @@ $('device-choice').addEventListener('change', () => attempt(async () => {
   const device = $('device-choice').value;
   const far = accountDevices().some((one) => one.device === device);
   if (typeof snapmakerOn === 'function') snapmakerOn(device);
-  if (!far) hostsState.info = await call('print_host_pick', { project: activeId(), device });
+  await pickHost(far ? null : device);
+}));
+
+// Another printer is shown: the model's `device`, or (null) the account's
+// that was just picked.
+async function pickHost(device) {
+  if (device) hostsState.info = await call('print_host_pick', { project: activeId(), device });
   // Nothing of the printer before is left to act on.
   storageTurn += 1;
   storagePictureTurn += 1;
@@ -865,7 +880,7 @@ $('device-choice').addEventListener('change', () => attempt(async () => {
   storagePictures.clear();
   renderStorage();
   await refreshPrintHost();
-}));
+}
 
 for (const name of DEVICE_TABS) $(`device-tab-${name}`).addEventListener('click', () => { hostsState.deviceTab = name; showPrinterPage(); });
 $('device-reload').addEventListener('click', () => {

@@ -378,6 +378,15 @@
         <p id="bambu-secrets-text"></p>
       </div>
     </aside>
+    <!-- The printers of the model, for a family shown with a list of them (host-list.js). -->
+    <aside id="device-hosts" aria-label="Printers" hidden>
+      <section aria-labelledby="device-hosts-name">
+        <h3 id="device-hosts-name" class="caps">My Device</h3>
+        <ul id="device-hosts-list" class="bambu-list"></ul>
+        <p id="device-hosts-none" class="quiet" hidden>No available printers</p>
+      </section>
+      <button type="button" id="device-hosts-add" title="Add a device">Add</button>
+    </aside>
     <!-- The Snapmaker account and its U1s, for a project on a U1 (snapmaker.js draws it). -->
     <section id="snapmaker-account" class="bambu-account" aria-label="Snapmaker account" hidden></section>
     <div id="device-bar" hidden>

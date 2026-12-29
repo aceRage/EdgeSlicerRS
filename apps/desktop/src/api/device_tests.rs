@@ -2029,6 +2029,45 @@ fn centauri_socket(shared: Arc<Mutex<Centauri>>) -> hosts_mock::Socket {
     }))
 }
 
+/// The list at Device's left: whether each address answers, the Centauri
+/// Carbon 2's too, which has no native page.
+#[test]
+fn an_elegoo_that_is_not_looked_at_is_asked_for_its_address_alone() {
+    let printer = hosts_mock::Printer::start(
+        Box::new(|_: &hosts_mock::Got, _: &[hosts_mock::Got]| (401, "ELEGOO".into())),
+        None,
+    );
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = gone.local_addr().unwrap().to_string();
+    drop(gone);
+    let probe = Probe::plain();
+    probe.project("Elegoo", "Elegoo Centauri Carbon 2 0.4 nozzle");
+    let mut host = Value::Null;
+    for (name, address) in [("Left", printer.address()), ("Right", nowhere)] {
+        host = probe.ask(
+            "print_host_set",
+            json!({ "add": true, "name": name, "host_type": "elegoolink", "print_host": address, "apikey": "cc2-key-5519" }),
+        );
+    }
+    assert_eq!(
+        (host["route"].clone(), host["native"].clone()),
+        (json!("elegoolink"), json!(false))
+    );
+    let online = |at: usize| {
+        probe.ask(
+            "device_online",
+            json!({ "device": host["devices"][at]["id"] }),
+        )["online"]
+            .clone()
+    };
+    // An answer is an answer, whatever it says.
+    assert_eq!((online(0), online(1)), (json!(true), json!(false)));
+    let got = printer.got();
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].method.as_str(), got[0].url.as_str()), ("GET", "/"));
+    assert!(!format!("{:?}", got[0]).contains("cc2-key"));
+}
+
 #[test]
 fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
     let shared = Arc::new(Mutex::new(Centauri {

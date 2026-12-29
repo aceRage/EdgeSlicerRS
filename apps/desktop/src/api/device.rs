@@ -21,7 +21,7 @@ use crate::device::{self, Caps, Command, Device};
 use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 8] = [
+pub(super) const JSON: [&str; 9] = [
     "device_info",
     "device_read",
     "device_command",
@@ -30,6 +30,7 @@ pub(super) const JSON: [&str; 8] = [
     "device_files",
     "device_file_delete",
     "device_slot",
+    "device_online",
 ];
 
 /// What each printer's page has, kept while Device is looked at (asked
@@ -230,6 +231,7 @@ impl Session {
             }
             "device_files" => self.device_files(args),
             "device_slot" => self.device_slot(args),
+            "device_online" => self.device_online(args),
             "device_file_delete" => self.device_file_delete(args),
             other => Err(format!("there is no call named {other}")),
         }
@@ -347,6 +349,25 @@ impl Session {
             }
         };
         Ok(json!({ "native": true, "family": family, "printer": chosen.name }))
+    }
+
+    /// Whether the printer's address answers at all: `{ online }`. For the
+    /// list at Device's left, of the printers that are not looked at: one
+    /// request for the address's own page, without its key (which may make
+    /// the system ask the person), and none of the few control connections
+    /// a Centauri Carbon has.
+    fn device_online(&self, args: &Value) -> Result<Value, String> {
+        let chosen = self.target(args)?.1;
+        let connection = Connection {
+            print_host: hosts::kept::split_login(&chosen.connection.print_host).0,
+            apikey: None,
+            ..chosen.connection
+        };
+        let online = !connection.print_host.trim().is_empty()
+            && Http::new(&connection, self.hosts.timeouts)
+                .and_then(|http| http.get(""))
+                .is_ok();
+        Ok(json!({ "online": online }))
     }
 
     /// `{ caps, reading }`, or `{ online: false, error }` when the printer
