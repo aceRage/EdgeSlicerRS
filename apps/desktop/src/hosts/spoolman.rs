@@ -176,10 +176,12 @@ mod tests {
     use super::*;
     use crate::hosts::mock::{Printer, Silent};
 
+    /// The whole longer than the connecting, as in `timeouts`: Windows takes
+    /// two seconds to say that a port is closed.
     fn quick() -> Timeouts {
         Timeouts {
             connect: Duration::from_millis(500),
-            ask: Duration::from_millis(400),
+            ask: Duration::from_millis(1200),
             ..Timeouts::default()
         }
     }
