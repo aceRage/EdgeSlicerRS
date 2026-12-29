@@ -184,6 +184,8 @@ pub struct Reading {
     pub left: Option<u32>,
     pub layer: Option<u32>,
     pub total_layers: Option<u32>,
+    /// Whether a card is in, where the printer says so.
+    pub storage: Option<bool>,
     /// The printer's own message (an error, a stage).
     pub message: String,
     pub heaters: Vec<Heater>,
@@ -824,6 +826,7 @@ pub fn reading_json(reading: &Reading) -> Value {
         "left_text": reading.left.map(|left| crate::ultranet::machine::time_dhm(i64::from(left))),
         "layer": reading.layer,
         "total_layers": reading.total_layers,
+        "storage": reading.storage,
         "message": reading.message,
         "heaters": reading.heaters.iter().map(|h| json!({ "id": h.id, "now": h.now, "target": h.target })).collect::<Vec<_>>(),
         "fans": reading.fans.iter().map(|(id, percent)| json!({ "id": id, "percent": percent })).collect::<Vec<_>>(),

@@ -281,9 +281,8 @@ impl Bambu {
 
     /// Why a part of section 15 cannot be had from the bridge running.
     fn needs(&self, methods: &[&str]) -> String {
-        let minor = self.client.hello().map_or(0, |hello| hello.minor);
         format!(
-            "This needs an UltraNet bridge of the later protocol minor (ULTRANET_BRIDGE.md section 15, proposed, not yet in force); the bridge running answers protocol 1.{minor} and does not offer {}.",
+            "This needs a newer UltraNet bridge ({}).",
             methods.join(", ")
         )
     }
@@ -601,6 +600,7 @@ impl Device for Bambu {
             fans,
             speed: m.speed_level,
             light: m.light,
+            storage: m.sdcard,
             homed: m.home_flag.map(|_| homed),
             slots,
             withdraw: bambu_ams::withdraw(&m),

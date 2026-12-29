@@ -5,33 +5,75 @@
 
 #device-native, .dv-pane { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-5); }
 #device-native[hidden], .dv-pane[hidden] { display: none; }
-.dv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-3); align-items: start; }
-.dv-grid[hidden] { display: none; }
+#device-native { container: device / inline-size; }
+.dv-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; max-width: 1680px; margin-inline: auto; }
+.dv-grid[hidden], .dv-grid [hidden] { display: none; }
 .dv-column { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.dv-card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); min-width: 0; }
-.dv-card[hidden] { display: none; }
-.dv-card h3 { margin: 0; }
-.dv-wide { grid-column: 1 / -1; }
-#device-native.offline .dv-card { opacity: 0.75; }
-/* Nothing is known of the printer yet: its progress card says so alone. */
-#device-native.waiting .dv-card:not(:has(#dv-file)) { display: none; }
+.dv-grid svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.dv-grid svg .solid { fill: currentColor; stroke: none; }
+#device-native.offline .dv-grid .u1-panel > :not(.u1-bar) { opacity: 0.75; }
+/* Nothing is known of the printer yet: its progress says so alone. */
+#device-native.waiting .dv-grid .u1-panel:not(#dv-task) { display: none; }
+.dv-storage { display: grid; align-items: center; margin-left: auto; padding-right: var(--space-3); color: var(--text-2); }
+.dv-storage.none { color: var(--text-off); }
+#dv-camera-card .dv-picture { border-radius: 0; }
+
+/* The job: its picture's place, its name, how far it is, and the bar with
+   "Pause" and "Stop" at its end. */
+.dv-job { display: grid; grid-template: "plate file" auto "plate far" 1fr "plate gauge" auto "plate stage" auto / 108px minmax(0, 1fr); gap: var(--space-1) var(--space-4); padding: var(--space-3); }
+.dv-job p { margin: 0; }
+.dv-plate { grid-area: plate; display: grid; place-items: center; height: 108px; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); }
+.dv-plate svg { width: 44px; height: 44px; stroke-width: 0.6; color: var(--text-off); }
+#dv-file { grid-area: file; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.dv-far { grid-area: far; display: flex; align-items: baseline; gap: var(--space-4); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.dv-far b { color: var(--accent); font-size: 26px; font-weight: 600; line-height: 1.2; }
+#dv-left { margin-left: auto; }
+.dv-gauge { grid-area: gauge; display: flex; align-items: center; gap: var(--space-2); }
+.dv-gauge .queue-bar { height: 8px; }
+.dv-gauge .u1-round { width: 32px; height: 32px; }
+.dv-stage { grid-area: stage; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--space-3); color: var(--text-2); font-size: var(--size-label); }
+#dv-task.none .dv-far, #dv-task.none .dv-far b, #dv-task.none #dv-file { color: var(--text-off); }
+#dv-pause.paused .pause, #dv-pause:not(.paused) .play { display: none; }
+#dv-task > #dv-message { padding: 0 var(--space-3) var(--space-3); }
 #dv-message { margin: 0; white-space: pre-line; }
 #dv-message[hidden] { display: none; }
-#dv-left:empty, #dv-layer:empty { display: none; }
 
-.dv-rows { display: flex; flex-direction: column; gap: var(--space-1); }
-.dv-rows:empty { display: none; }
+/* "Control": the readings, then the moves, a line between them. */
+.dv-heads { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; padding-right: var(--space-2); }
+.dv-heads button { height: var(--control-m); white-space: nowrap; }
+.dv-machine { display: flex; flex-wrap: wrap; }
+.dv-readings { flex: 1 1 232px; display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--line-1); }
+.dv-temp { display: flex; align-items: center; gap: var(--space-1); min-height: 44px; padding: 0 var(--space-3); border-bottom: 1px solid var(--line-1); }
+.dv-temp > svg { width: 20px; height: 20px; margin-right: var(--space-1); color: var(--text-3); }
+.dv-temp.on > svg { color: var(--accent); }
+.dv-temp .dv-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-temp .dv-now { font-size: var(--size-title); font-weight: 600; }
+.dv-temp .dv-target { width: 52px; padding: 0 var(--space-1); text-align: right; appearance: textfield; }
+.dv-temp .dv-target::-webkit-inner-spin-button { display: none; }
+.dv-pair { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line-1); }
+.dv-pair > * + * { border-left: 1px solid var(--line-1); }
+.dv-fans { display: grid; grid-template-columns: repeat(auto-fit, minmax(66px, 1fr)); gap: var(--space-1); padding: var(--space-2); }
+button.dv-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; height: 62px; padding: var(--space-1); border: 0; border-radius: 0; background: none; color: var(--text-2); font-size: var(--size-label); }
+button.dv-tile:hover:not(:disabled) { background: var(--fill-hover); }
+button.dv-tile svg { width: 22px; height: 22px; }
+button.dv-tile .num { color: var(--text-1); }
+button.dv-tile .num:empty { display: none; }
+button.dv-tile.on svg { color: var(--accent); }
+.dv-fans button.dv-tile { border-radius: var(--radius-m); background: var(--surface-well); }
+.dv-fans button.dv-tile:hover:not(:disabled) { background: var(--fill-hover); }
+
+/* A setting in a row (the U1's, device-u1.css). */
 .dv-row { display: grid; grid-template-columns: minmax(80px, 1fr) 104px 96px 24px; align-items: center; gap: var(--space-2); min-height: var(--control-m); }
-.dv-row[hidden] { display: none; }
-.dv-row > select, .dv-row > input, #dv-speed-box > * { width: 100%; }
-.dv-label, .dv-row > label { color: var(--text-2); }
-.dv-now, #dv-speed-now { text-align: right; }
+.dv-row > select, .dv-row > input { width: 100%; }
+.dv-label { color: var(--text-2); }
+.dv-now { text-align: right; }
+
+.dv-rack-box { padding: var(--space-3); border-top: 1px solid var(--line-1); }
 .dv-rack { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); margin-top: var(--space-1); }
 .dv-nozzle { display: flex; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); font-size: var(--size-small); }
 .dv-nozzle.active { border-color: var(--accent); }
 .dv-nozzle.heating { border-color: var(--warn); }
 .dv-nozzle.empty { color: var(--text-off); }
-#dv-light-row { grid-template-columns: 1fr; }
 
 /* The camera in a frame of one size, whatever is in it: the printer's own
    page or stream, the latest frame handed over as data, or what went wrong. */
@@ -43,27 +85,70 @@
 #dv-camera-note { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-4); color: var(--text-2); text-align: center; overflow: auto; }
 #dv-camera-said { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 
-.dv-jog { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-4); }
-.dv-ring { display: grid; grid-template-columns: repeat(5, 52px); grid-auto-rows: 32px; gap: var(--space-1); }
-.dv-z { display: flex; flex-direction: column; gap: var(--space-1); align-items: stretch; }
-.dv-z[hidden] { display: none; }
-.dv-z > div { display: flex; flex-direction: column; gap: var(--space-1); }
-.dv-step, .dv-home { padding: 0 var(--space-1); min-width: 0; font-variant-numeric: tabular-nums; font-size: var(--size-small); }
-.dv-home { font-size: var(--size-title); }
-#dv-axes.dv-off .dv-step, #dv-axes.dv-off .dv-home { opacity: 0.5; }
+/* The ring of the two axes, the bed's and the extruder's moves. */
+.dv-jog { flex: 1 1 380px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-evenly; gap: var(--space-4); padding: var(--space-3); }
+.dv-ring { position: relative; flex: none; width: 208px; height: 208px; }
+.dv-ring > button { position: absolute; padding: 0; border: 0; }
+button.dv-part { inset: 0; width: 208px; height: 208px; border-radius: 0; background: var(--line-2); color: var(--text-1); }
+button.dv-part:hover:not(:disabled), button.dv-part:focus-visible { background: var(--line-3); }
+button.dv-part:active:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+.dv-part > span { position: absolute; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); font-size: var(--size-body); font-weight: 600; line-height: 1.15; }
+.dv-part small { font-size: var(--size-small); font-weight: 400; opacity: 0.75; }
+button.dv-home { top: 74px; left: 74px; display: grid; place-items: center; width: 60px; height: 60px; border-radius: 50%; background: var(--surface-float); color: var(--text-1); }
+button.dv-home:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+button.dv-home svg { width: 26px; height: 26px; }
+.dv-z { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
+.dv-z > div { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
+.dv-under { color: var(--text-2); font-size: var(--size-label); }
+.dv-steps { display: flex; flex-direction: column; }
+button.dv-step { display: flex; align-items: center; justify-content: center; gap: var(--space-1); width: 62px; height: 38px; padding: 0; font-variant-numeric: tabular-nums; }
+button.dv-step svg { width: 14px; height: 14px; }
+.dv-steps > button.dv-step:first-child { border-radius: var(--radius-l) var(--radius-l) 0 0; }
+.dv-steps > button.dv-step:last-child { margin-top: -1px; border-radius: 0 0 var(--radius-l) var(--radius-l); }
+.dv-grid svg.dv-extruder { width: 52px; height: 80px; stroke-width: 1; }
+.dv-extruder .body { fill: var(--surface-float); stroke: var(--line-3); }
+.dv-extruder .edge, .dv-extruder .cable { stroke: var(--line-2); }
+.dv-extruder .hole { fill: var(--surface-well); stroke: var(--line-3); }
+.dv-extruder .tip { fill: var(--line-3); stroke: var(--line-3); }
+#dv-axes.dv-off button { opacity: 0.5; }
 
-.dv-unit { display: flex; flex-direction: column; gap: var(--space-1); }
-.dv-unit-name { font-size: var(--size-small); }
+/* The AMS: a box each, its cans standing side by side, and the filament
+   that is printed from led out under them. */
+.dv-ams { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border-top: 1px solid var(--line-1); }
+.dv-ams h4 { margin: 0; }
+.dv-units { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
+.dv-unit { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3) 0; border: 1px solid var(--line-2); border-bottom: 3px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-panel); }
+.dv-unit.fed { border-bottom-color: var(--fed, var(--accent)); }
+.dv-unit-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-s); font-size: var(--size-small); }
+.dv-unit-name { font-weight: 600; }
+.dv-cans { display: flex; gap: var(--space-2); }
+.dv-canister { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); width: 62px; padding-bottom: 14px; }
+.dv-canister::after { content: ""; position: absolute; bottom: 0; left: calc(50% - 1.5px); width: 3px; height: 12px; background: var(--line-2); }
+.dv-canister.active::after { background: var(--fed, var(--accent)); }
+.dv-can-name { color: var(--text-3); font-size: var(--size-small); }
+.dv-canister.active .dv-can-name { color: var(--accent); font-weight: 600; }
+.dv-can { position: relative; display: flex; align-items: center; justify-content: center; width: 62px; height: 92px; padding: 0; overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-well); color: var(--text-1); font: inherit; }
+button.dv-can:hover { border-color: var(--line-3); }
+button.dv-can.picked { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dv-can-fill { position: absolute; inset: auto 0 0; box-shadow: inset 0 0 0 1px var(--line-swatch); }
+.dv-can-type { position: relative; max-width: 100%; padding: 0 3px; overflow: hidden; font-size: var(--size-label); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+/* A can filled past its type shows it on the colour, one that is not on the
+   can's own ground. */
+.dv-can:not(.on-colour) .dv-can-type { border-radius: var(--radius-s); background: var(--surface-well); }
+.dv-can.on-colour { color: var(--ink-on-dark); }
+.dv-can.on-colour.light { color: var(--ink-on-light); }
+.dv-canister.empty .dv-can { border-style: dashed; color: var(--text-off); font-weight: 400; }
+button.dv-can-edit { position: absolute; right: 2px; bottom: 16px; width: 22px; height: 22px; color: inherit; }
+.dv-canister:has(.low-colour) .dv-can-edit { color: var(--ink-on-dark); }
+.dv-canister:has(.low-colour.light) .dv-can-edit { color: var(--ink-on-light); }
+.dv-can-edit svg { width: 14px; height: 14px; }
 
 /* The slot picked, and what can be done with it. */
-button.bambu-tray { height: auto; background: none; font: inherit; color: inherit; cursor: pointer; }
-button.bambu-tray:hover { background: var(--fill-hover); }
-button.bambu-tray.picked { background: var(--fill-active); outline: 1px solid var(--accent); outline-offset: 1px; }
-button.bambu-tray.empty { color: var(--text-off); }
-.dv-slot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line-2); }
-.dv-slot[hidden], #dv-withdraw[hidden] { display: none; }
-#dv-slot-name { min-width: 96px; font-weight: 600; }
-#dv-slot-why { flex: 1 1 240px; font-size: var(--size-small); }
+.dv-slot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
+#dv-slot-name { flex: 1; min-width: 96px; font-weight: 600; text-align: right; }
+#dv-slot button { min-width: 84px; }
+#dv-slot-why { flex: 1 1 100%; font-size: var(--size-small); text-align: right; }
+#dv-slot-why:empty { display: none; }
 #slot-dialog { width: min(440px, calc(100vw - 32px)); }
 #slot-filament { width: 100%; min-width: 0; }
 .dv-swatches { display: flex; flex-wrap: wrap; gap: var(--space-2); }
@@ -75,14 +160,11 @@ button.bambu-tray.empty { color: var(--text-off); }
 .dv-hms-level { color: var(--text-2); font-size: var(--size-label); }
 .dv-hms-text { overflow-wrap: anywhere; }
 #device-update dl { max-width: 640px; }
-.dv-unit-name:empty { display: none; }
 
 .dv-update { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
 #dv-update-line { margin: 0; white-space: pre-line; }
 
 /* The dialogs of a Bambu Lab printer, and what stands by its AMS units. */
-.dv-card-head { display: flex; align-items: center; gap: var(--space-3); }
-.dv-card-head h3 { flex: 1; }
 .dv-air-row { display: flex; align-items: center; gap: var(--space-2); }
 .dv-switches { display: grid; gap: var(--space-3); max-width: 34rem; }
 .dv-switch { display: grid; gap: var(--space-1); }
@@ -90,9 +172,11 @@ button.bambu-tray.empty { color: var(--text-off); }
 .dv-lines { white-space: pre-line; max-width: 26rem; }
 .dv-switch label.check, #dry-rotate-row { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text); }
 #switches-list { margin-top: var(--space-3); }
-#dv-slots { align-items: end; }
 #switches-list + .row { margin-top: var(--space-4); }
 .dv-flow { margin: var(--space-3) 0 0; padding-left: 1.4rem; display: grid; gap: var(--space-1); color: var(--text-2); }
 .dv-flow [aria-current] { color: var(--accent); font-weight: 600; }
-.dv-card-head { flex-wrap: wrap; gap: var(--space-2); }
-.dv-card-head button, #parts-form .fill-row > span { white-space: nowrap; }
+#parts-form .fill-row > span { white-space: nowrap; }
+
+@container device (min-width: 1000px) {
+  .dv-grid { grid-template-columns: minmax(0, 1fr) minmax(600px, 1fr); }
+}

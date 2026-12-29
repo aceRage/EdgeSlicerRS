@@ -252,10 +252,10 @@ function drawDevice(answer) {
   if (!u1) {
     drawHeaters(caps, r);
     drawRack(r);
-    drawFans(caps, r);
+    drawFanTiles(caps, r);
     drawSpeed(caps, r);
-    $('dv-light-row').hidden = !caps.light;
-    if (caps.light && document.activeElement !== $('dv-light')) $('dv-light').checked = Boolean(r && r.light);
+    drawLamp(caps, r);
+    drawStorage(r);
     drawAxes(caps, r);
     drawSlots(caps, r);
   }
@@ -272,12 +272,17 @@ function drawProgress(caps, r, answer) {
   const percent = r && r.percent !== null && r.percent !== undefined ? r.percent : null;
   $('dv-bar').style.width = `${percent ?? 0}%`;
   $('dv-percent').textContent = percent === null ? t('N/A') : `${percent}%`;
+  $('dv-task').classList.toggle('none', percent === null);
   $('dv-said').textContent = r ? r.said : answer.said;
   // A printer that says nothing of layers has no layer line.
   $('dv-layer').textContent = r && r.total_layers
     ? t('Layer: %d/%d').replace('%d', r.layer ?? 0).replace('%d', r.total_layers)
     : '';
   $('dv-left').textContent = r && r.left_text ? `-${r.left_text}` : '';
+  // `update_left_time`: when it will be done, by this computer's clock.
+  const running = r && ['printing', 'preparing', 'paused'].includes(r.state) && r.left;
+  $('dv-end').textContent = running
+    ? t('Estimated finish time: ') + new Date(Date.now() + r.left * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
   const message = r ? (r.message === r.said ? '' : r.message) : answer.error;
   $('dv-message').hidden = !message;
   $('dv-message').textContent = message || '';
@@ -285,7 +290,9 @@ function drawProgress(caps, r, answer) {
   const state = r ? r.state : 'offline';
   const pause = $('dv-pause');
   pause.hidden = !(caps && (caps.pause || caps.resume));
-  pause.textContent = state === 'paused' ? t('Resume') : t('Pause');
+  pause.classList.toggle('paused', state === 'paused');
+  pause.title = state === 'paused' ? t('Resume') : t('Pause');
+  pause.setAttribute('aria-label', pause.title);
   pause.disabled = deviceState.busy || !(state === 'paused' ? caps && caps.resume : caps && caps.pause && state === 'printing');
   $('dv-stop').hidden = !(caps && caps.stop);
   $('dv-stop').disabled = deviceState.busy || !['printing', 'paused', 'preparing'].includes(state);
@@ -326,15 +333,54 @@ function placeCamera(home) {
   if (picture.parentElement !== home) home.append(picture);
 }
 
+// The icons of this page, drawn for it.
+const monitorIcons = {
+  nozzle: '<path d="M4.5,2.5h11v7.7L11.6,14v2.2l-1.6,1.6-1.6-1.6V14L4.5,10.2zM4.5,6h11"/>',
+  chamber: '<path d="M3.5,3h13v14h-13zM3.5,6.4h13M6.4,14.5v-3.2l3.6-2.4 3.6,2.4v3.2z"/>',
+  up: '<path d="M10,15.5v-11M5.5,9L10,4.5 14.5,9"/>',
+  down: '<path d="M10,4.5v11M5.5,11l4.5,4.5 4.5-4.5"/>',
+  home: '<path d="M3.5,9.8L10,4l6.5,5.8M5.5,8.4v7.6h9V8.4"/>',
+};
+const monitorIcon = (name) => u1Svg('0 0 20 20', monitorIcons[name] || u1Icons[name]());
+
+// TempInput: an icon, its name, now and what it is set to.
 function drawHeaters(caps, r) {
   const box = $('dv-heaters');
   const { heaters } = caps;
   if (box.dataset.for !== JSON.stringify(heaters)) {
     box.dataset.for = JSON.stringify(heaters);
-    box.replaceChildren(...heaters.map((heater) => el('div', { className: 'dv-row' },
-      el('span', { className: 'dv-label', textContent: heater.label }), ...heaterControls(heater))));
+    const icon = (id) => (/bed/.test(id) ? 'bed' : /chamber/.test(id) ? 'chamber' : 'nozzle');
+    box.replaceChildren(...heaters.map((heater) => {
+      const [now, input, unit] = heaterControls(heater);
+      const row = el('div', { className: 'dv-temp', title: heater.label }, monitorIcon(icon(heater.id)),
+        el('span', { className: 'dv-label', textContent: heater.label }), now);
+      row.dataset.of = heater.id;
+      if (input) row.append(el('span', { className: 'quiet', textContent: '/' }), input, unit);
+      return row;
+    }));
   }
-  for (const heater of heaters) drawHeater(box, heater, r);
+  for (const heater of heaters) {
+    drawHeater(box, heater, r);
+    const reading = r ? r.heaters.find((h) => h.id === heater.id) : null;
+    box.querySelector(`[data-of="${heater.id}"]`).classList.toggle('on', Boolean(reading && reading.target > 0));
+    // The unit stands behind the target.
+    const now = box.querySelector(`.dv-now[data-heater="${heater.id}"]`);
+    if (heater.settable && reading) now.textContent = String(Math.round(reading.now));
+  }
+}
+
+// A button with an icon, its name and what it is at.
+function monitorTile(button, icon, label, said, on) {
+  if (!button.childElementCount) button.append(monitorIcon(icon), el('span', { className: 'dv-label' }), el('span', { className: 'num' }));
+  button.querySelector('.dv-label').textContent = label;
+  button.querySelector('.num').textContent = said;
+  button.classList.toggle('on', on);
+  button.title = [label, said].filter(Boolean).join(': ');
+}
+
+function menuUnder(button, items) {
+  const box = button.getBoundingClientRect();
+  showMenu(box.left, box.bottom + 4, items);
 }
 
 // A rack's nozzles (H3C, P3C, H2C): each with how warm it is, or what it is
@@ -350,7 +396,32 @@ function drawRack(r) {
   })));
 }
 
-function drawFans(caps, r, box = $('dv-fans')) {
+// The reference's three switches ("Part", "Aux", "Cham"), each with its
+// popup: off to full in tens.
+function drawFanTiles(caps, r) {
+  const box = $('dv-fans');
+  if (box.dataset.for !== JSON.stringify(caps.fans)) {
+    box.dataset.for = JSON.stringify(caps.fans);
+    box.replaceChildren(...caps.fans.map((fan) => {
+      const button = el('button', { type: 'button', className: fan.settable ? 'dv-tile dv-control' : 'dv-tile' });
+      button.dataset.fan = fan.id;
+      if (fan.settable) button.setAttribute('aria-haspopup', 'menu');
+      else button.disabled = true;
+      button.addEventListener('click', () => {
+        const at = deviceState.reading?.fans.find((f) => f.id === fan.id)?.percent;
+        menuUnder(button, Array.from({ length: 11 }, (_, i) => i * 10).map((percent) => [`${percent} %`,
+          () => attempt(() => deviceCommand({ action: 'fan', fan: fan.id, percent })), { checked: at === percent }]));
+      });
+      return button;
+    }));
+  }
+  for (const fan of caps.fans) {
+    const reading = r ? r.fans.find((f) => f.id === fan.id) : null;
+    monitorTile(box.querySelector(`[data-fan="${fan.id}"]`), 'fan', fan.label, reading ? `${reading.percent} %` : t('N/A'), Boolean(reading && reading.percent));
+  }
+}
+
+function drawFans(caps, r, box) {
   if (box.dataset.for !== JSON.stringify(caps.fans)) {
     box.dataset.for = JSON.stringify(caps.fans);
     box.replaceChildren(...caps.fans.map((fan) => {
@@ -377,62 +448,87 @@ function drawFans(caps, r, box = $('dv-fans')) {
 }
 
 function drawSpeed(caps, r) {
-  const speed = caps.speed;
-  $('dv-speed-row').hidden = !speed;
+  const { speed } = caps;
+  $('dv-speed').hidden = !speed;
   if (!speed) return;
-  const box = $('dv-speed-box');
-  if (box.dataset.for !== JSON.stringify(speed)) {
-    box.dataset.for = JSON.stringify(speed);
-    let control;
-    if (speed.kind === 'levels') {
-      control = el('select', { id: 'dv-speed', className: 'dv-control', title: t('This only takes effect during printing') });
-      fill(control, ['', ...speed.levels.map((l) => String(l.value))], '', ['…', ...speed.levels.map((l) => l.label)]);
-    } else {
-      control = el('input', { id: 'dv-speed', type: 'number', min: speed.min, max: speed.max, step: 10, className: 'dv-control', title: `${speed.min} - ${speed.max} %` });
-    }
-    control.addEventListener('change', () => attempt(async () => {
-      if (control.value === '') return;
-      const value = Number(control.value);
-      control.value = '';
-      control.blur();
-      await deviceCommand({ action: 'speed', value });
-    }));
-    box.replaceChildren(control);
-  }
   const now = r ? r.speed : null;
-  const level = speed.kind === 'levels' && now !== null ? speed.levels.find((l) => l.value === now) : null;
-  $('dv-speed-now').textContent = now === null || now === undefined ? t('N/A') : (level ? level.label : `${now} %`);
+  const none = now === null || now === undefined;
+  const level = speed.kind === 'levels' && !none ? speed.levels.find((l) => l.value === now) : null;
+  monitorTile($('dv-speed'), 'dial', t('Speed'), none ? t('N/A') : (level ? level.label : `${now} %`), false);
 }
 
-// StatusPanel's ring: Y up, X left and right, Y down, 10 mm out, 1 mm in,
-// home in the middle; the bed or Z beside it; the extruder.
+// The printer's levels, or in tens the percentages it takes.
+$('dv-speed').addEventListener('click', () => {
+  const { speed } = deviceState.caps;
+  const now = deviceState.reading ? deviceState.reading.speed : null;
+  const percents = [];
+  if (speed.kind !== 'levels') for (let value = Math.ceil(speed.min / 10) * 10; value <= speed.max; value += value < 200 ? 10 : 50) percents.push({ value, label: `${value} %` });
+  const levels = speed.kind === 'levels' ? speed.levels : percents;
+  menuUnder($('dv-speed'), levels.map(({ value, label }) => [label, () => attempt(() => deviceCommand({ action: 'speed', value })),
+    { checked: value === now, title: speed.kind === 'levels' ? t('This only takes effect during printing') : '' }]));
+});
+
+function drawLamp(caps, r) {
+  const button = $('dv-light');
+  button.hidden = !caps.light;
+  $('dv-speed-lamp').hidden = !caps.light && !caps.speed;
+  const on = Boolean(r && r.light);
+  monitorTile(button, 'lamp', t('Lamp'), '', on);
+  button.setAttribute('aria-pressed', String(on));
+}
+
+// The card in the printer (`m_bitmap_sdcard_img`), where it says so.
+function drawStorage(r) {
+  const known = r && typeof r.storage === 'boolean';
+  $('dv-storage').hidden = !known;
+  if (!known) return;
+  $('dv-storage').title = t(r.storage ? 'Storage' : 'No Storage');
+  $('dv-storage').setAttribute('aria-label', $('dv-storage').title);
+  $('dv-storage').classList.toggle('none', !r.storage);
+}
+
+// StatusPanel's ring (AxisCtrlButton.cpp): ten millimetres outside, one
+// inside, home in the middle; the bed or Z beside it; the extruder.
+const RING = { size: 208, home: 30, mid: 66, out: 104 };
+function ringPart(from, to, turn) {
+  const c = RING.size / 2;
+  const at = (radius, angle) => `${(c + radius * Math.sin(angle)).toFixed(1)} ${(c - radius * Math.cos(angle)).toFixed(1)}`;
+  // A line's breadth is left free between two parts.
+  const [a, b] = [-1, 1].map((side) => (radius) => turn + side * (Math.PI / 4 - 1.5 / radius));
+  return `path("M${at(to, a(to))}A${to} ${to} 0 0 1 ${at(to, b(to))}L${at(from, b(from))}A${from} ${from} 0 0 0 ${at(from, a(from))}Z")`;
+}
+
 function drawAxes(caps, r) {
-  const jog = caps.jog;
+  const { jog } = caps;
   $('dv-axes').hidden = !jog;
   if (!jog) return;
   if (!$('dv-ring').childElementCount) {
-    const move = (axis, mm, text) => {
-      const button = el('button', { type: 'button', className: 'dv-control dv-step', textContent: text, title: `${axis.toUpperCase()} ${mm > 0 ? '+' : ''}${mm} mm` });
-      button.addEventListener('click', () => attempt(() => deviceCommand({ action: 'jog', axis, mm })));
+    const order = (args, name, title, ...inside) => {
+      const button = el('button', { type: 'button', className: `dv-control ${name}`, title }, ...inside);
+      button.setAttribute('aria-label', title);
+      button.addEventListener('click', () => attempt(() => deviceCommand(args)));
       return button;
     };
-    const home = el('button', { type: 'button', className: 'dv-control dv-home', textContent: '⌂', title: t('Go Home') });
-    home.addEventListener('click', () => attempt(() => deviceCommand({ action: 'home' })));
-    const blank = () => el('span');
-    $('dv-ring').replaceChildren(
-      blank(), blank(), move('y', 10, 'Y +10'), blank(), blank(),
-      blank(), blank(), move('y', 1, '+1'), blank(), blank(),
-      move('x', -10, '-X 10'), move('x', -1, '-1'), home, move('x', 1, '+1'), move('x', 10, 'X +10'),
-      blank(), blank(), move('y', -1, '-1'), blank(), blank(),
-      blank(), blank(), move('y', -10, '-Y 10'), blank(), blank());
-    $('dv-z').replaceChildren(move('z', -10, '↑ 10'), move('z', -1, '↑ 1'), move('z', 1, '↓ 1'), move('z', 10, '↓ 10'));
-    const extrude = (mm, text) => {
-      const button = el('button', { type: 'button', className: 'dv-control dv-step', textContent: text, title: `E ${mm > 0 ? '+' : ''}${mm} mm` });
-      button.addEventListener('click', () => attempt(() => deviceCommand({ action: 'extrude', mm })));
-      return button;
-    };
-    $('dv-e').replaceChildren(extrude(-10, '↑'), extrude(10, '↓'));
+    const parts = [];
+    for (const [axis, sign, name, turn] of [['y', 1, 'Y', 0], ['x', 1, 'X', 1], ['y', -1, '-Y', 2], ['x', -1, '-X', 3]]) {
+      for (const [mm, from, to] of [[10, RING.mid + 1, RING.out], [1, RING.home + 3, RING.mid - 1]]) {
+        const label = el('span', { textContent: mm === 10 ? name : '' }, el('small', { textContent: String(mm) }));
+        const button = order({ action: 'jog', axis, mm: sign * mm }, 'dv-part', `${axis.toUpperCase()} ${sign > 0 ? '+' : '-'}${mm} mm`, label);
+        button.style.clipPath = ringPart(from, to, turn * Math.PI / 2);
+        const middle = (from + to) / 2;
+        label.style.left = `${RING.size / 2 + middle * Math.sin(turn * Math.PI / 2)}px`;
+        label.style.top = `${RING.size / 2 - middle * Math.cos(turn * Math.PI / 2)}px`;
+        parts.push(button);
+      }
+    }
+    $('dv-ring').replaceChildren(...parts, order({ action: 'home' }, 'dv-home', t('Go Home'), monitorIcon('home')));
+    const z = (mm) => order({ action: 'jog', axis: 'z', mm }, 'dv-step', `Z ${mm > 0 ? '+' : ''}${mm} mm`, monitorIcon(mm < 0 ? 'up' : 'down'), el('span', { textContent: String(Math.abs(mm)) }));
+    $('dv-z').replaceChildren(el('div', { className: 'dv-steps' }, z(-10), z(-1)), el('div', { className: 'dv-steps' }, z(1), z(10)));
+    const e = (mm) => order({ action: 'extrude', mm }, 'u1-round', `E ${mm > 0 ? '+' : ''}${mm} mm`, monitorIcon(mm < 0 ? 'up' : 'down'));
+    $('dv-e').replaceChildren(e(-10), u1Svg('0 0 60 92', '<path class="cable" d="M24,0h12v12H24z"/><rect class="body" x="6" y="12" width="48" height="56" rx="6"/><path class="edge" d="M6,54h48"/><circle class="hole" cx="30" cy="33" r="11"/><path class="tip" d="M22,68h16v7l-5.5,6v6h-5v-6L22,75z"/>', 'dv-extruder'), e(10));
   }
+  const held = (r ? r.slots : []).flatMap((group) => group.slots).find((slot) => slot.active && slot.loaded);
+  $('dv-e').querySelector('.hole').style.fill = held && held.color ? held.color : '';
   $('dv-z-label').textContent = jog.z_label;
   $('dv-e-box').hidden = !jog.extrude;
   // As the reference, the axes are off while a print runs.
@@ -454,10 +550,16 @@ function drawSlots(caps, r) {
     // Drawn again only when something changed: the keys stay where they are.
     const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.slot : null;
     box.dataset.for = drawn;
-    const units = groups.map((group) => el('div', { className: 'dv-unit' },
-      el('span', { className: 'quiet dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }),
-      ...airOf(r, group),
-      el('div', { className: 'bambu-unit' }, ...group.slots.map(slotTile))));
+    const units = groups.map((group) => {
+      // The slot that is printed from, its filament led out of the unit.
+      const fed = group.slots.find((slot) => slot.active && slot.loaded);
+      const unit = el('div', { className: `dv-unit${fed ? ' fed' : ''}` },
+        el('div', { className: 'dv-unit-head' },
+          el('span', { className: 'dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }), ...airOf(r, group)),
+        el('div', { className: 'dv-cans' }, ...group.slots.map(slotTile)));
+      if (fed && fed.color) unit.style.setProperty('--fed', fed.color);
+      return unit;
+    });
     box.replaceChildren(...(units.length ? units : [el('p', { className: 'quiet', textContent: t('N/A') })]));
     if (focused) box.querySelector(`[data-slot="${focused}"]`)?.focus();
   }
@@ -466,25 +568,40 @@ function drawSlots(caps, r) {
 
 const slotKey = (slot) => (slot.can ? `${slot.can.unit}/${slot.can.slot}` : '');
 
-// A slot; one of an AMS is picked with a click, for the buttons under it.
+// A slot as the reference's can: its number, the filament's colour as high
+// as there is left of it, its type, and the pencil. One of an AMS is picked
+// with a click, for the buttons under it.
 function slotTile(slot) {
   const key = slotKey(slot);
   const picked = Boolean(key) && key === deviceState.slot;
-  const tile = el(key ? 'button' : 'div', {
-    className: `bambu-tray${slot.active ? ' active' : ''}${slot.loaded ? '' : ' empty'}${picked ? ' picked' : ''}`,
+  const colour = slot.loaded && /^#[0-9a-f]{6}/i.test(slot.color || '') ? slot.color.slice(0, 7) : '';
+  const left = slot.loaded ? (slot.remain >= 0 ? Math.max(slot.remain, 6) : 100) : 0;
+  const fill = el('span', { className: 'dv-can-fill', style: `height:${left}%;${colour ? `background:${colour}` : ''}` });
+  // The type and the pencil are read against the colour, where it reaches.
+  const ground = [colour && left >= 62 ? ' on-colour' : '', colour && left >= 28 ? ' low-colour' : '', colour && brightness(colour) > 0.55 ? ' light' : ''].join('');
+  const can = el(key ? 'button' : 'div', {
+    className: `dv-can${picked ? ' picked' : ''}${ground}`,
     title: [slot.name, slot.loaded ? slot.type : t('Empty'), slot.detail, slot.remain >= 0 ? `${slot.remain}%` : ''].filter(Boolean).join(' '),
-  },
-  el('span', { className: 'swatch', style: slot.loaded && slot.color ? `background:${slot.color}` : '' }),
-  el('span', { className: 'bambu-tray-name', textContent: slot.name }),
-  el('span', { className: 'bambu-tray-type', textContent: slot.loaded ? (slot.type || '?') : t('Empty') }));
+  }, fill, el('span', { className: 'dv-can-type', textContent: slot.loaded ? (slot.type || '?') : t('Empty') }));
+  const tile = el('div', { className: `dv-canister${slot.active ? ' active' : ''}${slot.loaded ? '' : ' empty'}` },
+    el('span', { className: 'dv-can-name', textContent: slot.name }), can);
   if (!key) return tile;
-  tile.type = 'button';
-  tile.dataset.slot = key;
-  tile.setAttribute('aria-pressed', String(picked));
-  tile.addEventListener('click', () => {
-    deviceState.slot = picked ? null : key;
+  const pick = (on) => {
+    deviceState.slot = on ? key : null;
     drawSlots(deviceState.caps, deviceState.reading);
-  });
+  };
+  can.type = 'button';
+  can.dataset.slot = key;
+  can.setAttribute('aria-pressed', String(picked));
+  can.addEventListener('click', () => pick(!picked));
+  const edit = el('button', { type: 'button', className: 'icon dv-can-edit', title: slot.can.edit || t('Edit'), disabled: Boolean(slot.can.edit) }, monitorIcon('edit'));
+  edit.dataset.slot = `edit/${key}`;
+  edit.setAttribute('aria-label', `${t('Edit')} ${slot.name}`);
+  edit.addEventListener('click', () => attempt(async () => {
+    pick(true);
+    await editSlot();
+  }));
+  tile.append(edit);
   return tile;
 }
 
@@ -492,17 +609,19 @@ function pickedSlot(r) {
   return (r ? r.slots : []).flatMap((group) => group.slots).find((slot) => slot.can && slotKey(slot) === deviceState.slot) || null;
 }
 
-// The picked slot's "Load", "Unload" and "Edit", each off with why.
+// The picked slot's "Load" and "Unload", each off with why.
 function drawSlot(r) {
   const slot = pickedSlot(r);
-  $('dv-slot').hidden = !slot;
-  if (!slot) return;
-  $('dv-slot-name').textContent = [slot.name, slot.loaded ? slot.type : t('Empty')].filter(Boolean).join(' · ');
-  for (const [id, why] of [['dv-load', slot.can.load], ['dv-unload', slot.can.unload], ['dv-edit', slot.can.edit]]) {
-    $(id).disabled = deviceState.busy || Boolean(why);
-    $(id).title = why || '';
+  const cans = (r ? r.slots : []).some((group) => group.slots.some((one) => one.can));
+  $('dv-slot').hidden = !cans && $('dv-ams-settings').hidden;
+  $('dv-slot-name').textContent = slot ? [slot.name, slot.loaded ? slot.type : t('Empty')].filter(Boolean).join(' · ') : '';
+  for (const id of ['load', 'unload']) {
+    const why = slot && slot.can[id];
+    $(`dv-${id}`).hidden = !cans;
+    $(`dv-${id}`).disabled = deviceState.busy || !slot || Boolean(why);
+    $(`dv-${id}`).title = why || '';
   }
-  $('dv-slot-why').textContent = [...new Set([slot.can.load, slot.can.unload, slot.can.edit].filter(Boolean))].join(' ');
+  $('dv-slot-why').textContent = slot ? [...new Set([slot.can.load, slot.can.unload].filter(Boolean))].join(' ') : '';
 }
 
 function drawWithdraw(r) {
@@ -828,7 +947,6 @@ for (const [id, action] of [['dv-load', 'load'], ['dv-unload', 'unload']]) {
     if (slot) await deviceCommand({ action, unit: slot.can.unit, slot: slot.can.slot });
   }));
 }
-$('dv-edit').addEventListener('click', () => attempt(editSlot));
 $('dv-withdraw').addEventListener('click', () => attempt(() => deviceCommand({ action: 'withdraw' })));
 $('slot-ok').addEventListener('click', (event) => {
   event.preventDefault();
@@ -925,9 +1043,4 @@ async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) 
 
 $('dv-pause').addEventListener('click', () => attempt(() => deviceCommand({ action: deviceState.reading && deviceState.reading.state === 'paused' ? 'resume' : 'pause' })));
 $('dv-stop').addEventListener('click', () => attempt(() => deviceCommand({ action: 'stop' })));
-$('dv-light').addEventListener('change', () => attempt(async () => {
-  const on = $('dv-light').checked;
-  // Shown as it is until the printer says otherwise.
-  $('dv-light').checked = !on;
-  await deviceCommand({ action: 'light', on });
-}));
+$('dv-light').addEventListener('click', () => attempt(() => deviceCommand({ action: 'light', on: !(deviceState.reading && deviceState.reading.light) })));
