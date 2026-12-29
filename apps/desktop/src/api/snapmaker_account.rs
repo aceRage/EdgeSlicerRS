@@ -68,6 +68,8 @@ enum Phase {
 struct State {
     phase: Phase,
     said: Option<String>,
+    /// The last site the sign-in window did not show.
+    refused: Option<String>,
     opener: Option<Opener>,
     region: Region,
     user: Option<User>,
@@ -252,6 +254,7 @@ impl Session {
                     state.region = Region::of(region).ok_or("There is no such region.")?;
                 }
                 state.said = None;
+                state.refused = None;
             }
             let page = self.snapmaker.service(state.region)?.sites.page;
             state.phase = Phase::Window;
@@ -260,11 +263,16 @@ impl Session {
         opener(&page).inspect_err(|_| lock(&self.snapmaker.state).phase = Phase::Idle)
     }
 
-    /// The sign-in window is gone; without a token nothing has changed.
+    /// The sign-in window is gone; without a token nothing has changed. A
+    /// site it did not show is said now, not before: it may have been a
+    /// frame in a page that did without it.
     pub fn snapmaker_window_closed(&self) {
         let mut state = lock(&self.snapmaker.state);
         if state.phase == Phase::Window {
             state.phase = Phase::Idle;
+            state.said = state.refused.take().map(|host| {
+                format!("You are still signed out. The sign-in window did not open {host}: it shows the sign-in pages of Snapmaker, Google, Apple, Facebook and GitHub only.")
+            });
         }
     }
 
@@ -273,11 +281,7 @@ impl Session {
     pub fn snapmaker_refused(&self, host: &str) {
         let mut state = lock(&self.snapmaker.state);
         if state.phase == Phase::Window {
-            state.said = Some(if host.is_empty() {
-                "The sign-in window shows Snapmaker's sign-in page only.".into()
-            } else {
-                format!("The sign-in window shows Snapmaker's sign-in page only, not {host}.")
-            });
+            state.refused = (!host.is_empty()).then(|| host.to_owned());
         }
     }
 

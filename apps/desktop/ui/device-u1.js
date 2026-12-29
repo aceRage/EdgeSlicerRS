@@ -5,7 +5,7 @@
 // their places: "Camera" and "Control" over "Printing Task" and "Filament".
 // The page's icons, controls, names and steps, in this app's own look; the
 // icons are drawn for it. Every command goes through `deviceCommand`: asked
-// first, sent once confirmed.
+// first, sent once confirmed ("Edit Filament" is its own question).
 
 const u1Page = { tool: 0, step: 10, camera: 'live', setting: null };
 
@@ -477,6 +477,7 @@ const u1Colours = ['FFFFFF', 'E0E0E0', '8C9099', '000000', '6F4C2F', 'FEE5A5', '
 
 async function editU1Filament(index) {
   const { caps, reading } = deviceState;
+  const on = onDevice();
   const head = u1Heads(caps)[index];
   const slot = u1Slot(reading, head.label);
   if (!slot) return;
@@ -501,5 +502,5 @@ async function editU1Filament(index) {
   }));
   if (!await modal($('u1-filament-dialog'))) return;
   const one = list[Number(type.value)];
-  await deviceCommand({ action: 'filament', index, vendor: one.vendor, type: one.type, sub: one.sub, color: $('u1-filament-color').value });
+  await deviceCommand({ action: 'filament', index, vendor: one.vendor, type: one.type, sub: one.sub, color: $('u1-filament-color').value }, { confirmed: true, on });
 }

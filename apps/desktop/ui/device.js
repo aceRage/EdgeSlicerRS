@@ -754,7 +754,8 @@ async function editSlot() {
   const slot = pickedSlot(deviceState.reading);
   if (!slot) return;
   const at = { unit: slot.can.unit, slot: slot.can.slot };
-  const held = await call('device_slot', { ...onDevice(), ...at });
+  const on = onDevice();
+  const held = await call('device_slot', { ...on, ...at });
   const select = $('slot-filament');
   select.replaceChildren(new Option('', ''), ...held.filaments.map((one) => {
     const option = new Option(one.refused ? `${one.name} - ${one.refused}` : one.name, one.id);
@@ -782,9 +783,8 @@ async function editSlot() {
     $('slot-dialog').close('ok');
   };
   if (!await modal($('slot-dialog'))) return;
-  await deviceCommand(reset
-    ? { action: 'holds', ...at }
-    : { action: 'holds', ...at, filament: select.value, color: $('slot-color').value });
+  if (reset) await deviceCommand({ action: 'holds', ...at });
+  else await deviceCommand({ action: 'holds', ...at, filament: select.value, color: $('slot-color').value }, { confirmed: true, on });
 }
 
 for (const [id, action] of [['dv-load', 'load'], ['dv-unload', 'unload']]) {
@@ -868,13 +868,16 @@ $('dv-update-btn').addEventListener('click', () => attempt(() => deviceCommand({
 // ---- commands ----
 
 // Asked first, as the session words it; sent only once confirmed. The page
-// is drawn again from the printer's answer right after.
-async function deviceCommand(args) {
+// is drawn again from the printer's answer right after. `confirmed`: a
+// dialog of its own has just been answered (what a slot or toolhead holds),
+// for the printer `on`; the session still refuses what cannot be done.
+async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) {
   // The printer shown when the button was pressed, to the end.
-  const on = onDevice();
-  const asked = await call('device_command', { ...on, ...args });
-  if (!asked.confirm) return;
-  if (!await confirmBox(asked.confirm.title, asked.confirm.lines.join('\n\n'), asked.confirm.ok, t('Cancel'))) return;
+  if (!confirmed) {
+    const asked = await call('device_command', { ...on, ...args });
+    if (!asked.confirm) return;
+    if (!await confirmBox(asked.confirm.title, asked.confirm.lines.join('\n\n'), asked.confirm.ok, t('Cancel'))) return;
+  }
   deviceState.busy = true;
   try {
     await call('device_command', { ...on, ...args, confirmed: true });

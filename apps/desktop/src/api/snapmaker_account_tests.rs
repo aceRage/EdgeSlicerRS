@@ -249,15 +249,16 @@ fn a_token_that_is_refused_signs_nobody_in() {
     // The window closed without a token is no failure.
     probe.ask("snapmaker_account_sign_in");
     probe.session.snapmaker_refused("accounts.example.com");
-    let said = probe.ask("snapmaker_account");
-    assert!(
-        said["said"]
-            .as_str()
-            .unwrap()
-            .contains("accounts.example.com")
-    );
+    // Not while the window is open: the sign-in may do without that site.
+    assert_eq!(probe.ask("snapmaker_account")["said"], Value::Null);
     probe.session.snapmaker_window_closed();
-    assert_eq!(probe.ask("snapmaker_account")["phase"], "idle");
+    let closed = probe.ask("snapmaker_account");
+    assert_eq!(closed["phase"], "idle");
+    let said = closed["said"].as_str().unwrap();
+    assert!(said.contains("accounts.example.com"), "{said}");
+    probe.ask("snapmaker_account_sign_in");
+    probe.session.snapmaker_window_closed();
+    assert_eq!(probe.ask("snapmaker_account")["said"], Value::Null);
 }
 
 #[test]
