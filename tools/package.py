@@ -7,7 +7,7 @@ On a Mac: EdgeSlicerRS_Mac_arm64_<version>.zip with the app bundle
 (tools/make_app.sh). On Windows: EdgeSlicerRS_Windows_x64_<version>.zip with
 the program and its folder. Both hold the reference's resources the app reads
 (profiles, fonts, calibration models, textures, HMS texts), its licence and those of the
-crates in it. Nothing is signed. The UltraNet bridge is never put in.
+crates in it. Nothing is signed here (tools/sign_mac.sh, .github/SIGNING.md). The UltraNet bridge is never put in.
 Standard library only.
 """
 

@@ -7,7 +7,12 @@
 #
 # It publishes only from main: the scheduled run, or a manual one with "publish" ticked. Any other
 # run, and a pull request that changes the packaging, builds and checks the same and keeps the
-# packages as the run's artifacts. Nothing is signed, and no secret is used.
+# packages as the run's artifacts.
+#
+# Signing is off until the repository variable EDGE_SIGN names a system: "mac", "windows" or both.
+# Then, on main only, the packages that passed are signed in jobs of their own, which build nothing
+# and are the only ones that see a secret (environment `nightly-signing`; .github/SIGNING.md). If
+# one of them fails, nothing is published: the last nightly stays.
 name: Nightly
 
 on:
@@ -29,6 +34,8 @@ on:
       - tools/package.py
       - tools/check_package.py
       - tools/make_app.sh
+      - tools/sign_mac.sh
+      - tools/swap_exe.py
 
 permissions:
   contents: read
@@ -58,6 +65,8 @@ jobs:
       about: ${{ steps.plan.outputs.about }}
       sha: ${{ steps.plan.outputs.sha }}
       reference: ${{ steps.plan.outputs.reference }}
+      sign_mac: ${{ steps.plan.outputs.sign_mac }}
+      sign_windows: ${{ steps.plan.outputs.sign_windows }}
     steps:
       - uses: actions/checkout@v7
       - name: Decide
@@ -67,6 +76,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PUBLISH: ${{ inputs.publish || false }}
           FORCE: ${{ inputs.force || false }}
+          SIGN: ${{ vars.EDGE_SIGN }}
           # Of a pull request its own last commit, not the merge made to test it.
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -76,6 +86,12 @@ jobs:
           publish=false
           if $here && [ "$GITHUB_REF" = refs/heads/main ]; then
             if [ "$EVENT" = schedule ] || [ "$PUBLISH" = true ]; then publish=true; fi
+          fi
+          sign_mac=false
+          sign_windows=false
+          if $here && [ "$GITHUB_REF" = refs/heads/main ]; then
+            case "$SIGN" in *mac*) sign_mac=true ;; esac
+            case "$SIGN" in *windows*) sign_windows=true ;; esac
           fi
           build=true
           if [ "$EVENT" = schedule ] && ! $here; then build=false; fi
@@ -88,6 +104,8 @@ jobs:
           {
             echo "build=$build"
             echo "publish=$publish"
+            echo "sign_mac=$sign_mac"
+            echo "sign_windows=$sign_windows"
             echo "version=0.0.0-nightly.$(date -u +%Y%m%d)-${SHA:0:8}"
             echo "about=nightly of $(date -u +%Y-%m-%d), ${SHA:0:8}"
             echo "sha=$SHA"
@@ -162,9 +180,146 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
+  sign-mac:
     needs: [plan, test, package]
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.sign_mac == 'true'
+    name: Sign and notarize (macOS)
+    runs-on: macos-15
+    timeout-minutes: 150
+    environment: nightly-signing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-macos-15
+          path: dist
+      - name: Sign, notarize and staple
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          for name in BUILD_CERTIFICATE_BASE64 P12_PASSWORD APP_STORE_CONNECT_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER; do
+            [ -n "${!name}" ] || { echo "::error::$name is not set in the environment nightly-signing (.github/SIGNING.md)"; exit 1; }
+          done
+          umask 077
+          keys=$(mktemp -d)
+          keychain="$keys/signing.keychain-db"
+          trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$keys"' EXIT
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          printf '%s' "$BUILD_CERTIFICATE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$keys/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$keys/certificate.p12" -P "$P12_PASSWORD" -t cert -f pkcs12 -k "$keychain" -T /usr/bin/codesign >/dev/null
+          # Apple's intermediate, in case the file was exported without it.
+          if curl -fsSL -o "$keys/ca.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer; then
+            security import "$keys/ca.cer" -k "$keychain" >/dev/null 2>&1 || true
+          fi
+          security list-keychains -d user -s "$keychain" login.keychain
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # The log is public: the identity's name, its person, team and hash are masked first.
+          line=$(security find-identity -v -p codesigning "$keychain" | grep '"Developer ID Application: ' | head -1 || true)
+          [ -n "$line" ] || { echo "::error::the certificate is not a Developer ID Application one with its key"; exit 1; }
+          name=$(sed 's/^[^"]*"\(.*\)".*$/\1/' <<< "$line")
+          person=${name#*: }
+          for secret in "$name" "${person% (*}" "$(sed -n 's/.*(\([A-Z0-9]*\))$/\1/p' <<< "$name")" "$(awk '{print $2}' <<< "$line")"; do
+            [ -z "$secret" ] || echo "::add-mask::$secret"
+          done
+          if [[ "$APP_STORE_CONNECT_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
+            printf '%s\n' "$APP_STORE_CONNECT_KEY_P8" > "$keys/notary.p8"
+          else
+            printf '%s' "$APP_STORE_CONNECT_KEY_P8" | tr -d ' \t\r\n' | base64 --decode > "$keys/notary.p8"
+          fi
+          SIGN_IDENTITY="$name" NOTARY_KEY="$keys/notary.p8" tools/sign_mac.sh dist/EdgeSlicerRS_Mac_*.zip
+      - name: Start it and slice
+        run: python3 tools/check_package.py dist/EdgeSlicerRS_*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-mac
+          path: dist/*.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-windows:
+    needs: [plan, test, package]
+    if: needs.plan.outputs.sign_windows == 'true'
+    name: Sign (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    environment: nightly-signing
+    permissions:
+      contents: read
+      # Azure takes GitHub's word for this environment: there is no Azure password here.
+      id-token: write
+    steps:
+      - *unchanged
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-windows-2025
+          path: dist
+      - name: Take the program out
+        env:
+          SETTINGS: ${{ vars.ARTIFACT_SIGNING_ENDPOINT && vars.ARTIFACT_SIGNING_ACCOUNT && vars.ARTIFACT_SIGNING_PROFILE && secrets.AZURE_CLIENT_ID && secrets.AZURE_TENANT_ID && secrets.WINDOWS_SIGNER_SUBJECT && 'all' || '' }}
+        run: |
+          [ "$SETTINGS" = all ] || { echo "::error::the environment nightly-signing lacks some of what .github/SIGNING.md lists for Windows"; exit 1; }
+          python3 tools/swap_exe.py take dist/EdgeSlicerRS_Windows_*.zip signing
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          # The identity may only sign: it sees no subscription.
+          allow-no-subscriptions: true
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\signing
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Signed out of Azure
+        if: always()
+        run: az logout || true
+      # Its certificate lives three days: without a time stamp the signature would die with it.
+      - name: Verify the signature
+        shell: pwsh
+        env:
+          WINDOWS_SIGNER_SUBJECT: ${{ secrets.WINDOWS_SIGNER_SUBJECT }}
+        run: |
+          $signature = Get-AuthenticodeSignature signing\EdgeSlicerRS.exe
+          if ($signature.Status -ne 'Valid') { Write-Host "::error::the signature is $($signature.Status)"; exit 1 }
+          if (-not $signature.TimeStamperCertificate) { Write-Host '::error::the signature has no time stamp'; exit 1 }
+          if (-not $signature.SignerCertificate.Subject.Contains($env:WINDOWS_SIGNER_SUBJECT)) { Write-Host '::error::signed by someone else'; exit 1 }
+          Write-Host 'signed, time-stamped, by the expected signer'
+      - name: Put it back
+        run: python3 tools/swap_exe.py put dist/EdgeSlicerRS_Windows_*.zip signing
+      - name: Start it and slice
+        run: python3 tools/check_package.py dist/EdgeSlicerRS_*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-windows
+          path: dist/*.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, test, package, sign-mac, sign-windows]
+    # A signing job that is off is skipped, which is no reason not to publish; one that failed is.
+    if: >-
+      !cancelled() && needs.plan.outputs.publish == 'true'
+      && needs.test.result == 'success' && needs.package.result == 'success'
+      && (needs.sign-mac.result == 'success' || needs.plan.outputs.sign_mac != 'true')
+      && (needs.sign-windows.result == 'success' || needs.plan.outputs.sign_windows != 'true')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -174,6 +329,17 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
+      # The signed ones have the same names, and take their places.
+      - if: needs.plan.outputs.sign_mac == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: signed-mac
+          path: dist
+      - if: needs.plan.outputs.sign_windows == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: signed-windows
+          path: dist
       - name: Replace the nightly pre-release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -181,17 +347,25 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           SHA: ${{ needs.plan.outputs.sha }}
           REFERENCE: ${{ needs.plan.outputs.reference }}
+          SIGNED_MAC: ${{ needs.plan.outputs.sign_mac }}
+          SIGNED_WINDOWS: ${{ needs.plan.outputs.sign_windows }}
         run: |
           set -euo pipefail
           [ "$(ls dist/*.zip | wc -l)" = 2 ] || { echo "::error::two packages were expected"; exit 1; }
           (cd dist && sha256sum -- *.zip > SHA256SUMS && cat SHA256SUMS)
+          windows='It is not signed: SmartScreen warns, and "More info" then "Run anyway" starts it.'
+          if [ "$SIGNED_WINDOWS" = true ]; then
+            windows='It is signed. SmartScreen may still warn of a build this new: "More info" shows the publisher, and "Run anyway" starts it.'
+          fi
+          mac='It is not signed by Apple: after the first try, allow it in System Settings, Privacy & Security, "Open Anyway".'
+          [ "$SIGNED_MAC" != true ] || mac='It is signed and notarized by Apple.'
           cat > body.md <<EOF
           The newest build of EdgeSlicerRS, the Rust rewrite of EdgeSlicer. It is made by itself from \`main\` and replaced each night there is something new.
 
           **Untested on printers.** Look through the G-code before you print it, and watch the first layers.
 
-          - **Windows 10/11 (x64):** unpack the whole folder and start \`EdgeSlicerRS.exe\`. It is not signed: SmartScreen warns, and "More info" then "Run anyway" starts it.
-          - **macOS (Apple silicon):** unpack, move the app to Applications and open it. It is not signed by Apple: after the first try, allow it in System Settings, Privacy & Security, "Open Anyway".
+          - **Windows 10/11 (x64):** unpack the whole folder and start \`EdgeSlicerRS.exe\`. $windows
+          - **macOS (Apple silicon):** unpack, move the app to Applications and open it. $mac
 
           Sending to Bambu Lab printers needs the UltraNet bridge, which is not in these builds.
 
