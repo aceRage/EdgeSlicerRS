@@ -41,6 +41,9 @@ ureq = { version = "3.5.1", default-features = false, features = ["rustls"] }
 # The Snapmaker account's broker (`src/snapmaker/mqtt.rs`): the TLS ureq
 # brings, on a socket of our own, with a client certificate; and Mozilla's
 # roots, as ureq takes them.
+# The Bambu Lab printers' announcements, on a port other slicers listen on
+# as well (`src/ultranet/nearby.rs`): "all" for `set_reuse_port`.
+socket2 = { version = "0.6", features = ["all"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 # What opens a cloud U1's camera picture (`src/device/sealed.rs`): ring's

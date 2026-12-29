@@ -208,11 +208,12 @@ the protocol itself (section 9).
 | `cancel_job` | `job` | `{}` | sets the flag the job's `WasCancelledFn` returns | yes |
 | `callback_return` | `cb`, `value` (bool) | `{}` | the return value of the `OnWaitFn` call `cb` names | yes |
 | `watch_printers` (optional) | `targets`: `[{dev_id, dev_ip, username, password}]` | `{ret}` | `bambu_network_ultranet_watch_printers` (UltraNet only) | no |
-| `bind_detect` (optional) | `dev_ip`, `sec_link` ("secure") | `{ret, detect: {result_msg, command, dev_id, model_id, dev_name, version, bind_state, connect_type}}` | `bind_detect` | no: printers are added by hand (IP, access code, serial, model), as the reference does on macOS |
+| `bind_detect` (optional) | `dev_ip`, `sec_link` ("secure") | `{ret, detect: {result_msg, command, dev_id, model_id, dev_name, version, bind_state, connect_type}}` | `bind_detect` | no: a printer is added from its own announcement, or by hand (IP, access code, serial, model) |
 
 What is **not** in the protocol, on purpose: `start_discovery` and
-`set_on_ssdp_msg_fn` (this app looks for no printer on the network; the
-bridge must not start discovery on its own either), Bambu's cloud beyond
+`set_on_ssdp_msg_fn` (the app listens to the printers' announcements
+itself, `src/ultranet/nearby.rs`, with or without a bridge; the bridge
+must not start discovery on its own), Bambu's cloud beyond
 the account of section 16 (`connect_server`, the cloud MQTT session,
 `start_print` through the cloud, `bind`, presets, model mall, tracking),
 the camera. A bridge may answer these with -32601. The plug-in's own
@@ -402,7 +403,7 @@ read, in English, **never** holding an access code.
   their own data folder or beside the app). The app does not verify a
   signature; a later version may (13).
 - The bridge talks to the printer the app names in `connect_printer` and
-  `PrintParams.dev_ip`, and to nothing else: no discovery, no cloud but
+  `PrintParams.dev_ip`, and to nothing else: no discovery (the app's), no cloud but
   the account's REST calls of section 16 (made only for an `account_*`
   request: no cloud MQTT, no printing through the cloud).
 - Everything that makes a printer act (`start_*`, the `print` commands of

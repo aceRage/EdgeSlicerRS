@@ -86,6 +86,7 @@ cat > "$out/Contents/Info.plist" <<EOF
   <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Finds your printers on the local network and connects to them.</string>
 </dict>
 </plist>
 EOF

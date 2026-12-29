@@ -365,6 +365,11 @@
         <p id="bambu-secrets-text"></p>
       </div>
       <p id="bambu-none" class="quiet" hidden>No available printers</p>
+      <!-- "Other Device" (SelectMachinePop.cpp): the printers heard of on the local network. -->
+      <section id="bambu-nearby" class="bambu-account" aria-labelledby="bambu-nearby-name" hidden>
+        <h3 id="bambu-nearby-name" class="caps">Other Device</h3>
+        <ul id="bambu-nearby-list" class="bambu-account-list"></ul>
+      </section>
       <!-- The Bambu Lab account (ULTRANET_BRIDGE.md section 16; MainFrame.cpp's Account menu): who is
            signed in, a button with the account's menu, or "Log in", and the account's printers without their
            codes. Its page opens in a window of its own. -->
