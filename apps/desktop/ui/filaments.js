@@ -604,7 +604,11 @@ const Filaments = (() => {
 
   // ---- "Apply All" ----
 
-  function applyAll(project, offered) {
+  // Grouped and starred as each filament's own list is (Plater.cpp
+  // l.3999, `FavoriteComboList`).
+  function applyAll(project, lists) {
+    const { inside_filaments: inside = [], user_filaments: user = [], filaments: system = [], favorite_filaments: favorites = [] } = lists || {};
+    const offered = [...inside, ...user, ...system];
     const box = $('apply-all');
     const fromPresets = project.choices.source === 'presets';
     // Only where the filaments' presets are chosen here: a project on its
@@ -615,7 +619,8 @@ const Filaments = (() => {
     const first = presetName(project, 0);
     // What was picked stays picked while it is still offered.
     const kept = list.value && offered.includes(list.value) && shown === project.id ? list.value : first;
-    fill(list, offered, kept);
+    Presets.fillList(list, { inside, user, system, favorites, value: offered.includes(kept) ? kept : null });
+    list.title = t('Filament preset to apply to all filaments');
     shown = project.id;
   }
 
@@ -774,7 +779,7 @@ const Filaments = (() => {
     $('sync-reset').addEventListener('click', () => { sync.mapping = sync.answer.mapping.slice(); syncDraw(); });
     add.addEventListener('click', () => attempt(() => edit({ op: 'add' })));
     remove.addEventListener('click', () => attempt(() => askRemove({ op: 'remove_last' })));
-    listbox($('apply-all-preset'), { bare: true });
+    listbox($('apply-all-preset'), { bare: true, decorate: decorateAction, onClose: regroupFavourites });
     $('apply-all-button').addEventListener('click', () => attempt(() => edit({ op: 'apply_all', preset: $('apply-all-preset').value })));
     $('flush-open').addEventListener('click', () => attempt(openFlush));
     $('flush-calc').addEventListener('click', () => attempt(flushCalc));
