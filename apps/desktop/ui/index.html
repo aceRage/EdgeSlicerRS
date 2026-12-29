@@ -385,7 +385,6 @@
         <button type="button" role="tab" id="device-tab-status" aria-selected="false">Status</button>
         <button type="button" role="tab" id="device-tab-storage" aria-selected="false" title="The G-code files on the printer">Storage</button>
         <button type="button" role="tab" id="device-tab-hms" aria-selected="false">HMS</button>
-        <button type="button" role="tab" id="device-tab-update" aria-selected="false">Update</button>
         <button type="button" role="tab" id="device-tab-page" aria-selected="true" title="The printer's own page">Printer page</button>
       </div>
       <!-- The printers of the model ("Devices"), where there are several. -->
@@ -530,15 +529,6 @@
       </div>
       <div id="device-hms" class="dv-pane" hidden>
         <div id="dv-hms" class="dv-list"></div>
-      </div>
-      <div id="device-update" class="dv-pane" hidden>
-        <dl id="dv-versions" class="bambu-temps"></dl>
-        <!-- "Update firmware" (UpgradePanel.cpp): the version the printer found, asked first, never
-             while printing; through the bridge's proposed `firmware_upgrade` (section 15). -->
-        <div id="dv-update" class="dv-update">
-          <p id="dv-update-line" class="quiet"></p>
-          <button type="button" id="dv-update-btn" class="dv-control" hidden>Update firmware</button>
-        </div>
       </div>
       <iframe id="device-frame" title="Printer page" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe>
       <div id="device-storage" hidden>
