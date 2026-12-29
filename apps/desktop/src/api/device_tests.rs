@@ -1959,6 +1959,8 @@ struct Centauri {
     fans: [i64; 3],
     light: i64,
     commands: Vec<Value>,
+    /// `AmsConnectStatus`, where the printer says it.
+    canvas: Option<i64>,
 }
 
 fn centauri_socket(shared: Arc<Mutex<Centauri>>) -> hosts_mock::Socket {
@@ -1967,16 +1969,29 @@ fn centauri_socket(shared: Arc<Mutex<Centauri>>) -> hosts_mock::Socket {
         let data = &message["Data"];
         let cmd = data["Cmd"].as_i64().unwrap_or(-1);
         if cmd == 0 {
-            return Some(json!({ "Status": {
+            let mut frame = json!({ "Status": {
                 "CurrentStatus": [cc.machine],
                 "PrintInfo": { "Status": cc.print, "CurrentLayer": 30, "TotalLayer": 120, "CurrentTicks": 600, "TotalTicks": 2400,
                                "Progress": 25, "Filename": "boat.gcode", "PrintSpeedPct": 100 },
                 "TempOfNozzle": 219.6, "TempTargetNozzle": 220, "TempOfHotbed": 59.8, "TempTargetHotbed": 60, "TempOfBox": 31.0,
                 "CurrentFanSpeed": { "ModelFan": cc.fans[0], "AuxiliaryFan": cc.fans[1], "BoxFan": cc.fans[2] },
                 "LightStatus": { "SecondLight": cc.light, "RgbLight": [0, 0, 0] },
-            }, "MainboardID": "mock", "Topic": "sdcp/status/mock" }));
+            }, "MainboardID": "mock", "Topic": "sdcp/status/mock" });
+            if let Some(attached) = cc.canvas {
+                frame["Status"]["AmsConnectStatus"] = json!(attached);
+            }
+            return Some(frame);
         }
         cc.commands.push(data.clone());
+        if cmd == 324 {
+            return Some(json!({ "Id": "", "Data": { "Cmd": 324, "Data": {
+                "active_canvas_id": 0, "active_tray_id": 1, "canvas_list": [{ "canvas_id": 0, "connected": 1, "tray_list": [
+                    { "tray_id": 0, "status": 1, "filament_type": "PLA", "filament_color": "#FF8800" },
+                    { "tray_id": 1, "status": 2, "filament_type": "PETG", "filament_color": "#0088FF" },
+                    { "tray_id": 2, "status": 0, "filament_type": "", "filament_color": "" },
+                ] }],
+            } } }));
+        }
         let ack = match cmd {
             129 if cc.print == 13 => {
                 cc.print = 6;
@@ -2076,6 +2091,34 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
         r["heaters"][0],
         json!({ "id": "nozzle", "now": 219.6, "target": 220.0 })
     );
+    // A CANVAS is asked for only while the printer says that it has one,
+    // and not with every reading.
+    assert_eq!(caps["slots"], "canvas");
+    let asked = || {
+        let cc = shared.lock().unwrap();
+        cc.commands.iter().filter(|c| c["Cmd"] == 324).count()
+    };
+    assert_eq!((r["slots"].clone(), asked()), (json!([]), 0));
+    shared.lock().unwrap().canvas = Some(0);
+    assert_eq!(probe.read()["reading"]["slots"], json!([]));
+    assert_eq!(asked(), 0);
+    shared.lock().unwrap().canvas = Some(1);
+    probe.read();
+    let slots = probe.read()["reading"]["slots"].clone();
+    assert_eq!(asked(), 1);
+    assert_eq!(slots[0]["name"], "CANVAS 1");
+    assert_eq!(ids(&slots[0]["slots"], "type"), ["PLA", "PETG", ""]);
+    assert_eq!(
+        slots[0]["slots"][1],
+        json!({ "name": "2", "type": "PETG", "color": "#0088FF", "loaded": true, "active": true, "remain": -1, "detail": "", "held": false, "edit": false, "can": null })
+    );
+    // Unplugged, and plugged in again: read at once.
+    shared.lock().unwrap().canvas = Some(0);
+    assert_eq!(probe.read()["reading"]["slots"], json!([]));
+    shared.lock().unwrap().canvas = Some(1);
+    assert_eq!(probe.read()["reading"]["slots"], slots);
+    assert_eq!(asked(), 2);
+    shared.lock().unwrap().commands.clear();
     // The camera, as frames through the session, let go of when told.
     assert_eq!(caps["camera_frames"], true);
     let video = hosts_mock::Stream::start(hosts_mock::Video::Plays);

@@ -15,7 +15,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Caps, Command, Device, FanCap, Heater, HeaterCap, Reading, elegoo_camera::Relays};
+use super::{
+    Caps, Command, Device, FanCap, Heater, HeaterCap, Reading, elegoo_camera::Relays,
+    elegoo_canvas::Canvases,
+};
 use crate::api::i18n::tr;
 use crate::hosts::elegoo::ElegooLink;
 
@@ -23,6 +26,8 @@ pub struct Sdcp {
     pub link: ElegooLink,
     /// The cameras being read (`elegoo_camera`).
     pub relays: Arc<Relays>,
+    /// What the CANVASes last said (`elegoo_canvas`).
+    pub canvases: Arc<Canvases>,
 }
 
 /// `ElegooSdcp.hpp`: `CurrentStatus` 1 is printing; `PrintInfo.Status`.
@@ -148,7 +153,7 @@ impl Device for Sdcp {
                 .as_i64()
                 .map(|_| "SecondLight".to_owned()),
             jog: None,
-            slots: None,
+            slots: self.link.takes_canvas().then_some("canvas"),
             // Whether it has one only its answer to command 386 says.
             camera_frames: true,
             ..Caps::default()
@@ -208,7 +213,11 @@ impl Device for Sdcp {
                 .or_else(|| info["PrintSpeed"].as_i64()),
             light: s["LightStatus"]["SecondLight"].as_i64().map(|on| on != 0),
             homed: None,
-            slots: Vec::new(),
+            slots: if caps.slots.is_some() {
+                self.canvases.units(&self.link, &s)
+            } else {
+                Vec::new()
+            },
             withdraw: None,
             panels: serde_json::Value::Null,
             hms: Vec::new(),

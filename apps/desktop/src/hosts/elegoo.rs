@@ -127,6 +127,12 @@ impl ElegooLink {
         &self.ws_host
     }
 
+    /// Whether it is the model that takes a CANVAS
+    /// (`canvas_capable_model`).
+    pub fn takes_canvas(&self) -> bool {
+        self.cc1
+    }
+
     fn not_cc2(&self) -> Result<(), String> {
         if self.cc2 {
             Err("This app cannot send to an Elegoo Centauri Carbon 2 yet.".into())

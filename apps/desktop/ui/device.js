@@ -605,12 +605,13 @@ function drawAxes(caps, r) {
 }
 
 function drawSlots(caps, r) {
-  const shown = Boolean(caps.slots);
+  // A CANVAS is there only while the printer says that one is attached.
+  const shown = Boolean(caps.slots) && (caps.slots !== 'canvas' || Boolean(r && r.slots.length));
   $('dv-slots-card').hidden = !shown;
   drawWithdraw(r);
   drawPanels(r);
   if (!shown) return;
-  $('dv-slots-title').textContent = caps.slots === 'ams' ? t('AMS') : t('Toolheads');
+  $('dv-slots-title').textContent = { ams: t('AMS'), canvas: t('CANVAS'), toolheads: t('Toolheads') }[caps.slots];
   const groups = r ? r.slots : [];
   const box = $('dv-slots');
   const drawn = JSON.stringify([groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
@@ -624,7 +625,7 @@ function drawSlots(caps, r) {
       const unit = el('div', { className: `dv-unit${fed ? ' fed' : ''}${group.slots.length > 8 ? ' many' : ''}` },
         el('div', { className: 'dv-unit-head' },
           el('span', { className: 'dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }), ...airOf(r, group)),
-        el('div', { className: 'dv-cans' }, ...group.slots.map(slotTile)));
+        el('div', { className: 'dv-cans' }, ...(group.slots.length ? group.slots.map(slotTile) : [el('p', { className: 'quiet', textContent: t('N/A') })])));
       if (fed && fed.color) unit.style.setProperty('--fed', fed.color);
       return unit;
     });
