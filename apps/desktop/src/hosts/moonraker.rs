@@ -5,9 +5,15 @@
 //! own device page does). Only questions; nothing here tells a printer to
 //! do anything.
 
-use serde_json::Value;
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
-use super::{Http, Status, Stored, Toolhead, http_error, snapmaker::encode};
+use serde_json::{Value, json};
+
+use super::{Http, Status, Stored, Toolhead, http_error, rpc::Failure, snapmaker::encode};
+use crate::api::i18n::tr;
 
 /// Snapmaker's tool changers have four toolheads (SnapmakerTaskConfig.hpp
 /// `TOOLHEAD_COUNT`); the query asks for that many extruders.
@@ -366,9 +372,13 @@ pub fn read_metadata(file: &mut Stored, meta: &Value) {
 
 /// The printer's files with what the slicer wrote into each (the
 /// reference asks `server/files/metadata` for each card as it is shown;
-/// here for the first hundred).
+/// here for the newest hundred).
 pub fn list_files(http: &Http) -> Result<Vec<Stored>, String> {
+    if http.serial().is_some() {
+        return list_far(http);
+    }
     let mut files = files_of(&result(http, "server/files/list?root=gcodes")?);
+    newest_first(&mut files);
     for file in files.iter_mut().take(100) {
         if let Ok(meta) = result(
             http,
@@ -380,13 +390,85 @@ pub fn list_files(http: &Http) -> Result<Vec<Stored>, String> {
             read_metadata(file, &meta);
         }
     }
-    // Newest first, the reference's first order.
+    Ok(files)
+}
+
+/// The reference's first order.
+fn newest_first(files: &mut [Stored]) {
     files.sort_by(|a, b| {
         b.modified
             .partial_cmp(&a.modified)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+}
+
+/// How many files the bundled page asks for at a time, and the most pages
+/// asked for here.
+const ROWS: usize = 100;
+const PAGES: usize = 20;
+/// Of how many of the newest the metadata is asked, how many at a time, and
+/// for how long: each is a question through the service.
+const DESCRIBED: usize = 40;
+const AT_ONCE: usize = 6;
+const DESCRIBING: Duration = Duration::from_secs(10);
+
+/// The files of a U1 of the account. The bundled page asks its broker for
+/// them a hundred at a time, from page 0 on until one is not full
+/// (`server.files.list_page`, whose `files` each have `path`, `modified`,
+/// `size`), and for a picture by the file's own name (`thumbnail`).
+fn list_far(http: &Http) -> Result<Vec<Stored>, String> {
+    let mut files: Vec<Stored> = Vec::new();
+    for page in 0..PAGES {
+        let params = json!({ "root": "gcodes", "page_number": page, "files_per_page": ROWS });
+        let answer = far(http, "server.files.list_page", &params)?;
+        let some = answer["files"]
+            .as_array()
+            .ok_or("The printer did not list its files.")?;
+        let before = files.len();
+        for file in files_of(&answer["files"]) {
+            if !files.iter().any(|known| known.name == file.name) {
+                files.push(file);
+            }
+        }
+        // A printer that gives the same page again has no more.
+        if some.len() < ROWS || files.len() == before {
+            break;
+        }
+    }
+    newest_first(&mut files);
+    let until = Instant::now() + DESCRIBING;
+    let newest = files.len().min(DESCRIBED);
+    let left = Mutex::new(files[..newest].iter_mut());
+    std::thread::scope(|scope| {
+        for _ in 0..AT_ONCE.min(newest) {
+            scope.spawn(|| {
+                loop {
+                    let next = left.lock().unwrap_or_else(PoisonError::into_inner).next();
+                    let Some(file) = next else { break };
+                    let within = until.saturating_duration_since(Instant::now());
+                    if within.is_zero() {
+                        break;
+                    }
+                    let params = json!({ "filename": file.name });
+                    let within = within.min(http.timeouts.ask);
+                    if let Ok(meta) = http.rpc("server.files.metadata", &params, within) {
+                        read_metadata(file, &meta);
+                        // Asked for by the file, not by the picture's path.
+                        file.thumbnail = file.thumbnail.take().map(|_| file.name.clone());
+                    }
+                }
+            });
+        }
+    });
     Ok(files)
+}
+
+/// A question through the account that has no HTTP call of its own here.
+fn far(http: &Http, method: &str, params: &Value) -> Result<Value, String> {
+    (http.rpc(method, params, http.timeouts.ask)).map_err(|failure| match failure {
+        Failure::NoSuchMethod => tr("Storage is not available for this printer."),
+        Failure::Error(why) => why,
+    })
 }
 
 /// A preview picture (`MoonrakerFiles::thumbnail`): `GET
@@ -394,6 +476,19 @@ pub fn list_files(http: &Http) -> Result<Vec<Stored>, String> {
 pub fn thumbnail(http: &Http, path: &str) -> Result<Vec<u8>, String> {
     if !valid_path(path) {
         return Err(format!("Not a picture on the printer: {path}"));
+    }
+    if http.serial().is_some() {
+        // `{ data, width, height }`: the picture of a G-code file.
+        let answer = far(
+            http,
+            "server.files.thumbnails_base64",
+            &json!({ "path": path }),
+        )?;
+        let data = answer["data"].as_str().unwrap_or_default();
+        return match super::from_base64(data) {
+            Ok(bytes) if super::picture_type(&bytes).is_some() => Ok(bytes),
+            _ => Err(NO_PICTURE.into()),
+        };
     }
     let (status, bytes) = http.get_bytes(
         &format!("server/files/gcodes/{}", encode(path, true)),
@@ -403,13 +498,24 @@ pub fn thumbnail(http: &Http, path: &str) -> Result<Vec<u8>, String> {
         return Err(format!("HTTP {status}"));
     }
     if super::picture_type(&bytes).is_none() {
-        return Err("The printer's preview is not a PNG or JPEG picture.".into());
+        return Err(NO_PICTURE.into());
     }
     Ok(bytes)
 }
 
-/// `DELETE server/files/gcodes/<path>`.
+const NO_PICTURE: &str = "The printer's preview is not a PNG or JPEG picture.";
+
+/// `DELETE server/files/gcodes/<path>`; through the account Moonraker's
+/// method for it, as the reference has it (MoonRaker.cpp
+/// `async_delete_machine_file`).
 pub fn delete_file(http: &Http, name: &str) -> Result<(), String> {
+    if http.serial().is_some() {
+        if !valid_path(name) {
+            return Err(format!("Not a file on the printer: {name}"));
+        }
+        let params = json!({ "path": format!("gcodes/{name}") });
+        return far(http, "server.files.delete_file", &params).map(|_| ());
+    }
     let answer = http.delete(&format!("server/files/gcodes/{}", encode(name, true)))?;
     if answer.ok() {
         Ok(())
@@ -421,7 +527,6 @@ pub fn delete_file(http: &Http, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn toolheads_are_read_from_print_task_config() {

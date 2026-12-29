@@ -286,9 +286,8 @@ $('u1-stop').addEventListener('click', () => attempt(() => deviceCommand({ actio
 const u1Files = { of: null, files: [], note: '', plate: null, picture: null };
 
 function drawU1Files(r) {
-  // Through the account the files are not listed; none of the printer looked
-  // at before may stay.
-  if (accountPrinter() || !(hostsState.info && hostsState.info.storage)) {
+  // None of the printer looked at before may stay.
+  if (!accountPrinter() && !(hostsState.info && hostsState.info.storage)) {
     if (!$('u1-files-pane').hidden) $('u1-tab-info').click();
     $('u1-tab-files').hidden = true;
     Object.assign(u1Files, { of: null, files: [], note: '', plate: null, picture: null });

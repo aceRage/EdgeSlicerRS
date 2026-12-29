@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::service::{CERTIFICATE_OVER, Service, Trouble};
 use crate::hosts::{
-    Failure, Host, Http, NO_UNLOAD, Progress, Status, Toolhead, Upload, base64, rpc,
+    Failure, Host, Http, NO_UNLOAD, Progress, Status, Stored, Toolhead, Upload, base64, rpc,
     snapmaker::{Preferences, SnapmakerLan, file_name, identity_mapping, mapping_script},
 };
 
@@ -414,6 +414,22 @@ impl Host for SnapmakerCloud {
 
     fn status(&self) -> Option<Result<Status, String>> {
         self.lan.status()
+    }
+
+    fn files(&self) -> Option<Result<Vec<Stored>, String>> {
+        self.lan.files()
+    }
+
+    fn thumbnail(&self, path: &str) -> Option<Result<Vec<u8>, String>> {
+        self.lan.thumbnail(path)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.lan.delete(name)
+    }
+
+    fn print(&self, name: &str) -> Result<(), String> {
+        self.lan.print(name)
     }
 }
 
