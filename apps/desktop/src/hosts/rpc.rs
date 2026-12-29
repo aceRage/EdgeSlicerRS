@@ -28,6 +28,19 @@ pub enum Failure {
 
 const NO_SUCH_METHOD: i64 = -32601;
 
+impl Failure {
+    /// The `error` of an answer.
+    pub fn of(error: &Value) -> Self {
+        if error["code"] == NO_SUCH_METHOD {
+            return Failure::NoSuchMethod;
+        }
+        Failure::Error(match error["message"].as_str() {
+            Some(why) => format!("The printer refused: {why}"),
+            None => "The printer refused.".into(),
+        })
+    }
+}
+
 fn said(error: &tungstenite::Error) -> Failure {
     Failure::Error(match error {
         tungstenite::Error::Io(io) => io_said(io),
@@ -43,6 +56,9 @@ impl Http {
     /// the whole question within `within`. The key goes in the handshake's
     /// header, as with every other request.
     pub fn rpc(&self, method: &str, params: &Value, within: Duration) -> Result<Value, Failure> {
+        if let Some(way) = &self.way {
+            return way.ask(method, params, within);
+        }
         if self.address.https {
             return Err(Failure::Error(
                 "A printer at an https address cannot be asked over its websocket.".into(),
@@ -113,14 +129,7 @@ impl Http {
             }
             let _ = socket.close(None);
             if let Some(error) = message.get("error").filter(|error| !error.is_null()) {
-                return Err(if error["code"] == NO_SUCH_METHOD {
-                    Failure::NoSuchMethod
-                } else {
-                    Failure::Error(match error["message"].as_str() {
-                        Some(why) => format!("The printer refused: {why}"),
-                        None => "The printer refused.".into(),
-                    })
-                });
+                return Err(Failure::of(error));
             }
             return Ok(message["result"].clone());
         }

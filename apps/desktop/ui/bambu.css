@@ -70,3 +70,8 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 .bambu-account-list .name { flex: 1 1 auto; }
 .bambu-account-list .tag { font-size: 0.85em; padding: 0 var(--space-2); border-radius: var(--radius-l); border: 1px solid var(--line-2); }
 .bambu-account-list .online { color: var(--ok, inherit); }
+
+/* The Snapmaker account's, above a U1's own bar (snapmaker.js). */
+#snapmaker-account { flex: none; padding: var(--space-2) var(--space-3); border-top: 0; }
+#snapmaker-account .bambu-account-head .lb { flex: none; width: 120px; }
+#snapmaker-account p { margin: 0; }

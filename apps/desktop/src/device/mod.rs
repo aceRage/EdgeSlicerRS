@@ -27,6 +27,7 @@ pub mod klipper;
 pub mod octo;
 pub mod prusalink;
 pub mod sdcp;
+mod sealed;
 #[cfg(test)]
 mod tests;
 pub mod u1_camera;

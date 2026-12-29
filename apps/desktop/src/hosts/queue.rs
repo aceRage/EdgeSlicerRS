@@ -237,11 +237,7 @@ fn run(
             job.state = State::Completed;
             let (said, page) = host.uploaded();
             job.page = page;
-            job.message = if upload.start {
-                "The print was started.".into()
-            } else {
-                said
-            };
+            job.message = if upload.start { host.started() } else { said };
         }
         Err(_) if progress.cancelled() => job.state = State::Canceled,
         Err(Failure::Cancelled) => job.state = State::Canceled,

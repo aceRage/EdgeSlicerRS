@@ -317,6 +317,14 @@ The printer accepted the access code, but the file did not reach it whole. Check
 The access-code check failed: the printer did not take the small test file (error %1%).
 The printer may have refused the access code, it may not be reachable over FTPS (port 990), or its card may be full or write-protected.
 This printer cannot do that from here.
+# The Snapmaker account in Device (ui/snapmaker.js): the reference picks the
+# region by its own region setting, which this app does not have, and has the
+# account's printers on Snapmaker's bundled page.
+China
+Region
+Snapmaker account
+Signing in needs the app's own window.
+No printer is bound to this account.
 The printer is printing: the axes and the extruder cannot be moved now.
 Before you go on, look at the printer: the bed and the space around the toolhead should be clear, and nobody's hands near it.
 No font is installed that the text can be written in.

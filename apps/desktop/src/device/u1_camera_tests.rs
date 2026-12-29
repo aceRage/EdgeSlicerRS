@@ -135,3 +135,152 @@ fn only_a_picture_on_the_printer_itself_is_fetched() {
         assert!(picture_path(url).is_err(), "{url}");
     }
 }
+
+// ---- through the account ----
+
+/// A U1 reached through its account: what it answers, and what it was
+/// asked.
+struct Far {
+    serial: &'static str,
+    answer: Value,
+    asked: Mutex<Vec<(String, Value)>>,
+}
+
+impl crate::hosts::over_rpc::Way for Far {
+    fn ask(&self, method: &str, params: &Value, _: Duration) -> Result<Value, Failure> {
+        lock(&self.asked).push((method.into(), params.clone()));
+        Ok(self.answer.clone())
+    }
+
+    fn serial(&self) -> &str {
+        self.serial
+    }
+}
+
+#[test]
+fn each_printer_of_the_account_has_a_camera_of_its_own() {
+    let far = |serial| {
+        Arc::new(Far {
+            serial,
+            answer: json!({
+                "state": "success", "url": "https://pictures.invalid/monitor.jpg.enc",
+                "pw": "word", "salt": "00ff", "iterations": 10,
+            }),
+            asked: Mutex::default(),
+        })
+    };
+    let (one, two) = (far("SN0001"), far("SN0002"));
+    let over = |far: &Arc<Far>| Http::over(far.clone(), crate::hosts::Timeouts::default());
+    let monitors = Arc::new(Monitors::with(Times::default()));
+    monitors.start(&over(&one)).unwrap();
+    monitors.start(&over(&two)).unwrap();
+    // The first is stopped, not the one started last.
+    let stops = |far: &Arc<Far>| {
+        let asked = lock(&far.asked);
+        asked.iter().filter(|(method, _)| method == STOP).count()
+    };
+    monitors.stop(&over(&one)).unwrap();
+    assert_eq!((stops(&one), stops(&two)), (1, 0));
+    monitors.end_far();
+    assert_eq!((stops(&one), stops(&two)), (1, 1));
+    // What needs an address is refused.
+    let http = over(&one);
+    assert!(http.get_bytes("server/files/x.png", 10).is_err());
+    let refused = |answer: Result<_, String>| answer.err().unwrap();
+    assert_eq!(
+        refused(http.delete("server/files/gcodes/x")),
+        refused(http.get("server/webcams/list"))
+    );
+}
+
+#[test]
+fn a_picture_of_the_accounts_side_is_opened() {
+    let mut answer = json!({
+        "state": "success", "url": "https://pictures.example.com/monitor.jpg.enc",
+        "pw": "word", "salt": "00ff", "iterations": 10,
+    });
+    let sealed = Sealed::read(&answer, "SN0001").unwrap();
+    let count = Mutex::new(0u8);
+    let (listener, stop) = (
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    answer["url"] = json!(format!(
+        "http://{}/monitor.jpg.enc?sign=abc",
+        listener.local_addr().unwrap()
+    ));
+    let heads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (noted, over) = (heads.clone(), stop.clone());
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for socket in listener.incoming() {
+            if over.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let mut socket = socket.unwrap();
+            let (mut head, mut byte) = (Vec::new(), [0]);
+            while !head.ends_with(b"\r\n\r\n") && socket.read(&mut byte).is_ok_and(|n| n == 1) {
+                head.push(byte[0]);
+            }
+            lock(&noted).push(String::from_utf8(head).unwrap());
+            let mut count = lock(&count);
+            *count += 1;
+            let body = super::super::sealed::tests::seal(&[0xFF, 0xD8, 0xFF, *count], &sealed);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket
+                .write_all(&[head.as_bytes(), &body].concat())
+                .unwrap();
+        }
+    });
+    let far = Arc::new(Far {
+        serial: "SN0001",
+        answer,
+        asked: Mutex::default(),
+    });
+    let http = Http::over(far.clone(), crate::hosts::Timeouts::default());
+    let monitors = Arc::new(Monitors::with(Times::default()));
+    let started = monitors.start(&http).unwrap();
+    assert_eq!(started["pace"], PACE_FAR);
+    // No word of how to open it goes to the page.
+    assert!(!started.to_string().contains("word"));
+    for seq in 1..3 {
+        let frame = monitors.frame(&http).unwrap();
+        assert_eq!(frame["seq"], seq);
+        let picture = frame["picture"].as_str().unwrap();
+        assert!(
+            picture.starts_with("data:image/jpeg;base64,/9j/"),
+            "{picture}"
+        );
+    }
+    // Its address as it was signed, and nothing of the account with it.
+    let head = lock(&heads)[0].to_lowercase();
+    assert!(
+        head.starts_with("get /monitor.jpg.enc?sign=abc http"),
+        "{head}"
+    );
+    assert!(!head.contains("authorization"), "{head}");
+    monitors.end_far();
+    assert!(monitors.frame(&http).is_err());
+    let asked = lock(&far.asked).clone();
+    assert_eq!(asked[0].1["domain"], "wan");
+    assert_eq!(asked[1], (STOP.to_owned(), json!({ "domain": "wan" })));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+fn a_picture_without_a_word_to_open_it_is_refused() {
+    let far = Arc::new(Far {
+        serial: "SN0001",
+        answer: json!({ "state": "success", "url": "https://pictures.example.com/monitor.jpg.enc" }),
+        asked: Mutex::default(),
+    });
+    let http = Http::over(far.clone(), crate::hosts::Timeouts::default());
+    let monitors = Arc::new(Monitors::with(Times::default()));
+    let said = monitors.start(&http).unwrap_err();
+    assert!(said.contains("older firmware"), "{said}");
+    // The camera it started is not left running.
+    assert_eq!(lock(&far.asked).last().unwrap().0, STOP);
+}

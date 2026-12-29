@@ -89,7 +89,7 @@ impl SnapmakerLan {
 
     /// Refuses a printer that is printing or paused (SnapmakerLan.hpp
     /// `Status::printing`).
-    fn idle(&self) -> Result<(), String> {
+    pub(crate) fn idle(&self) -> Result<(), String> {
         match self.state()?.as_str() {
             "printing" | "paused" => Err(tr(BUSY)),
             _ => Ok(()),

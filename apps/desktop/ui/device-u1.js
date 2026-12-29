@@ -57,6 +57,12 @@ function drawU1(known, r, answer) {
   drawU1Setting(caps, r);
   drawU1Moves(caps, r);
   drawU1Heads(caps, r);
+  // The films are played from the printer's own address.
+  if (known || accountPrinter()) {
+    const films = Boolean(known && known.timelapse);
+    if (!films && !$('u1-lapse').hidden) $('u1-tab-live').click();
+    $('u1-tab-lapse').hidden = !films;
+  }
   drawU1Files(r);
   if (!known) for (const control of $('u1').querySelectorAll('.dv-control')) control.disabled = true;
 }
@@ -248,7 +254,7 @@ function drawU1Task(caps, r, answer) {
   $('u1-state').className = `u1-state ${state}`;
   const info = hostsState.info || {};
   const device = (info.devices || []).find((one) => one.id === info.device);
-  $('u1-name').textContent = (device && (device.name || device.print_host)) || info.printer || '';
+  $('u1-name').textContent = (accountPrinter() || {}).name || (device && (device.name || device.print_host)) || info.printer || '';
   const message = r ? (r.message === r.said ? '' : r.message) : answer.error;
   $('u1-message').hidden = !message;
   $('u1-message').textContent = message || '';
@@ -280,8 +286,12 @@ $('u1-stop').addEventListener('click', () => attempt(() => deviceCommand({ actio
 const u1Files = { of: null, files: [], note: '', plate: null, picture: null };
 
 function drawU1Files(r) {
-  if (!(hostsState.info && hostsState.info.storage)) {
+  // Through the account the files are not listed; none of the printer looked
+  // at before may stay.
+  if (accountPrinter() || !(hostsState.info && hostsState.info.storage)) {
+    if (!$('u1-files-pane').hidden) $('u1-tab-info').click();
     $('u1-tab-files').hidden = true;
+    Object.assign(u1Files, { of: null, files: [], note: '', plate: null, picture: null });
     return;
   }
   $('u1-tab-files').hidden = false;

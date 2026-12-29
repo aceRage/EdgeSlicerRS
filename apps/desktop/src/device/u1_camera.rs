@@ -11,7 +11,9 @@
 //!   picture is at `http://<printer>/server<url>` (the page also names it
 //!   outright: `/server/files/camera/monitor.jpg`), a plain JPEG, asked for
 //!   anew 100 ms after the last one came. An address ending in `.enc` is an
-//!   encrypted picture, which the page has for the account's side.
+//!   encrypted picture.
+//! - For a printer reached through its account `domain` is "wan", and the
+//!   picture is encrypted at an address of the account's side (`sealed`).
 //! - The printer ends a monitor by itself after some minutes; the page asks
 //!   again every 300 s. One left running behind a hidden page went on for
 //!   nine hours, each picture told to every client of the printer, and may
@@ -36,11 +38,15 @@ use std::{
 
 use serde_json::{Value, json};
 
+use super::sealed::Sealed;
 use crate::hosts::{Http, PICTURE_LIMIT, base64, picture_type, rpc::Failure};
 
 /// How long after one picture the page asks for the next (the bundled
 /// page's, on the local network), in milliseconds.
 const PACE: u64 = 100;
+/// The same for a picture from the account's side, which comes over the
+/// internet: this app's own, the page's is not known.
+const PACE_FAR: u64 = 1000;
 /// How long the app's end waits for the printer to take the stop.
 const AT_THE_END: Duration = Duration::from_secs(2);
 
@@ -85,8 +91,7 @@ struct Monitor {
 }
 
 struct Now {
-    /// The picture's path under the address.
-    path: String,
+    at: At,
     /// When a picture was last asked for, and when one last came, and when
     /// one last differed from the one before.
     asked: Instant,
@@ -98,19 +103,40 @@ struct Now {
     ended: bool,
 }
 
+/// Where the picture is.
+#[derive(Clone)]
+enum At {
+    /// Its path under the printer's address.
+    Printer(String),
+    /// Encrypted, on the account's side (`sealed`).
+    Far(Arc<Sealed>),
+}
+
+/// Whose side the picture is for: "wan" where the printer is reached
+/// through its account.
+fn domain(http: &Http) -> &'static str {
+    if http.serial().is_some() {
+        "wan"
+    } else {
+        "lan"
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `camera.start_monitor`: where the picture is, under the address.
-fn begin(http: &Http) -> Result<String, String> {
-    let params = json!({ "domain": "lan", "interval": 0, "expect_pw": true });
+/// `camera.start_monitor`: where the picture is.
+fn begin(http: &Http) -> Result<At, String> {
+    let params = json!({ "domain": domain(http), "interval": 0, "expect_pw": true });
     let answer = match http.rpc("camera.start_monitor", &params, http.timeouts.ask) {
         Ok(answer) => answer,
         Err(Failure::NoSuchMethod) => {
-            return Err(
-                "This printer's firmware does not offer its camera on the local network.".into(),
-            );
+            return Err(match http.serial() {
+                Some(_) => "This printer's firmware does not offer its camera to the account.",
+                None => "This printer's firmware does not offer its camera on the local network.",
+            }
+            .into());
         }
         Err(Failure::Error(error)) => return Err(error),
     };
@@ -120,7 +146,15 @@ fn begin(http: &Http) -> Result<String, String> {
             None => "The printer could not start its camera.".into(),
         });
     }
-    picture_path(answer["url"].as_str().unwrap_or_default())
+    let at = match http.serial() {
+        Some(serial) => Sealed::read(&answer, serial).map(|sealed| At::Far(Arc::new(sealed))),
+        None => picture_path(answer["url"].as_str().unwrap_or_default()).map(At::Printer),
+    };
+    if at.is_err() {
+        // It runs, and nobody here can look.
+        let _ = end(http, http.timeouts.ask);
+    }
+    at
 }
 
 /// The path of the picture an answer names, on the printer itself.
@@ -139,7 +173,11 @@ fn picture_path(url: &str) -> Result<String, String> {
 
 /// `camera.stop_monitor`, answered within `within`.
 fn end(http: &Http, within: Duration) -> Result<(), String> {
-    match http.rpc("camera.stop_monitor", &json!({ "domain": "lan" }), within) {
+    match http.rpc(
+        "camera.stop_monitor",
+        &json!({ "domain": domain(http) }),
+        within,
+    ) {
         Ok(_) | Err(Failure::NoSuchMethod) => Ok(()),
         Err(Failure::Error(error)) => Err(error),
     }
@@ -156,12 +194,17 @@ impl Monitors {
 
     /// Tells the printer to start, and looks after it until it is stopped.
     pub fn start(self: &Arc<Self>, http: &Http) -> Result<Value, String> {
-        let path = begin(http)?;
+        let at = begin(http)?;
+        let pace = if matches!(at, At::Far(_)) {
+            PACE_FAR
+        } else {
+            PACE
+        };
         let now = Instant::now();
         let monitor = Arc::new(Monitor {
             http: http.clone(),
             now: Mutex::new(Now {
-                path,
+                at,
                 asked: now,
                 came: now,
                 changed: now,
@@ -179,7 +222,7 @@ impl Monitors {
         }
         let monitors = self.clone();
         std::thread::spawn(move || monitors.look_after(&monitor));
-        Ok(json!({ "kind": "mjpeg", "pace": PACE }))
+        Ok(json!({ "kind": "mjpeg", "pace": pace }))
     }
 
     fn look_after(&self, monitor: &Arc<Monitor>) {
@@ -193,7 +236,7 @@ impl Monitors {
             }
             if Instant::now() >= now.renew_at {
                 drop(now);
-                let path = begin(&monitor.http);
+                let at = begin(&monitor.http);
                 now = lock(&monitor.now);
                 if now.ended {
                     drop(now);
@@ -204,13 +247,13 @@ impl Monitors {
                     }
                     return;
                 }
-                let wait = if path.is_ok() {
+                let wait = if at.is_ok() {
                     self.times.renew
                 } else {
                     self.times.retry
                 };
-                if let Ok(path) = path {
-                    now.path = path;
+                if let Ok(at) = at {
+                    now.at = at;
                 }
                 now.renew_at = Instant::now() + wait;
             }
@@ -244,16 +287,20 @@ impl Monitors {
         let Some(monitor) = monitor else {
             return Err("The camera is not running.".into());
         };
-        let path = {
+        let at = {
             let mut now = lock(&monitor.now);
             now.asked = Instant::now();
-            now.path.clone()
+            now.at.clone()
         };
-        // The page's own way past every cache.
-        let fetched = http.get_bytes(
-            &format!("{path}?_nocache={}", crate::hosts::uuid()),
-            PICTURE_LIMIT,
-        );
+        let fetched = match at {
+            // The page's own way past every cache.
+            At::Printer(path) => http.get_bytes(
+                &format!("{path}?_nocache={}", crate::hosts::uuid()),
+                PICTURE_LIMIT,
+            ),
+            // Its address is signed as it is: nothing is added to it.
+            At::Far(sealed) => sealed.fetch(http.timeouts),
+        };
         let bad = match fetched {
             Ok((200, bytes)) => match picture_type(&bytes) {
                 Some(kind) => return self.came(&monitor, kind, &bytes),
@@ -299,7 +346,19 @@ impl Monitors {
 
     /// The app ends: every monitor is stopped, without waiting long.
     pub fn end(&self) {
-        let running: Vec<Arc<Monitor>> = lock(&self.running).values().cloned().collect();
+        self.end_those(|_| true);
+    }
+
+    /// Signed out: those of the account's printers are stopped.
+    pub fn end_far(&self) {
+        self.end_those(|http| http.serial().is_some());
+    }
+
+    fn end_those(&self, which: impl Fn(&Http) -> bool) {
+        let running: Vec<Arc<Monitor>> = (lock(&self.running).values())
+            .filter(|monitor| which(&monitor.http))
+            .cloned()
+            .collect();
         std::thread::scope(|scope| {
             for monitor in &running {
                 scope.spawn(|| self.stop_one(monitor, AT_THE_END));

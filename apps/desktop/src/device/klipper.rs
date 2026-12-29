@@ -248,7 +248,8 @@ impl Device for Klipper {
                 extrude: extruders > 0,
             }),
             fine: self.u1,
-            timelapse: self.u1,
+            // A film is played from the printer's own address.
+            timelapse: self.u1 && self.http.by_address_only().is_ok(),
             tools: if self.u1 { extruders } else { 0 },
             slots: objects
                 .iter()

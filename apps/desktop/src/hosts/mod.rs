@@ -43,6 +43,7 @@ pub mod mock;
 pub mod moonraker;
 pub mod multiace;
 pub mod octoprint;
+pub mod over_rpc;
 pub mod queue;
 pub mod rpc;
 pub mod sdcp_files;
@@ -222,7 +223,7 @@ impl Progress {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn set_stage(&self, text: &str) {
+    pub(crate) fn set_stage(&self, text: &str) {
         *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = text.to_owned();
     }
 }
@@ -302,6 +303,9 @@ pub fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Said when [`Host::unloads`] is not so and it was asked for.
+pub const NO_UNLOAD: &str = "This printer cannot be told through the account to unload the filaments after the print. Untick \"Unload filaments after print\" and send again.";
+
 /// One kind of print host.
 pub trait Host: Send + Sync {
     /// "Test": whether the printer answers as this kind of host.
@@ -312,6 +316,10 @@ pub trait Host: Send + Sync {
     /// Whether "Upload and Print" is offered.
     fn can_start(&self) -> bool {
         true
+    }
+    /// Whether it can be told to unload the filaments after a print.
+    fn unloads(&self) -> Result<bool, String> {
+        Ok(true)
     }
     /// Sends the file, and starts it when asked.
     fn upload(&self, upload: &Upload, progress: &Progress) -> Result<(), Failure>;
@@ -350,6 +358,10 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// What to say of a print this host has just started.
+    fn started(&self) -> String {
+        "The print was started.".into()
+    }
     /// What to say of a file this host has just taken, and the page to go
     /// on in, if there is one.
     fn uploaded(&self) -> (String, Option<String>) {
@@ -562,6 +574,8 @@ pub struct Http {
     api_key: Option<String>,
     tls: ureq::tls::TlsConfig,
     pub timeouts: Timeouts,
+    /// How it is reached where not at its address ([`over_rpc`]).
+    way: Option<Arc<dyn over_rpc::Way>>,
 }
 
 /// An answer: the status and the body as text.
@@ -587,6 +601,7 @@ impl Http {
             api_key: connection.apikey.clone().filter(|key| !key.is_empty()),
             tls: tls_config(&connection.printhost_cafile)?,
             timeouts,
+            way: None,
         })
     }
 
@@ -622,12 +637,16 @@ impl Http {
     }
 
     pub fn get(&self, path: &str) -> Result<Answer, String> {
+        if let Some(way) = &self.way {
+            return Self::by_way(way.as_ref(), "GET", path, self.timeouts.ask);
+        }
         let agent = self.agent(Some(self.timeouts.ask));
         read_answer(self.headers(agent.get(self.address.url(path))).call())
     }
 
     /// A GET whose answer is bytes (a picture), at most `limit` of them.
     pub fn get_bytes(&self, path: &str, limit: usize) -> Result<(u16, Vec<u8>), String> {
+        self.by_address_only()?;
         let agent = self.agent(Some(self.timeouts.ask));
         match self.headers(agent.get(self.address.url(path))).call() {
             Ok(mut response) => {
@@ -669,6 +688,7 @@ impl Http {
     }
 
     pub fn delete(&self, path: &str) -> Result<Answer, String> {
+        self.by_address_only()?;
         let agent = self.agent(Some(self.timeouts.ask));
         read_answer(self.headers(agent.delete(self.address.url(path))).call())
     }
@@ -676,6 +696,9 @@ impl Http {
     /// A POST with a JSON body of `{}` (Moonraker's commands take their
     /// arguments in the query), answered within `within`.
     pub fn post_empty(&self, path: &str, within: Duration) -> Result<Answer, String> {
+        if let Some(way) = &self.way {
+            return Self::by_way(way.as_ref(), "POST", path, within);
+        }
         let agent = self.agent(Some(within));
         let request = self
             .headers(agent.post(self.address.url(path)))
@@ -686,6 +709,7 @@ impl Http {
     /// A POST with a JSON body (OctoPrint's commands), answered within
     /// `within`.
     pub fn post_json(&self, path: &str, body: &Value, within: Duration) -> Result<Answer, String> {
+        self.by_address_only()?;
         let agent = self.agent(Some(within));
         let request = self
             .headers(agent.post(self.address.url(path)))
@@ -703,6 +727,7 @@ impl Http {
         progress: &Progress,
         counted: (u64, u64),
     ) -> Result<Answer, Failure> {
+        self.by_address_only()?;
         let (body, content_type) = form.body();
         let length = body.len() as u64;
         let mut reader = Counted {

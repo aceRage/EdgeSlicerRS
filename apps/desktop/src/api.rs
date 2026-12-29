@@ -154,6 +154,8 @@ pub struct Session {
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
     bambu: bambu_lan::Bambu,
+    /// The Snapmaker account.
+    snapmaker: snapmaker_account::Snapmaker,
     /// The weights being taken off the spools of the Spool Manager.
     spools: spoolman::Taking,
     /// What each printer's Device page has.
@@ -603,6 +605,7 @@ mod print_history;
 mod print_host;
 mod printers;
 mod settings;
+mod snapmaker_account;
 mod spoolman;
 mod step;
 mod store;
@@ -1357,6 +1360,7 @@ impl Session {
             crate::ultranet::client::Timeouts::default(),
             crate::secrets::open(crate::secrets::Kind::chosen(), settings.as_deref()),
         );
+        let snapmaker = snapmaker_account::Snapmaker::open(settings.clone());
         let users = presets::Users::open(settings.as_deref());
         let store = store::Store::open(settings);
         let backups_left = prefs::left_behind(&store);
@@ -1424,6 +1428,7 @@ impl Session {
                 timeouts: crate::hosts::Timeouts::default(),
             },
             bambu,
+            snapmaker,
             spools: spoolman::Taking::default(),
             devices: Arc::default(),
             language: Mutex::new(language),
@@ -1842,6 +1847,9 @@ impl Session {
             name if print_history::JSON.contains(&name) => self.print_history_json(name, args),
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if bambu_account::JSON.contains(&name) => self.bambu_account_json(name, args),
+            name if snapmaker_account::JSON.contains(&name) => {
+                self.snapmaker_account_json(name, args)
+            }
             name if device::JSON.contains(&name) => self.device_json(name, args),
             "all_printers" => self.all_printers(args),
             name if scene::JSON.contains(&name) => self.scene_json(name, args),
