@@ -4,6 +4,7 @@
 //! nothing here reaches the network.
 
 use std::{
+    collections::HashSet,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
@@ -42,6 +43,9 @@ pub struct Broker {
     /// The account's certificate and key, PEM.
     pub cert: String,
     pub key: String,
+    /// Serials the broker is not open to yet: whoever wants to hear one is
+    /// cut off without a word, as Amazon's does.
+    pub closed: Arc<Mutex<HashSet<String>>>,
     /// Every request, as it came.
     pub got: Arc<Mutex<Vec<Value>>>,
     pub connections: Arc<AtomicUsize>,
@@ -88,6 +92,7 @@ impl Broker {
             trust: Trust(vec![root]),
             cert: client.pem(),
             key: client_key.serialize_pem(),
+            closed: Arc::default(),
             got: Arc::default(),
             connections: Arc::default(),
             cut: Arc::default(),
@@ -95,6 +100,7 @@ impl Broker {
         };
         let (got, connections) = (broker.got.clone(), broker.connections.clone());
         let (cut, stop) = (broker.cut.clone(), broker.stop.clone());
+        let closed = broker.closed.clone();
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Ok((socket, _)) = listener.accept() else {
@@ -103,6 +109,7 @@ impl Broker {
                 };
                 let one = One {
                     answers: answers.clone(),
+                    closed: closed.clone(),
                     got: got.clone(),
                     connections: connections.clone(),
                     cut: cut.clone(),
@@ -146,6 +153,7 @@ impl Drop for Broker {
 
 struct One {
     answers: Arc<Answers>,
+    closed: Arc<Mutex<HashSet<String>>>,
     got: Arc<Mutex<Vec<Value>>>,
     connections: Arc<AtomicUsize>,
     cut: Arc<AtomicUsize>,
@@ -176,6 +184,13 @@ impl One {
                 Err(_) => return None,
             }
             while let Some((first, body)) = mqtt::whole(&mut bytes).ok()? {
+                if first >> 4 == 8 {
+                    let topic = String::from_utf8_lossy(&body[4..body.len() - 1]);
+                    let serial = topic.split('/').next().unwrap();
+                    if self.closed.lock().unwrap().contains(serial) {
+                        return None;
+                    }
+                }
                 for answer in self.answer(first, &body) {
                     stream.write_all(&answer).ok()?;
                 }

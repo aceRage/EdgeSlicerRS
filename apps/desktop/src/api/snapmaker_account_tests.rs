@@ -455,6 +455,8 @@ fn cloud_with(setup: U1Setup) -> Cloud {
     );
     let over: Arc<Mutex<bool>> = Arc::default();
     let (pass, ended) = (broker.pass(), over.clone());
+    let closed = broker.closed.clone();
+    (closed.lock().unwrap()).extend(["SN0001".to_owned(), "SN0002".to_owned()]);
     let side = Printer::start(
         Box::new(move |got, _| {
             if *ended.lock().unwrap() {
@@ -463,6 +465,13 @@ fn cloud_with(setup: U1Setup) -> Cloud {
             let auth = got.header("Authorization").unwrap_or_default();
             if got.url == "/api/user/device/getMqttCert" && auth == format!("Bearer {TOKEN}") {
                 return (200, json!({ "code": 200, "data": pass }).to_string());
+            }
+            for (id, sn) in [("d1", "SN0001"), ("d2", "SN0002")] {
+                let ask = format!("/api/user/device/checkAuth?deviceId={id}&certId=app-42&sn={sn}");
+                if got.method == "GET" && got.url == ask && auth == format!("Bearer {TOKEN}") {
+                    closed.lock().unwrap().remove(sn);
+                    return (200, json!({ "code": 200 }).to_string());
+                }
             }
             if let Some(answer) = storing(got, storage.lock().unwrap().storage) {
                 return answer;
@@ -614,6 +623,7 @@ fn a_u1_of_the_account_is_read_and_told_as_one_on_the_local_network() {
     probe.call("device_command", told).unwrap();
     assert_eq!(cloud.told().len(), 1);
     assert_eq!(cloud.asked("getMqttCert"), 1);
+    assert_eq!(cloud.asked("checkAuth"), 1);
     assert_eq!(
         cloud
             .broker
