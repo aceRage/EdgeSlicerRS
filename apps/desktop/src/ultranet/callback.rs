@@ -1,5 +1,6 @@
-//! Where the system's browser hands a Bambu Lab sign-in back: a listener
-//! on this machine alone, for as long as one sign-in may take.
+//! Where the system's browser hands a sign-in back, Bambu Lab's or
+//! Snapmaker's ([`Way`]): a listener on this machine alone, for as long as
+//! one sign-in may take.
 //!
 //! The reference: `HttpServer.cpp` `bbl_auth_handle_request` (the answer
 //! and the page it shows), `LoginTicketGate.hpp` (a ticket is taken once,
@@ -39,6 +40,36 @@ const AFTERWARDS: Duration = Duration::from_secs(20);
 /// The most of a request that is read: a ticket is at most 8 KiB.
 const LONGEST: usize = 32 * 1024;
 
+/// How a sign-in comes back.
+pub struct Way {
+    /// Whose account, for the page the browser is left on.
+    pub account: &'static str,
+    /// What brings it in the address.
+    pub key: &'static str,
+    /// The one path it is taken on, which nobody else knows ([`secret`]);
+    /// the browser is sent on from it, so that what it brought does not
+    /// stay in its history. Without one it is taken on any.
+    pub path: Option<String>,
+}
+
+const BAMBU: Way = Way {
+    account: "Bambu Lab",
+    key: "ticket",
+    path: None,
+};
+
+/// A path nobody can guess: the standard library's hash keys are from the
+/// system's random numbers.
+pub fn secret() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let part = || {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u32(std::process::id());
+        hasher.finish()
+    };
+    format!("/{:016x}{:016x}", part(), part())
+}
+
 /// The listener. Dropped, it is closed.
 pub struct Callback {
     port: u16,
@@ -48,6 +79,7 @@ pub struct Callback {
 
 struct Shared {
     port: u16,
+    way: Way,
     armed: AtomicBool,
     until: Mutex<Instant>,
     /// The ticket taken last and whether it signed in: held while it is
@@ -64,12 +96,22 @@ impl Callback {
         port: u16,
         exchange: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::start_for(port, BAMBU, exchange)
+    }
+
+    /// The same for another account's.
+    pub fn start_for(
+        port: u16,
+        way: Way,
+        exchange: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let shared = Arc::new(Shared {
             port,
+            way,
             armed: AtomicBool::new(false),
             until: Mutex::new(Instant::now() + TIME),
             taken: Mutex::new(None),
@@ -100,6 +142,12 @@ impl Callback {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Where the browser is to bring the sign-in.
+    pub fn address(&self) -> String {
+        let path = self.shared.way.path.as_deref().unwrap_or("/");
+        format!("http://localhost:{}{path}", self.port)
     }
 
     /// Whether it still listens.
@@ -157,10 +205,28 @@ impl Shared {
             }
             asked.extend_from_slice(&part[..read]);
         }
-        let signed_in = ticket(&String::from_utf8_lossy(&asked), self.port)
-            .and_then(|ticket| self.take(ticket));
+        let asked = String::from_utf8_lossy(&asked);
+        let mut signed_in =
+            ticket(&asked, self.port, &self.way).and_then(|ticket| self.take(ticket));
+        if let (Some(signed_in), Some(path)) = (signed_in, &self.way.path) {
+            write!(
+                stream,
+                "HTTP/1.1 303 See Other\r\nLocation: {path}/{}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+                if signed_in { "done" } else { "failed" }
+            )?;
+            return stream.flush();
+        }
+        if let Some(path) = &self.way.path {
+            signed_in = target(&asked, self.port)
+                .and_then(|target| target.strip_prefix(path.as_str()))
+                .and_then(|end| match end {
+                    "/done" => Some(true),
+                    "/failed" => Some(false),
+                    _ => None,
+                });
+        }
         let (status, page) = match signed_in {
-            Some(signed_in) => ("200 OK", result_page(signed_in)),
+            Some(signed_in) => ("200 OK", result_page(self.way.account, signed_in)),
             None => ("404 Not Found", "404 Not Found\n".to_owned()),
         };
         let kind = if signed_in.is_some() { "html" } else { "plain" };
@@ -192,7 +258,21 @@ impl Shared {
 /// The ticket a request brings (`LoginTicketGate::extract_ticket`): a GET
 /// to this listener with a whole `ticket=` in its query. The browser's
 /// other questions (`/favicon.ico`) have none.
-fn ticket(request: &str, port: u16) -> Option<String> {
+fn ticket(request: &str, port: u16, way: &Way) -> Option<String> {
+    let (path, query) = target(request, port)?.split_once('?')?;
+    if way.path.as_ref().is_some_and(|own| own != path) {
+        return None;
+    }
+    // `form_urlencoded` reads a bare "+" as a space; a ticket may hold one.
+    let query = query.replace('+', "%2B");
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == way.key)
+        .map(|(_, ticket)| ticket.into_owned())
+        .filter(|ticket| credential_ok(ticket))
+}
+
+/// What a GET to this listener asks for.
+fn target(request: &str, port: u16) -> Option<&str> {
     let mut lines = request.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, target) = (first.next()?, first.next()?);
@@ -202,30 +282,26 @@ fn ticket(request: &str, port: u16) -> Option<String> {
         .find(|(name, _)| name.eq_ignore_ascii_case("host"))
         .map(|(_, host)| host.trim().to_ascii_lowercase())?;
     let here = host == format!("localhost:{port}") || host == format!("127.0.0.1:{port}");
-    if method != "GET" || !here {
-        return None;
-    }
-    // `form_urlencoded` reads a bare "+" as a space; a ticket may hold one.
-    let query = target.split_once('?')?.1.replace('+', "%2B");
-    url::form_urlencoded::parse(query.as_bytes())
-        .find(|(key, _)| key == "ticket")
-        .map(|(_, ticket)| ticket.into_owned())
-        .filter(|ticket| credential_ok(ticket))
+    (method == "GET" && here).then_some(target)
 }
 
 /// The page the browser is left on (`ResponseLoginResult::page_html`): the
 /// app's own, not Bambu's, which would go on to Bambu Studio. In English,
 /// as the reference's is.
-fn result_page(signed_in: bool) -> String {
+fn result_page(account: &str, signed_in: bool) -> String {
     let (title, text) = if signed_in {
         (
-            "Signed in to Bambu Lab",
-            "EdgeSlicerRS is signed in to your Bambu Lab account. You can close this tab and return to EdgeSlicerRS.",
+            format!("Signed in to {account}"),
+            format!(
+                "EdgeSlicerRS is signed in to your {account} account. You can close this tab and return to EdgeSlicerRS."
+            ),
         )
     } else {
         (
-            "Bambu Lab sign-in did not complete",
-            "EdgeSlicerRS could not finish signing in to your Bambu Lab account. Close this tab and sign in again from EdgeSlicerRS.",
+            format!("{account} sign-in did not complete"),
+            format!(
+                "EdgeSlicerRS could not finish signing in to your {account} account. Close this tab and sign in again from EdgeSlicerRS."
+            ),
         )
     };
     format!(

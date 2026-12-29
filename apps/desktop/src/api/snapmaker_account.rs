@@ -23,6 +23,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use url::Url;
+
 use super::{Session, bambu_account::Opener, lock};
 use crate::api::i18n::tr;
 use crate::hosts::{Address, Http, kept::write_whole, snapmaker::is_u1};
@@ -32,6 +34,7 @@ use crate::snapmaker::{
     send::{self, SnapmakerCloud},
     service::{CERTIFICATE_OVER, Service, Timeouts, Trouble},
 };
+use crate::ultranet::callback::{self, Callback, Way};
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 4] = [
@@ -71,6 +74,10 @@ struct State {
     /// The last site the sign-in window did not show.
     refused: Option<String>,
     opener: Option<Opener>,
+    /// Opens the sign-in page in the system's browser, and what waits for
+    /// the token there.
+    browser: Option<Opener>,
+    callback: Option<Callback>,
     region: Region,
     user: Option<User>,
     printers: Vec<CloudPrinter>,
@@ -174,6 +181,52 @@ impl Session {
         lock(&self.snapmaker.state).opener = Some(opener);
     }
 
+    /// The way into the system's browser (main.rs gives it).
+    pub fn set_snapmaker_browser(&self, opener: Opener) {
+        lock(&self.snapmaker.state).browser = Some(opener);
+    }
+
+    /// The sign-in page's address for the system's browser, where the
+    /// person's passkeys and passwords are. The page takes a `redirect` and
+    /// goes there with the token in the end; it lets that be this computer.
+    ///
+    /// **Differs**: the reference signs in within its own window alone.
+    pub fn snapmaker_browser_page(self: &Arc<Self>, page: &Url) -> Result<Url, String> {
+        let mut state = lock(&self.snapmaker.state);
+        if !state.callback.as_ref().is_some_and(Callback::open) {
+            let session = Arc::downgrade(self);
+            let way = Way {
+                account: "Snapmaker",
+                key: "token",
+                path: Some(callback::secret()),
+            };
+            let started = Callback::start_for(0, way, move |token| {
+                let Some(session) = session.upgrade() else {
+                    return false;
+                };
+                session.snapmaker_token(token);
+                let state = lock(&session.snapmaker.state);
+                if let Some(callback) = &state.callback {
+                    callback.done();
+                }
+                state.user.is_some()
+            })
+            .map_err(|error| {
+                format!(
+                    "The browser's answer could not be waited for ({}).",
+                    error.kind()
+                )
+            })?;
+            state.callback = Some(started);
+        }
+        let callback = state.callback.as_ref().expect("made above");
+        callback.arm();
+        let mut page = page.clone();
+        page.query_pairs_mut()
+            .append_pair("redirect", &callback.address());
+        Ok(page)
+    }
+
     pub(super) fn snapmaker_account_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "snapmaker_account" => {}
@@ -186,7 +239,7 @@ impl Session {
     }
 
     /// `{ for_u1, signed_in, name, region, phase, said, can_sign_in,
-    /// at_hand, printers: [{ id, name, sn, online, by_address }] }`: who,
+    /// browser (it is waited for), at_hand, printers: [{ id, name, sn, online, by_address }] }`: who,
     /// never the token. `for_u1`: the project's printer is a U1;
     /// `by_address`: the name of the device added by hand that is at the
     /// same address.
@@ -211,6 +264,11 @@ impl Session {
         if state.user.is_some() && state.broker.refused() {
             self.snapmaker_ended(&mut state);
         }
+        // Nobody came back from the browser.
+        if state.phase == Phase::Window && !state.callback.as_ref().is_none_or(Callback::open) {
+            state.phase = Phase::Idle;
+            state.callback = None;
+        }
         let printers: Vec<Value> = (state.printers.iter())
             .map(|printer| {
                 let by_address = (devices.iter())
@@ -234,6 +292,7 @@ impl Session {
             },
             "said": state.said,
             "can_sign_in": state.opener.is_some(),
+            "browser": state.phase == Phase::Window && state.callback.is_some(),
             "at_hand": at_hand,
             "printers": printers,
         }))
@@ -241,7 +300,7 @@ impl Session {
 
     /// The window opened on the sign-in page of `region`.
     fn snapmaker_sign_in(&self, args: &Value) -> Result<(), String> {
-        let (opener, page) = {
+        let (browser, opener, page) = {
             let mut state = lock(&self.snapmaker.state);
             let opener = state.opener.clone().ok_or(
                 "Signing in to Snapmaker needs the app's own window; it cannot be done from a browser.",
@@ -250,6 +309,7 @@ impl Session {
                 return Ok(());
             }
             if state.phase == Phase::Idle {
+                state.callback = None;
                 if let Some(region) = args["region"].as_str() {
                     state.region = Region::of(region).ok_or("There is no such region.")?;
                 }
@@ -258,8 +318,20 @@ impl Session {
             }
             let page = self.snapmaker.service(state.region)?.sites.page;
             state.phase = Phase::Window;
-            (opener, page)
+            // China's page is not known to hand a sign-in to a browser back.
+            let window = args["window"] == true || state.region == Region::China;
+            if window {
+                state.callback = None;
+            }
+            (state.browser.clone().filter(|_| !window), opener, page)
         };
+        if let Some(browser) = browser {
+            if browser(&page).is_ok() {
+                return Ok(());
+            }
+            // None opened: the app's own window.
+            lock(&self.snapmaker.state).callback = None;
+        }
         opener(&page).inspect_err(|_| lock(&self.snapmaker.state).phase = Phase::Idle)
     }
 
