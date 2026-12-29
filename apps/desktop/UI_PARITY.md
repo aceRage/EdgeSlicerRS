@@ -486,7 +486,7 @@ printer can do. The Rust side has one adapter trait (`src/device/`:
 and an adapter per family; `src/api/device.rs` is the session's side
 (`device_info`, `device_read`, `device_command`). The page shows:
 "Status" (progress and the Pause / Resume / Stop buttons, the camera where
-the family's API gives a plain stream, temperatures, fans, speed, lamp,
+the family's API gives one this page can show, temperatures, fans, speed, lamp,
 axes and extruder, the AMS or the toolheads), "Storage", the family's extras
 ("HMS", "Update" for Bambu) and "Printer page" for a print host. A control
 the family's API does not have is not drawn. Every command is refused by the
@@ -497,8 +497,8 @@ above the printer's limit is brought down to it, as the reference does.
 | Family | Reached by | Readings | Commands | Storage | Camera | Reference |
 | --- | --- | --- | --- | --- | --- | --- |
 | Bambu (UltraNet) | the bridge, `send_message_to_printer`; section 15's methods (proposed) | as the table above, and `upgrade_state` | pause, resume, stop, temperatures, fans, speed, lamp, jog, home, extrude; "Update firmware" (section 15) | list, delete (section 15) | frames as data (section 15) | the Bambu page itself |
-| Snapmaker U1 | Moonraker | state, file, percent, time left, layer, bed and four toolheads, part and cavity fans, speed, cavity LED, the filament loaded in each toolhead (`print_task_config`), homed axes | pause, resume, cancel, temperatures (bed 100, toolhead 300), fans, speed 50-150 %, LED, jog, home, extrude | Moonraker (as before) | Moonraker's webcams when one is a plain MJPEG stream (the U1's is WebRTC: not shown) | **beyond the reference** (its page is closed) |
-| Klipper (Moonraker) | Moonraker | what `printer/objects/list` holds: extruders, `heater_bed`, `heater_generic`, `fan`, `fan_generic`, `led`, `gcode_move`, `toolhead` | as the U1, limits from `configfile` | Moonraker | Moonraker's webcams (MJPEG) | **beyond the reference** (web view) |
+| Snapmaker U1 | Moonraker | state, file, percent, time left, layer, bed and four toolheads, part and cavity fans, speed, cavity LED, the filament loaded in each toolhead (`print_task_config`), homed axes | pause, resume, cancel, temperatures (bed 100, toolhead 300), fans, speed 50-150 %, LED, jog, home, extrude | Moonraker (as before) | its own firmware's (`camera.start_monitor`, the picture fetched by the session), else the webcam an extended firmware lists (camera-streamer's WebRTC page, or MJPEG); below, "The camera of a U1" | **beyond the reference** (its page is closed) |
+| Klipper (Moonraker) | Moonraker | what `printer/objects/list` holds: extruders, `heater_bed`, `heater_generic`, `fan`, `fan_generic`, `led`, `gcode_move`, `toolhead` | as the U1, limits from `configfile` | Moonraker | Moonraker's webcams (MJPEG, camera-streamer's WebRTC page) | **beyond the reference** (web view) |
 | OctoPrint | OctoPrint's REST API (`api/job`, `api/printer`, `api/printer/*`, `api/files`, `api/settings`) | state, file, percent, time left, tool and bed (and chamber) temperatures | pause, resume, cancel, temperatures, part fan (`M106`), feed rate 50-200 %, jog, home, extrude | `api/files` | `webcam.streamUrl` | **beyond the reference**, whose code has only `api/version` and the upload: OctoPrint's own published API |
 | Elegoo Centauri Carbon (SDCP) | its websocket | `ElegooSdcpMonitor.cpp`'s reading of command 0 | pause 129, resume 131, stop 130, fans and light 403 | list 258, delete 259, print 128 with the CANVAS start check (`ElegooSdcpFiles.cpp`), the CC1 only | command 386's URL | **beyond the reference** (web view and CANVAS card); its Storage is the reference's |
 | PrusaLink | `api/v1/status`, `api/v1/job` | as `PrusaLinkStatus.cpp` reads them | none (the reference's code has none) | no: the reference refuses it, and its reason is shown ("PrusaLink and Prusa Connect printers are not supported by the Storage tab.", PrinterStorage.cpp l.370; the fork's newer main says the same) | no | **beyond the reference** (web view) |
@@ -726,12 +726,36 @@ printers on 127.0.0.1. None was ever sent to a printer.
   own); the moves as the U1's page writes them (`G91`, `G1 X.. F3600`, Z
   `F1800`, `G90`), `G28`, `M83` / `G1 E.. F300` (the speed is this app's:
   the page's is not readable from its bundle). The camera: the first
-  enabled webcam of `server/webcams/list` whose service is
-  `mjpegstreamer*`, in a frame with no scripts, only where the page may
-  frame its address; a U1's camera is WebRTC (`/webcam/webrtc`,
-  `stream_center.html`) and is not shown. **beyond the reference**: the
-  reference shows a U1 Snapmaker's closed page and another Klipper
-  printer its own web page; both keep "Printer page" and "Storage" here.
+  enabled webcam of `server/webcams/list` that is `mjpegstreamer*`, in a
+  frame with no scripts, or `webrtc-camerastreamer` at `/webcam/webrtc`
+  (the two the reference's phone hub plays, RemoteHub.cpp l.3840), whose
+  own page is shown in a frame with scripts, in the printer's origin, once
+  it answered; only where the page may frame its address. The app's own
+  security policy is as it was. **beyond the reference**: the reference
+  shows a U1 Snapmaker's closed page and another Klipper printer its own web
+  page; both keep "Printer page" and "Storage" here.
+- **The camera of a U1** with its own firmware (`src/device/u1_camera.rs`),
+  which lists no webcam. *From the reference*: its bundled page asks
+  `camera.start_monitor` (`domain` "lan", `interval` 0, `expect_pw` true) and
+  `camera.stop_monitor` (`domain`), passed on by SSWCP.cpp l.3474 and
+  MoonRaker.cpp l.2377; the answer is `{ state: "success", url }` and the
+  picture is at `http://<printer>/server<url>`
+  (`/server/files/camera/monitor.jpg`), a JPEG fetched anew 100 ms after the
+  last one came; the page asks again every 300 s, because the printer ends a
+  monitor by itself. *Assumed, not tried on a printer*: that Moonraker's
+  websocket at the printer's address takes the call. The reference sends its
+  page's requests there as they are (U1WsRoute.hpp) and takes -32601 for a
+  method it has not got, but added by address and code it asks over the
+  printer's own MQTT, which this app does not speak; and that the monitor
+  does not end with the connection that asked. A printer that refuses says
+  so in the picture's place, with "Try again". Pictures are asked for only
+  while "Status" is looked at; the printer is told to stop on leaving, on
+  hiding the window and at the app's end, and by the session itself when no
+  picture was asked for in 10 s, whatever became of the page. **differs**: the
+  reference waits two minutes after its page is hidden
+  (CameraMonitorGate.hpp). No picture for 6 s, or the very same one for
+  20 s, is said as a camera that does not answer. An encrypted picture (the
+  page's `.enc`, for the account's side) is refused.
 - **OctoPrint** (`src/device/octo.rs`): an "Octo/Klipper" host that is not
   a Moonraker (`server/info` 404) and answers `api/version` as OctoPrint.
   Its published REST API: `api/printer` (the state's flags, `tool0`.., `bed`,

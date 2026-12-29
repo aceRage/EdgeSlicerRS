@@ -386,6 +386,7 @@ fn main() {
         return;
     }
     let asking = session.clone();
+    let ending = session.clone();
     let first_menu = session.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -444,6 +445,11 @@ fn main() {
             hand_off,
             close_window
         ])
-        .run(tauri::generate_context!())
-        .expect("the window could not be opened");
+        .build(tauri::generate_context!())
+        .expect("the window could not be opened")
+        .run(move |_, event| {
+            if let tauri::RunEvent::Exit = event {
+                ending.cameras_off();
+            }
+        });
 }

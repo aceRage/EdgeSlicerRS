@@ -29,6 +29,7 @@ pub mod prusalink;
 pub mod sdcp;
 #[cfg(test)]
 mod tests;
+pub mod u1_camera;
 
 /// One heater: a toolhead, the bed, the chamber.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,11 +89,14 @@ pub struct Caps {
     /// "ams" or "toolheads".
     pub slots: Option<&'static str>,
     pub camera: bool,
+    /// The camera is a page of the printer's own that plays it with scripts
+    /// (camera-streamer's WebRTC one), not a plain stream.
+    pub camera_page: bool,
     /// Bambu's "HMS" and "Update" tabs.
     pub hms: bool,
     pub versions: bool,
     /// The camera as frames the session hands over as data (`Device::camera`),
-    /// not an address: Bambu through the bridge.
+    /// not an address: Bambu through the bridge, a U1's own firmware.
     pub camera_frames: bool,
     /// The printer's files through `Device::files` (Bambu's "Storage").
     pub storage: bool,
@@ -257,8 +261,10 @@ pub trait Device: Send + Sync {
     fn ask(&self, _order: &bambu_ams::Order, _printer: &str) -> Result<Confirm, String> {
         Err(tr(NOT_HERE))
     }
-    /// The camera as frames (`caps.camera_frames`): "start", "frame"
-    /// (`{ seq, picture }`, the picture a `data:` URL), "stop".
+    /// The camera as frames (`caps.camera_frames`): "start" (`{ pace }`, how
+    /// long after one frame the next is asked for, where the family says),
+    /// "frame" (`{ seq, picture }`, the picture a `data:` URL), "stop"; and
+    /// "check", whether the camera's own page answers (`caps.camera_page`).
     fn camera(&self, _action: &str) -> Result<Value, String> {
         Err(tr(NOT_HERE))
     }
@@ -673,6 +679,7 @@ pub fn caps_json(caps: &Caps) -> Value {
         "jog": caps.jog.as_ref().map(|jog| json!({ "z_label": jog.z_label, "extrude": jog.extrude })),
         "slots": caps.slots,
         "camera": caps.camera,
+        "camera_page": caps.camera_page,
         "hms": caps.hms,
         "versions": caps.versions,
         "camera_frames": caps.camera_frames,

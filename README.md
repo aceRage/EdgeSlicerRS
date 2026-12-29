@@ -220,7 +220,7 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   else, saying so in Device, in a file readable by the user alone.
 - **Device**: one native page for every printer family, on the Bambu
   monitor's layout ("Status": progress with Pause / Resume / Stop, the
-  camera where the printer gives a plain stream, temperatures, fans,
+  camera (a Snapmaker U1's own too), temperatures, fans,
   speed, lamp, axes and extruder, the AMS or the toolheads; Bambu's
   "HMS" and "Update"), drawn from what each family's API has: Bambu
   through UltraNet, a Snapmaker U1 and any Klipper printer (Moonraker),

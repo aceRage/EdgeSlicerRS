@@ -405,10 +405,14 @@
           <div class="dv-column">
             <section class="card dv-card" id="dv-camera-card" hidden>
               <h3 class="caps">Camera</h3>
-              <iframe id="dv-camera" title="Camera" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
-              <!-- Bambu: frames the session hands over as data (ULTRANET_BRIDGE.md section 15). -->
-              <img id="dv-camera-img" alt="Camera" hidden>
-              <p id="dv-camera-note" class="quiet" hidden></p>
+              <div class="dv-picture">
+                <!-- A stream or page of the printer's own (device.js `showCamera`): another origin, sandboxed;
+                     scripts only for a page that plays the camera with them. -->
+                <iframe id="dv-camera" title="Camera" sandbox="allow-same-origin" referrerpolicy="no-referrer" hidden></iframe>
+                <!-- Frames the session hands over as data: Bambu (ULTRANET_BRIDGE.md section 15), a U1's own firmware. -->
+                <img id="dv-camera-img" alt="Camera" hidden>
+                <div id="dv-camera-note" role="status" hidden><p id="dv-camera-said"></p><button type="button" id="dv-camera-again" hidden>Try again</button></div>
+              </div>
             </section>
             <section class="card dv-card">
               <h3 class="caps">Printing Progress</h3>

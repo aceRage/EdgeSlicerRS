@@ -420,6 +420,7 @@ impl Device for Bambu {
             }),
             slots: Some("ams"),
             camera: false,
+            camera_page: false,
             hms: true,
             versions: true,
             camera_frames: self.client.offers(&CAMERA),

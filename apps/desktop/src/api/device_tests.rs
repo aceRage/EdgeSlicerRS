@@ -920,8 +920,15 @@ fn a_u1_is_drawn_with_its_four_toolheads_and_what_they_hold() {
         ),
         (json!(true), json!("toolheads"), json!("Z"))
     );
-    // Its webcam is WebRTC: not shown.
-    assert_eq!(caps["camera"], false);
+    // This one has the extended firmware: camera-streamer's page.
+    assert_eq!(
+        (
+            &caps["camera"],
+            &caps["camera_page"],
+            &caps["camera_frames"]
+        ),
+        (&json!(true), &json!(true), &json!(false))
+    );
     let r = &read["reading"];
     assert_eq!(
         (r["state"].clone(), r["said"].clone()),
@@ -1172,6 +1179,145 @@ fn a_klipper_printer_is_drawn_from_its_own_objects_with_its_camera() {
     assert_eq!(
         r["heaters"][2],
         json!({ "id": "heater_generic chamber", "now": 50.0, "target": 50.0 })
+    );
+}
+
+/// A U1 with its own firmware: no webcam in Moonraker's list.
+fn stock(camera: hosts_mock::Camera) -> U1Setup {
+    U1Setup {
+        webcam: None,
+        camera,
+        ..U1Setup::default()
+    }
+}
+
+#[test]
+fn a_u1_s_own_camera_is_started_fetched_and_stopped_as_its_page_does() {
+    let (printer, shared) = hosts_mock::u1(U1Setup {
+        key: Some(KEY),
+        ..stock(hosts_mock::Camera::Live)
+    });
+    let probe = Probe::on_host(U1, &printer.address(), Some(KEY));
+    let read = probe.read();
+    assert_eq!(
+        (&read["caps"]["camera_frames"], &read["caps"]["camera"]),
+        (&json!(true), &json!(false))
+    );
+    // Looking at the page's readings alone starts nothing.
+    assert!(shared.lock().unwrap().camera_calls.is_empty());
+    assert_eq!(
+        probe.refused("device_camera", json!({ "action": "frame" })),
+        "The camera is not running."
+    );
+    let started = probe.ask("device_camera", json!({ "action": "start" }));
+    assert_eq!(started["pace"], 100);
+    let first = probe.ask("device_camera", json!({ "action": "frame" }));
+    let second = probe.ask("device_camera", json!({ "action": "frame" }));
+    assert_eq!((&first["seq"], &second["seq"]), (&json!(1), &json!(2)));
+    let picture = |n| {
+        format!(
+            "data:image/jpeg;base64,{}",
+            crate::hosts::base64(&hosts_mock::jpeg(n))
+        )
+    };
+    assert_eq!(second["picture"], picture(2));
+    probe.ask("device_camera", json!({ "action": "stop" }));
+    assert_eq!(
+        shared.lock().unwrap().camera_calls,
+        [
+            (
+                "camera.start_monitor".to_owned(),
+                json!({ "domain": "lan", "interval": 0, "expect_pw": true })
+            ),
+            ("camera.stop_monitor".to_owned(), json!({ "domain": "lan" })),
+        ]
+    );
+    assert!(
+        printer
+            .asked()
+            .iter()
+            .any(|asked| { asked.starts_with("GET /server/files/camera/monitor.jpg?_nocache=") })
+    );
+    // Stopped once is stopped.
+    probe.ask("device_camera", json!({ "action": "stop" }));
+    assert_eq!(shared.lock().unwrap().camera_calls.len(), 2);
+    probe.never_said(KEY);
+}
+
+#[test]
+fn the_app_s_end_leaves_no_camera_running() {
+    let (printer, shared) = hosts_mock::u1(stock(hosts_mock::Camera::Live));
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    probe.ask("device_camera", json!({ "action": "start" }));
+    assert!(shared.lock().unwrap().monitor);
+    probe.session.cameras_off();
+    assert!(!shared.lock().unwrap().monitor);
+}
+
+#[test]
+fn a_u1_whose_camera_does_not_start_says_why_and_its_page_goes_on() {
+    use hosts_mock::Camera;
+    for (camera, why) in [
+        (
+            Camera::Unknown,
+            "This printer's firmware does not offer its camera on the local network.",
+        ),
+        (
+            Camera::Refused,
+            "The printer could not start its camera: camera busy",
+        ),
+        (
+            Camera::Encrypted,
+            "The printer sends its camera's picture encrypted, which this app cannot read.",
+        ),
+        (Camera::Silent, crate::hosts::TIMED_OUT),
+    ] {
+        let (printer, _) = hosts_mock::u1(stock(camera));
+        let probe = Probe::on_host(U1, &printer.address(), None);
+        assert_eq!(
+            probe.refused("device_camera", json!({ "action": "start" })),
+            why,
+            "{camera:?}"
+        );
+        assert!(probe.read()["reading"].is_object());
+    }
+}
+
+#[test]
+fn a_u1_with_the_extended_firmware_shows_camera_streamer_s_own_page() {
+    let (printer, shared) = hosts_mock::u1(U1Setup::default());
+    let probe = Probe::on_host(U1, &printer.address(), None);
+    let read = probe.read();
+    let caps = &read["caps"];
+    assert_eq!(
+        (
+            &caps["camera"],
+            &caps["camera_page"],
+            &caps["camera_frames"]
+        ),
+        (&json!(true), &json!(true), &json!(false))
+    );
+    assert_eq!(
+        read["reading"]["camera"],
+        format!("http://{}/webcam/webrtc", printer.address())
+    );
+    // The stand-in has no such page: the check says so.
+    assert!(
+        probe
+            .refused("device_camera", json!({ "action": "check" }))
+            .starts_with("HTTP 404")
+    );
+    assert!(shared.lock().unwrap().camera_calls.is_empty());
+    // A player this page has not got is not shown.
+    let (printer, _) = hosts_mock::u1(U1Setup {
+        webcam: Some(("hlsstream", "/webcam/hls")),
+        ..U1Setup::default()
+    });
+    let probe = Probe::on_host(OTHER, &printer.address(), None);
+    let caps = probe.read()["caps"].clone();
+    assert_eq!(
+        (&caps["camera"], &caps["camera_frames"]),
+        (&json!(false), &json!(false))
     );
 }
 

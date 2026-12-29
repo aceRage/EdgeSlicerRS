@@ -44,6 +44,7 @@ pub mod moonraker;
 pub mod multiace;
 pub mod octoprint;
 pub mod queue;
+pub mod rpc;
 pub mod sdcp_files;
 pub mod snapmaker;
 pub mod spoolman;

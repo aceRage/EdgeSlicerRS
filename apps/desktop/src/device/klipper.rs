@@ -16,10 +16,11 @@
 //! printer its own web page: this page is the owner's decision of
 //! 2026-11-15, beyond it.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use super::u1_camera::Monitors;
 use super::{Caps, Command, Device, FanCap, Heater, HeaterCap, JogCap, Reading, Slot, SpeedCap};
 use crate::api::i18n::tr;
 use crate::hosts::{
@@ -32,6 +33,8 @@ pub struct Klipper {
     /// A Snapmaker U1: its limits (bed 100 °C, toolheads 300 °C, speed
     /// 50-150 % as its own page has them) and its toolheads.
     pub u1: bool,
+    /// The cameras running (`u1_camera`).
+    pub monitors: Arc<Monitors>,
 }
 
 /// The fork's limits for a U1 (`DeviceControls.hpp`: "U1 bed 100,
@@ -86,20 +89,38 @@ impl Klipper {
     }
 
     /// The webcam the page may show: the first enabled one Moonraker lists
-    /// whose stream is a plain MJPEG stream (an `<img>` can show it; WebRTC
-    /// and HLS cannot be shown without the camera's own page).
-    fn camera(&self) -> Option<String> {
+    /// that is a plain MJPEG stream, or camera-streamer's own WebRTC page at
+    /// `/webcam/webrtc`, which a U1 with extended firmware has (the two the
+    /// reference plays: GUI/RemoteHub.cpp l.3840-3890). Every other kind
+    /// wants a player of its own.
+    fn webcam(&self) -> Option<Webcam> {
         let list = self.result("server/webcams/list").ok()?;
         list["webcams"].as_array()?.iter().find_map(|cam| {
-            let service = cam["service"].as_str().unwrap_or("mjpegstreamer");
-            let plain = service.starts_with("mjpegstreamer");
-            let enabled = cam["enabled"].as_bool().unwrap_or(true);
-            (plain && enabled)
-                .then(|| super::absolute(&self.http.address.base, cam["stream_url"].as_str()?))
-                .flatten()
+            if !cam["enabled"].as_bool().unwrap_or(true) {
+                return None;
+            }
+            let url = super::absolute(&self.http.address.base, cam["stream_url"].as_str()?)?;
+            match cam["service"].as_str().unwrap_or("mjpegstreamer") {
+                plain if plain.starts_with("mjpegstreamer") => Some(Webcam::Stream(url)),
+                "webrtc-camerastreamer" if url.trim_end_matches('/').ends_with(WEBRTC) => {
+                    Some(Webcam::Page(url))
+                }
+                _ => None,
+            }
         })
     }
 }
+
+/// What Moonraker's list of webcams names for the page.
+enum Webcam {
+    /// An MJPEG stream: a frame shows it without scripts.
+    Stream(String),
+    /// A page of the printer's own that plays the camera.
+    Page(String),
+}
+
+/// camera-streamer's page, as the reference knows it.
+const WEBRTC: &str = "/webcam/webrtc";
 
 /// The name `SET_HEATER_TEMPERATURE` takes for an object.
 fn heater_name(object: &str) -> &str {
@@ -191,6 +212,7 @@ impl Device for Klipper {
             });
         }
         let light = objects.iter().find(|o| o.starts_with("led ")).cloned();
+        let webcam = self.webcam();
         Ok(Caps {
             family: if self.u1 { "u1" } else { "klipper" },
             pause: true,
@@ -212,7 +234,10 @@ impl Device for Klipper {
                 .iter()
                 .any(|o| o == "print_task_config")
                 .then_some("toolheads"),
-            camera: self.camera().is_some(),
+            camera: webcam.is_some(),
+            camera_page: matches!(webcam, Some(Webcam::Page(_))),
+            // A U1's own firmware lists none, and has its own call for it.
+            camera_frames: self.u1 && webcam.is_none(),
             hms: false,
             versions: false,
             ..Caps::default()
@@ -313,7 +338,13 @@ impl Device for Klipper {
             slots,
             withdraw: None,
             panels: serde_json::Value::Null,
-            camera: if caps.camera { self.camera() } else { None },
+            camera: if caps.camera {
+                self.webcam().map(|cam| match cam {
+                    Webcam::Stream(url) | Webcam::Page(url) => url,
+                })
+            } else {
+                None
+            },
             hms: Vec::new(),
             versions: Vec::new(),
             ..Reading::default()
@@ -378,6 +409,31 @@ impl Device for Klipper {
             // the U1's.
             Command::Extrude(mm) => self.script(&format!("M83\nG1 E{mm} F300")),
             Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
+        }
+    }
+
+    fn camera(&self, action: &str) -> Result<Value, String> {
+        match action {
+            // The frame it is shown in says nothing of a page that does not
+            // answer. An address elsewhere is not asked: the key is this
+            // printer's.
+            "check" => {
+                let Some(Webcam::Page(url)) = self.webcam() else {
+                    return Err(tr(super::NOT_HERE));
+                };
+                if let Some(path) = url.strip_prefix(&self.http.address.base) {
+                    let answer = self.http.get(path)?;
+                    if !answer.ok() {
+                        return Err(http_error(&answer));
+                    }
+                }
+                Ok(json!({}))
+            }
+            _ if !self.u1 => Err(tr(super::NOT_HERE)),
+            "start" => self.monitors.start(&self.http),
+            "frame" => self.monitors.frame(&self.http),
+            "stop" => self.monitors.stop(&self.http).map(|()| json!({})),
+            other => Err(format!("there is no camera action {other}")),
         }
     }
 }
