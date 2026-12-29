@@ -42,13 +42,14 @@ const heaterText = (h) => (h ? `${Math.round(h.now)} / ${Math.round(h.target)} Â
 // A printer that does not answer is asked again and again. One of the
 // account's is reached over Snapmaker's broker, which often takes more than
 // one go: said to be connecting that long (ms), and not offline at once.
+// Bambu Lab's connect as their own line says, with its "Connect".
 const CONNECTING = 20000;
 function drawAnswer(answer) {
   if (answer.reading || answer.native === false) deviceState.silent = null;
   else {
     deviceState.silent ??= Date.now();
     const connecting = accountPrinter() && Date.now() - deviceState.silent < CONNECTING;
-    const said = answer.said === t('Offline') ? t('Offline, trying again...') : answer.said;
+    const said = answer.said === t('Offline') && !isBambu() ? t('Offline, trying again...') : answer.said;
     answer = { ...answer, waiting: connecting, said: connecting ? t('Connecting...') : said, error: connecting ? '' : answer.error };
   }
   drawDevice(answer);
@@ -229,7 +230,7 @@ function drawDevice(answer) {
   // The state over the tabs, as the reference's printer header says it.
   const line = $('device-status');
   line.hidden = false;
-  $('device-again').hidden = online;
+  $('device-again').hidden = online || isBambu();
   line.className = online ? `state-${r.state}` : (answer.waiting ? 'waiting' : answer.error ? 'error' : 'quiet');
   line.textContent = online ? [r.said, r.file].filter(Boolean).join(' Â· ') : answer.said;
   line.title = online ? (r.message || '') : (answer.error || '');
