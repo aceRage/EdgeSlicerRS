@@ -29,6 +29,7 @@ REFERENCE = ROOT / "reference" / "EdgeSlicer"
 # to read has to be named here too.
 RESOURCES = [
     "profiles", "profiles_template", "fonts", "calib", "hms", "printers", "shapes", "textures/displacement",
+    "handy_models",
 ]
 NAME = "EdgeSlicerRS"
 

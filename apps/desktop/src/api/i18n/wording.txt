@@ -95,7 +95,6 @@ Slicing failed.
 ${listing.max_open} projects are open, the most this window keeps. Close one to open another:
 Layer preview
 The plate
-The project is empty. Open a model (STL, OBJ, STEP…) or a 3MF project.
 There is nothing to print on this plate.
 ${gaps} setting${gaps === 1 ? '' : 's'} this engine does not follow yet
 Planned as Klipper plans it; heating is not counted.

@@ -447,7 +447,9 @@
     // what it is cut by (step.js), then the session what else there is to
     // ask (app.js `bringing`). What of them cannot be read is said when the
     // others are in.
-    async addFiles(paths, settings = 'ask') {
+    // `shipped`: the app's own models, whose folder is not the one to open
+    // next; `plate`: the plate they go on. Whether they were added.
+    async addFiles(paths, settings = 'ask', { shipped = false, plate } = {}) {
       const project = this.host.project();
       const files = [];
       for (const path of paths) {
@@ -458,10 +460,11 @@
       const begun = await this.host.call('bring_begin', { project: project.id, files, settings, last: this.host.remembered.get('project-action') });
       const had = (this.data()?.objects || []).map((object) => object.id);
       const brought = await bringing(begun);
-      const added = brought !== null && await this.commit({ op: 'add', brought }, { select: true });
-      if (added) this.host.remembered.set('model', files[0].path);
+      const added = brought !== null && await this.commit({ op: 'add', brought, plate }, { select: true });
+      if (added && !shipped) this.host.remembered.set('model', files[0].path);
       if (begun.failed.length) this.host.say(begun.failed.join('; '), true);
       if (added) await window.FileColours.check(had);
+      return added;
     },
 
     // Files dropped on the window, by their paths (Plater.cpp
@@ -1206,7 +1209,9 @@
     // The menu of a plate (GUI_Factories.cpp `create_plate_menu`): see
     // plates.js.
     plateMenu(x, y, plate) {
-      if (GL.plateTools) GL.plateTools.menu(x, y, plate);
+      if (!GL.plateTools) return;
+      if (plate === null) GL.plateTools.defaultMenu(x, y);
+      else GL.plateTools.menu(x, y, plate);
     },
 
     key(event) {

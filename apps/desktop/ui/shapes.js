@@ -11,6 +11,11 @@
 (() => {
   const SHAPES = ['Cube', 'Cylinder', 'Sphere', 'Cone', 'Disc', 'Torus'];
 
+  // "Add Handy models" (`append_submenu_add_handy_model`): the models
+  // shipped with the app, whose files the session knows (`handy_model`).
+  const HANDY = ['Orca Cube', 'OrcaSliced Combo', 'Orca Badge', 'Orca Tolerance Test', '3DBenchy', 'Cali Cat',
+    'Autodesk FDM Test', 'Voron Cube', 'Stanford Bunny', 'Orca String Hell'];
+
   // A number as typed, with either decimal separator; NaN when it is none.
   const typed = (field) => {
     const text = field.value.trim().replace(',', '.');
@@ -91,6 +96,15 @@
       return SHAPES.map((shape) => [t(shape), () => attempt(async () => {
         const size = await sizeOf(shape);
         if (size) await add(shape, size);
+      }), { disabled }]);
+    },
+
+    // The shipped models' entries, `add` being given the files of the one
+    // picked and whether they are to be arranged.
+    handy(add, disabled) {
+      return HANDY.map((name) => [t(name), () => attempt(async () => {
+        const { paths, arrange } = await call('handy_model', { name });
+        await add(paths, arrange);
       }), { disabled }]);
     },
   };
