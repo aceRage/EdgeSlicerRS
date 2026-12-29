@@ -51,10 +51,23 @@ fn a_stand_in_is_on_this_computer_or_refused() {
 }
 
 #[test]
-fn the_window_shows_the_sign_in_host_alone() {
+fn the_window_shows_the_sign_in_host_and_those_it_signs_in_through() {
     for own in [
         "https://id.snapmaker.com/?from=orca",
         "https://id.snapmaker.com/register",
+        // Google's button, from the page and back to it.
+        "https://api.snapmaker.com/api/oauth2/third/google?redirect=https%3A%2F%2Fid.snapmaker.com%2F",
+        "https://accounts.google.com/o/oauth2/v2/auth?response_type=code",
+        "https://accounts.youtube.com/accounts/SetSID?ssdc=1",
+        "https://accounts.google.co.uk/accounts/SetSID",
+        "https://accounts.google.de/accounts/SetSID",
+        "https://id.snapmaker.com/api/oauth2/callback/google?state=a&code=b",
+        "https://id.snapmaker.com/?from=orca&token=abc",
+        "https://appleid.apple.com/auth/authorize",
+        "https://www.facebook.com/v18.0/dialog/oauth",
+        "https://github.com/login/oauth/authorize",
+        // A `token` of theirs is not Snapmaker's.
+        "https://accounts.google.com/signin?token=abc&_act=login_success",
         "about:blank",
     ] {
         assert_eq!(go(own), Navigation::Allow, "{own}");
@@ -69,6 +82,17 @@ fn the_window_shows_the_sign_in_host_alone() {
         ("https://me@id.snapmaker.com/", "id.snapmaker.com"),
         ("https://www.snapmaker.com/", "www.snapmaker.com"),
         ("https://id.snapmaker.cn/", "id.snapmaker.cn"),
+        ("https://api.snapmaker.cn/", "api.snapmaker.cn"),
+        ("http://accounts.google.com/", "accounts.google.com"),
+        ("https://accounts.google.com:8443/", "accounts.google.com"),
+        ("https://me@github.com/", "github.com"),
+        ("https://notgoogle.com/", "notgoogle.com"),
+        ("https://google.com.example.com/", "google.com.example.com"),
+        (
+            "https://accounts.google.example.com/",
+            "accounts.google.example.com",
+        ),
+        ("https://accounts.google.shop/", "accounts.google.shop"),
         ("file:///etc/passwd", ""),
         ("data:text/html,hello", ""),
     ] {

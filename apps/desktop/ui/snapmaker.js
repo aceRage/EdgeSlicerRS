@@ -32,17 +32,17 @@ function snapmakerPicked() {
 const snapmakerParts = (() => {
   const button = (id, text, title = '') => el('button', { type: 'button', id, textContent: t(text), title: title && t(title) });
   const parts = {
-    who: el('span', { id: 'snapmaker-who' }),
+    // Signed in, the name is the button, with the account's menu.
+    who: el('button', { type: 'button', id: 'snapmaker-who' }),
     region: el('select', { id: 'snapmaker-region' }, new Option(t('Global'), 'global'), new Option(t('China'), 'china')),
     signIn: button('snapmaker-sign-in', 'Log in to Snapmaker Account...', 'Sign in to your Snapmaker account'),
-    refresh: button('snapmaker-refresh', 'Refresh'),
-    signOut: button('snapmaker-sign-out', 'Log out of Snapmaker Account', 'Sign out of your Snapmaker account'),
     said: el('p', { id: 'snapmaker-said' }),
   };
+  parts.who.setAttribute('aria-haspopup', 'menu');
   parts.region.setAttribute('aria-label', t('Region'));
   parts.said.setAttribute('role', 'status');
   $('snapmaker-account').replaceChildren(
-    el('div', { className: 'bambu-account-head' }, parts.who, parts.region, parts.signIn, parts.refresh, parts.signOut),
+    el('div', { className: 'bambu-account-head' }, parts.who, parts.signIn, parts.region),
     parts.said,
   );
   listbox(parts.region, { bare: true });
@@ -89,16 +89,15 @@ function drawSnapmakerAccount(account) {
   else drawDevicePick();
   if ($('snapmaker-account').hidden) return;
   const busy = account.phase !== 'idle';
-  parts.who.textContent = `${t('Snapmaker')}: ${account.signed_in ? account.name || '' : t('signed out')}`;
+  parts.who.hidden = !account.signed_in;
+  parts.who.textContent = `${t('Snapmaker')}: ${account.name || ''}`;
+  parts.who.disabled = busy;
   parts.region.value = account.region;
   parts.region.disabled = busy;
   parts.region.closest('.lb').hidden = account.signed_in;
   parts.signIn.hidden = account.signed_in;
   parts.signIn.disabled = account.phase === 'working' || !account.can_sign_in;
   parts.signIn.title = account.can_sign_in ? t('Sign in to your Snapmaker account') : t("Signing in needs the app's own window.");
-  parts.refresh.hidden = !account.signed_in;
-  parts.refresh.disabled = busy;
-  parts.signOut.hidden = !account.signed_in;
   const none = account.signed_in && !busy && !account.printers.length;
   const said = account.said || (account.phase === 'working' ? t('connecting...') : none ? t('No printer is bound to this account.') : '');
   parts.said.hidden = !said;
@@ -139,8 +138,10 @@ async function showSnapmakerAccount(name = 'snapmaker_account', args = {}) {
 }
 
 snapmakerParts.signIn.addEventListener('click', () => attempt(() => showSnapmakerAccount('snapmaker_account_sign_in', { region: snapmakerParts.region.value })));
-snapmakerParts.refresh.addEventListener('click', () => attempt(async () => {
-  snapmakerParts.refresh.disabled = true;
-  await showSnapmakerAccount('snapmaker_account_refresh');
-}));
-snapmakerParts.signOut.addEventListener('click', () => attempt(() => showSnapmakerAccount('snapmaker_account_sign_out')));
+snapmakerParts.who.addEventListener('click', () => {
+  const box = snapmakerParts.who.getBoundingClientRect();
+  showMenu(box.left, box.bottom + 4, [
+    [t('Refresh'), () => attempt(() => showSnapmakerAccount('snapmaker_account_refresh'))],
+    [t('Log out of Snapmaker Account'), () => attempt(() => showSnapmakerAccount('snapmaker_account_sign_out')), { title: t('Sign out of your Snapmaker account') }],
+  ]);
+});

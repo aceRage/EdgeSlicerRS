@@ -75,3 +75,5 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 #snapmaker-account { flex: none; padding: var(--space-2) var(--space-3); border-top: 0; }
 #snapmaker-account .bambu-account-head .lb { flex: none; width: 120px; }
 #snapmaker-account p { margin: 0; }
+#snapmaker-who { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#snapmaker-who::after { content: ""; display: inline-block; margin-left: var(--space-2); border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; vertical-align: middle; }

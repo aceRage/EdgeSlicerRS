@@ -7,8 +7,9 @@
 //! (WebSMUserLoginDialog.cpp l.66-80 and `OnNavigationRequest`).
 //!
 //! **Differs**: the reference takes a `token=` from any address, wherever
-//! the window has got to. Here the window shows the sign-in host alone, so
-//! that no other site can hand a token over.
+//! the window has got to. Here the window shows the sign-in host and the
+//! sites its own buttons sign in through ([`PROVIDERS`]), and a token is
+//! never read from an address of theirs.
 
 use serde_json::{Value, json};
 use url::Url;
@@ -47,7 +48,7 @@ impl Region {
 /// The addresses of a region.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sites {
-    /// The sign-in page; its host is the only one the window shows.
+    /// The sign-in page.
     pub page: Url,
     /// Who a token belongs to (`m_userInfoUrl`).
     pub lookup: String,
@@ -103,7 +104,7 @@ impl Sites {
 /// What the sign-in window does with a navigation.
 #[derive(PartialEq)]
 pub enum Navigation {
-    /// The sign-in host's own pages.
+    /// The sign-in host's own pages, and those of [`PROVIDERS`].
     Allow,
     /// The token handed over: stopped, so that no page is loaded with it in
     /// its address.
@@ -123,11 +124,62 @@ impl std::fmt::Debug for Navigation {
     }
 }
 
+/// Whom the sign-in page's buttons (GitHub, Google, Facebook, Apple) sign in
+/// through, each with the hosts under it: its page goes to
+/// `https://api.snapmaker.com/api/oauth2/third/<name>`, that to one of
+/// these, and that back to `https://id.snapmaker.com/api/oauth2/callback/<name>`.
+/// `youtube.com`: Google's own sign-in passes through it. `fbsbx.com`:
+/// Facebook's check that somebody is there; `challenges.cloudflare.com`:
+/// the same of the sign-in host.
+const PROVIDERS: [&str; 7] = [
+    "google.com",
+    "youtube.com",
+    "apple.com",
+    "facebook.com",
+    "fbsbx.com",
+    "github.com",
+    "challenges.cloudflare.com",
+];
+
+fn provider(url: &Url) -> bool {
+    let Some(host) = secure_host(url) else {
+        return false;
+    };
+    let known = PROVIDERS.iter().any(|site| {
+        (host.strip_suffix(site)).is_some_and(|before| before.is_empty() || before.ends_with('.'))
+    });
+    // Google passes through the person's own country's as well
+    // (accounts.google.de, .co.uk, .com.au).
+    let country = host.strip_prefix("accounts.google.").is_some_and(|end| {
+        let end = (end.strip_prefix("co.").or(end.strip_prefix("com."))).unwrap_or(end);
+        end.len() == 2 && end.bytes().all(|b| b.is_ascii_lowercase())
+    });
+    known || country
+}
+
+/// The host of a plain `https` address: no port, no name in it.
+fn secure_host(url: &Url) -> Option<&str> {
+    let plain = url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none();
+    url.host_str().filter(|_| plain)
+}
+
 /// The guard. The window begins on the sign-in page and this lets it show
-/// no other host, so whoever goes to an address with a token is that host.
+/// that host and those it signs in through, no other.
 pub fn navigation(url: &Url, page: &Url) -> Navigation {
+    // What these have in their addresses is their own, whatever its name.
+    if provider(url) {
+        return Navigation::Allow;
+    }
     let refuse = || Navigation::Refuse(url.host_str().unwrap_or_default().to_owned());
-    let own = url.origin() == page.origin();
+    // Its buttons begin at the service's own host (`api.` beside `id.`).
+    let service = (page.host_str())
+        .and_then(|host| host.strip_prefix("id."))
+        .zip(secure_host(url).and_then(|host| host.strip_prefix("api.")))
+        .is_some_and(|(page, url)| page == url);
+    let own = service || url.origin() == page.origin();
     // `form_urlencoded` reads a bare "+" as a space; a token may hold one.
     let query = url.query().unwrap_or_default().replace('+', "%2B");
     let mut token = None;

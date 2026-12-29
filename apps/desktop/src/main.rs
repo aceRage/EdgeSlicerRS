@@ -370,7 +370,8 @@ fn open_sign_in(
 }
 
 /// Snapmaker's sign-in page in a window of its own
-/// (WebSMUserLoginDialog.cpp): the sign-in host alone, no other window,
+/// (WebSMUserLoginDialog.cpp): the sign-in host and those it signs in
+/// through (Google and the others on its page), no other window,
 /// none of the app's commands (`main_only`), and the token read from the
 /// navigation that carries it, which is stopped. `incognito`: its cookies
 /// go with the window, so that a sign-out leaves nothing to sign in with.
