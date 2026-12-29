@@ -271,13 +271,13 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
     }
     // An A2L's serial is three characters longer.
     let mut long = base.clone();
-    long["serial"] = json!("26A00A123456789012");
+    long["serial"] = json!("26A00A000000000142");
     long["model"] = json!("N9");
     let added = probe.ask("bambu_printer_add", long);
-    assert_eq!(added["selected"], "26A00A123456789012");
+    assert_eq!(added["selected"], "26A00A000000000142");
     probe.ask(
         "bambu_printer_remove",
-        json!({ "dev_id": "26A00A123456789012" }),
+        json!({ "dev_id": "26A00A000000000142" }),
     );
     let printers = probe.add_printer(CODE);
     assert_eq!(
@@ -1445,5 +1445,6 @@ fn printers_on_the_network_are_listed_and_followed_to_a_new_address() {
     assert_eq!(listed["nearby"], json!([]));
     assert_eq!(listed["printers"][0]["ip"], "127.0.0.1");
     assert_eq!(listed["printers"][0]["name"], "Mine");
+    assert_eq!(listed["printers"][0]["heard"], true, "its dot");
     probe.never_said_a_code();
 }

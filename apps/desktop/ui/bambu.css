@@ -3,17 +3,41 @@
    theirs alone; everything else is the components of style.css and
    hosts.css. No colour or size here that is not a token. */
 
-#device-bambu { flex: none; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line-1); background: var(--surface-panel); }
-#device-bambu[hidden] { display: none; }
-
-.bambu-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.bambu-head > select { flex: 0 1 320px; width: auto; min-width: 200px; max-width: 100%; }
-#bambu-session { margin-left: var(--space-1); }
+/* At the page's left: the account, the printers, the session. Beside it the
+   bar and the printer's page. */
+#device:has(#device-bambu:not([hidden])) { display: grid; grid-template: auto minmax(0, 1fr) / 224px minmax(0, 1fr); overflow: hidden; }
+#device-bambu { grid-area: 1 / 1 / 3 / 2; display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; padding: var(--space-3); overflow: hidden auto; border-right: 1px solid var(--line-1); background: var(--surface-panel); }
+#device-bambu [hidden], #device-bambu[hidden] { display: none; }
+#device-bambu:not([hidden]) ~ #device-bar { grid-area: 1 / 2; }
+#device-bambu:not([hidden]) ~ #device-view { grid-area: 2 / 2; min-width: 0; }
+#device-bambu h3 { margin: 0 0 var(--space-1); }
+#device-bambu p { margin: 0; overflow-wrap: anywhere; }
+#bambu-account { display: flex; flex-direction: column; gap: var(--space-2); }
+#bambu-account-who { text-align: left; }
+#bambu-add { margin-top: auto; }
+.bambu-list { display: flex; flex-direction: column; gap: 1px; margin: 0 calc(-1 * var(--space-2)); padding: 0; list-style: none; }
+.bambu-list > li { position: relative; }
+button.bambu-row { display: grid; grid-template: "dot name" auto ". model" auto / 8px minmax(0, 1fr); align-items: center; column-gap: var(--space-2); width: 100%; height: auto; padding: var(--space-2); border: 0; border-radius: var(--radius-m); background: none; text-align: left; }
+button.bambu-row:hover { background: var(--fill-hover); }
+button.bambu-row[aria-current] { background: var(--fill-active); box-shadow: inset 2px 0 var(--accent); }
+.bambu-dot { grid-area: dot; width: 8px; height: 8px; border-radius: 50%; background: var(--line-3); }
+.bambu-dot.online { background: var(--ok); }
+.bambu-row-name { grid-area: name; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bambu-row-model { grid-area: model; overflow: hidden; color: var(--text-3); font-size: var(--size-small); text-overflow: ellipsis; white-space: nowrap; }
+.bambu-row-model:empty { display: none; }
+button.icon.bambu-remove { position: absolute; top: var(--space-1); right: var(--space-1); width: 22px; height: 22px; color: var(--text-2); font-size: var(--size-title); opacity: 0; }
+.bambu-list > li:hover > .bambu-remove, .bambu-remove:focus-visible { opacity: 1; }
+.bambu-list > li:has(.bambu-remove):hover .bambu-row-name { padding-right: 22px; }
+.bambu-session { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.bambu-session:not(:has(#bambu-session:not(:empty), #bambu-connect:not([hidden]))) { display: none; }
+#bambu-session { overflow-wrap: anywhere; }
 #bambu-session.error { color: var(--danger); }
+#bambu-session:empty { display: none; }
 
 .bambu-note { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line-2); border-left: 2px solid var(--warn); border-radius: var(--radius-l); background: var(--surface-raised); }
 .bambu-note[hidden] { display: none; }
 .bambu-note > p { flex: 1; margin: 0; }
+#device-bambu .bambu-note { flex-direction: column; align-items: stretch; gap: var(--space-2); padding: var(--space-2); font-size: var(--size-label); }
 
 .queue-bar > span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.3s; }
 .bambu-temps { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-3); margin: 0; }
@@ -42,16 +66,10 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 .bambu-sending .queue-bar { width: 100%; }
 .bambu-sending p { margin: 0; white-space: pre-line; }
 
-/* The Bambu Lab account: who, its buttons, its printers. */
+/* The Snapmaker account: who, its buttons. */
 .bambu-account { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line-2); }
 .bambu-account[hidden] { display: none; }
 .bambu-account-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.bambu-account-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
-.bambu-account-list[hidden] { display: none; }
-.bambu-account-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-raised); }
-.bambu-account-list .name { flex: 1 1 auto; }
-.bambu-account-list .tag { font-size: 0.85em; padding: 0 var(--space-2); border-radius: var(--radius-l); border: 1px solid var(--line-2); }
-.bambu-account-list .online { color: var(--ok, inherit); }
 
 /* The Snapmaker account's, above a U1's own bar (snapmaker.js). */
 #snapmaker-account { flex: none; padding: var(--space-2) var(--space-3); border-top: 0; }
@@ -60,3 +78,7 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 /* Who is signed in, the account's menu under it. */
 .account-who { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-who::after { content: ""; display: inline-block; margin-left: var(--space-2); border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; vertical-align: middle; }
+
+@media (max-width: 1100px) {
+  #device:has(#device-bambu:not([hidden])) { grid-template-columns: 184px minmax(0, 1fr); }
+}

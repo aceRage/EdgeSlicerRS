@@ -654,7 +654,8 @@ impl Session {
         self.bambu_moved();
         let kept = lock(&self.bambu.kept);
         // "Other Device": those neither added nor in the account's list.
-        let nearby: Vec<Value> = (self.bambu.nearby.printers().into_iter())
+        let heard = self.bambu.nearby.printers();
+        let nearby: Vec<Value> = (heard.iter())
             .filter(|one| {
                 one.listed(kept.account.is_some())
                     && kept.get(&one.dev_id).is_none()
@@ -684,6 +685,8 @@ impl Session {
                     "has_access_code": kept.has_code(&p.dev_id),
                     "selected": kept.selected.as_deref() == Some(p.dev_id.as_str()),
                     "in_account": kept.account_printer(&p.dev_id).is_some(),
+                    // Heard of on the local network lately.
+                    "heard": heard.iter().any(|one| one.dev_id == p.dev_id),
                 })
             })
             .collect();
