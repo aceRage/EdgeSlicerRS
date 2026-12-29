@@ -27,6 +27,8 @@
   };
   // The layer that stands for "End" in a range (PlateSettingsDialog.cpp
   // `MAX_LAYER_VALUE`): sent as no number.
+  // What the plate's tools are laid out at, in pixels to a tool.
+  const TOOL_SIZES = [20, 28, 40, 56, 80, 112, 160];
   const LONGEST_NAME = 250;
 
   // Sets a list's value where its closed face (app.js `listbox`) sees it:
@@ -175,7 +177,12 @@
         tools.remove, tools.orient, tools.arrange, tools.lock, tools.settings, tools.name, tools.front, tools.history);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Plate'));
-      this.host.stageNode.append(this.bar);
+      // The wheel is the scene's here too.
+      this.bar.addEventListener('wheel', (event) => {
+        event.preventDefault();
+        this.host.stage.canvas.dispatchEvent(new WheelEvent('wheel', event));
+      }, { passive: false });
+      this.host.stageNode.append(el('div', { className: 'plate-tools-view' }, this.bar));
     },
 
     // The tools as things are now: for the plate shown, while Prepare
@@ -213,29 +220,48 @@
       this.bar.dataset.plate = String(plate.id);
     },
 
-    // Stands the tools beside the plate shown, at its far right corner,
-    // as the reference stands its icons down the plate's right side.
+    // Lays the tools on the bed's plane down the right side of the plate
+    // shown, where the reference draws its icons (PartPlate.cpp
+    // `calc_vertex_for_icons`: 16 to a plate 200 deep, 5 apart, 3 from its
+    // corner), so that they turn, tilt and grow with the plate. They stay
+    // buttons: the browser draws them through the scene's own matrix.
     // Called each time the scene is drawn.
     place(frame) {
       if (!this.bar) return;
       this.refresh();
       if (!this.shown) return;
-      const scene = this.host.stage.scene;
+      const { scene, renderer } = this.host.stage;
       const parts = scene.plate(this.shown);
       if (!parts || !parts.box) { this.bar.hidden = true; return; }
-      const box = parts.box;
-      const at = this.edit().toView(frame, [box[2], box[3], 0]);
-      const near = this.edit().toView(frame, [box[2], box[1], 0]);
-      const [width, height] = this.host.stage.renderer.css;
-      const room = this.bar.offsetHeight || 200;
-      // At the corner seen highest of the plate's right side.
-      const top = Math.min(at[1], near[1]);
-      const left = Math.max(at[0], near[0]) + 8;
-      const inside = left > 0 && left < width - 40 && top < height - 40 && top + room > 0;
-      this.bar.hidden = !inside;
-      if (!inside) return;
-      this.bar.style.left = `${Math.round(Math.min(left, width - 44))}px`;
-      this.bar.style.top = `${Math.round(Math.max(8, Math.min(top, height - room - 8)))}px`;
+      const [x0, y0, x1, y1] = parts.box;
+      const unit = (y1 - y0) / 200;
+      const [left, top, length] = [x1 + 3 * unit, y1 - 3 * unit, 163 * unit];
+      const m = GL.math.multiply(frame.projection, frame.view);
+      const [width, height] = renderer.css;
+      // A point or a direction of the bed's plane in the stage's pixels,
+      // before the division by the last.
+      const seen = (x, y, w) => {
+        const [cx, cy, cw] = [0, 1, 3].map((row) => m[row] * x + m[4 + row] * y + m[12 + row] * w);
+        return [(cx + cw) * width / 2, (cw - cy) * height / 2, cw];
+      };
+      const at = seen(left, top, 1);
+      const end = seen(left, top - length, 1);
+      const [across, down] = [seen(1, 0, 0), seen(0, -1, 0)];
+      // Behind the camera, or the plate seen from below.
+      const facing = across[0] * (down[1] * at[2] - at[1] * down[2]) - down[0] * (across[1] * at[2] - at[1] * across[2]) + at[0] * (across[1] * down[2] - down[1] * across[2]);
+      this.bar.hidden = !(at[2] > 0 && end[2] > 0 && facing > 0);
+      if (this.bar.hidden) return;
+      // Laid out about as large as it is seen, so that it is drawn sharp.
+      const tall = Math.hypot(at[0] / at[2] - end[0] / end[2], at[1] / at[2] - end[1] / end[2]) / this.bar.children.length;
+      const size = TOOL_SIZES.find((step) => step >= tall) || TOOL_SIZES[TOOL_SIZES.length - 1];
+      if (this.toolSize !== size) {
+        this.toolSize = size;
+        this.bar.style.setProperty('--plate-tool', `${size}px`);
+      }
+      // Never over the plate to the right (a fifth of a plate away).
+      const scale = Math.min(length / this.bar.offsetHeight, ((x1 - x0) / 5 - 6 * unit) / this.bar.offsetWidth);
+      const [u, v, o] = [across.map((n) => n * scale / at[2]), down.map((n) => n * scale / at[2]), at.map((n) => n / at[2])];
+      this.bar.style.transform = `matrix3d(${[u[0], u[1], 0, u[2], v[0], v[1], 0, v[2], 0, 0, 1, 0, o[0], o[1], 0, 1].join(',')})`;
     },
 
     // ---- "Edit Plate Name" ----
