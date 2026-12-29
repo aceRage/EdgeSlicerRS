@@ -785,7 +785,7 @@ function showPrinterPage() {
   const cloud = !bambu && accountPrinter();
   const url = !bambu && !cloud && info && info.printer ? info.device_url : null;
   const native = bambu || Boolean(cloud) || Boolean(url && info.native);
-  const has = { status: native, storage: Boolean(url) || bambu, hms: bambu, update: bambu, page: Boolean(url) };
+  const has = { status: native, storage: Boolean(url) || Boolean(cloud) || bambu, hms: bambu, update: bambu, page: Boolean(url) };
   const shown = bambu || Boolean(cloud) || Boolean(url);
   hostsState.native = native;
   $('device-bar').hidden = !shown;
@@ -938,20 +938,31 @@ async function showStorage() {
   if (storageBusy) return;
   const turn = ++storageTurn;
   const info = hostsState.info;
-  $('storage-title').textContent = info ? fmt(t('Files on %s'), info.target || info.printer) : t('Files on the printer');
+  const cloud = !isBambu() && accountPrinter();
+  const target = cloud ? cloud.name : info ? info.target || info.printer : '';
+  $('storage-title').textContent = target ? fmt(t('Files on %s'), target) : t('Files on the printer');
   $('storage-kind').hidden = !isBambu();
   if (isBambu()) {
     showBambuStorage(turn);
     return;
   }
-  if (info && !info.storage) {
+  if (!cloud && info && !info.storage) {
     storageFiles = [];
     renderStorage();
     storageNote(`${t('Storage is not available for this printer.')}\n${info.storage_reason || ''}`.trim());
     return;
   }
   storageNote(t('Reading the printer\'s files...'));
-  storageOn = { ...onDevice(), target: info ? info.target || info.printer : '' };
+  const before = storageOn;
+  storageOn = { ...onDevice(), target };
+  // Another printer's files are not left to act on while its are read.
+  if (storageFiles.length && (before.project !== storageOn.project || before.device !== storageOn.device)) {
+    const selected = storageSelected;
+    storageFiles = [];
+    storagePictures.clear();
+    renderStorage();
+    storageSelected = selected;
+  }
   const on = { project: storageOn.project, device: storageOn.device };
   let files;
   try {

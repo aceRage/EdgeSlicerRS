@@ -522,6 +522,33 @@ pub fn device_url(connection: &Connection) -> Option<String> {
     Address::parse(typed).ok().map(|address| address.base)
 }
 
+/// Bytes from base64, as a data URL's or bare.
+pub fn from_base64(text: &str) -> Result<Vec<u8>, String> {
+    let text = text.split_once(',').map_or(text, |(_, data)| data);
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut word = 0u32;
+    let mut bits = 0;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return Err("a picture is not in base64".into()),
+        };
+        word = (word << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((word >> bits) as u8);
+            word &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
 /// Standard base64, for "Basic" authorisation.
 pub fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

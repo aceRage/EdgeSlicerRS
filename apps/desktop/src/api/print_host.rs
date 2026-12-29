@@ -470,9 +470,8 @@ impl Session {
             "can_start": made.as_ref().is_ok_and(|host| host.can_start()),
             // Storage (PrinterStorage.cpp `target_for_host`): Moonraker's
             // file API for "Octo/Klipper"; else the reference's reason.
-            "storage": !far
-                && (matches!(route, "snapmaker" | "octoprint")
-                    || (route == "elegoolink" && sdcp_files::is_cc1(&model))),
+            "storage": matches!(route, "snapmaker" | "octoprint")
+                || (route == "elegoolink" && sdcp_files::is_cc1(&model)),
             "storage_reason": storage_reason(&connection.host_type, &model),
             // The U1's toolhead map; the printer's state in Device.
             "toolheads": route == "snapmaker",

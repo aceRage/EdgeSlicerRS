@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::hosts::{
     Connection,
-    mock::{Got, Printer, Script, U1Setup, u1},
+    mock::{Got, Printer, Script, U1Setup, U1State, u1},
 };
 use crate::snapmaker::mock::Broker;
 
@@ -366,6 +366,8 @@ struct Cloud {
     probe: Probe,
     broker: Broker,
     u1: Printer,
+    /// What that U1 holds and was told.
+    kept: Arc<Mutex<U1State>>,
     side: Printer,
     /// The service takes the token no more.
     over: Arc<Mutex<bool>>,
@@ -395,7 +397,7 @@ fn cloud_with(setup: U1Setup) -> Cloud {
         storage: ("", 200),
     }));
     let (printer_side, storage) = (far.clone(), far.clone());
-    let (u1, _) = u1(setup);
+    let (u1, kept) = u1(setup);
     let connection = Connection {
         print_host: u1.address(),
         ..Connection::default()
@@ -421,6 +423,45 @@ fn cloud_with(setup: U1Setup) -> Cloud {
                 return Some(json!({ "result": far.answer }));
             }
             drop(far);
+            // Its files, which it names otherwise than its HTTP side.
+            match method {
+                "server.files.list_page" => {
+                    assert_eq!(params["root"], "gcodes");
+                    let list = http.get("server/files/list?root=gcodes").unwrap().json()?;
+                    let all = list["result"].as_array()?.clone();
+                    let rows = params["files_per_page"].as_u64()? as usize;
+                    let from = params["page_number"].as_u64()? as usize * rows;
+                    let some: Vec<Value> = all.into_iter().skip(from).take(rows).collect();
+                    return Some(json!({ "result": { "files": some } }));
+                }
+                "server.files.thumbnails_base64" => {
+                    let stem = params["path"].as_str()?.strip_suffix(".gcode")?;
+                    let picture = format!("server/files/gcodes/.thumbs/{stem}-300x300.png");
+                    let (_, bytes) = http
+                        .get_bytes(&crate::hosts::snapmaker::encode(&picture, true), 1 << 20)
+                        .unwrap();
+                    let data = crate::hosts::base64(&bytes);
+                    return Some(
+                        json!({ "result": { "data": data, "width": 300, "height": 300 } }),
+                    );
+                }
+                "server.files.delete_file" => {
+                    let path = params["path"].as_str()?;
+                    let answer = http
+                        .delete(&crate::hosts::snapmaker::encode(
+                            &format!("server/files/{path}"),
+                            true,
+                        ))
+                        .unwrap();
+                    return Some(match answer.ok() {
+                        true => json!({ "result": { "action": "delete_file" } }),
+                        false => {
+                            json!({ "error": { "code": 404, "message": "File does not exist" } })
+                        }
+                    });
+                }
+                _ => {}
+            }
             let fields = params.get("objects").unwrap_or(params).as_object();
             let query: Vec<String> = (fields.into_iter().flatten())
                 .map(|(key, value)| {
@@ -494,6 +535,7 @@ fn cloud_with(setup: U1Setup) -> Cloud {
         probe,
         broker,
         u1,
+        kept,
         side,
         over,
         far,
@@ -716,7 +758,7 @@ fn a_plate_is_sent_through_the_account_and_started() {
         ("can_start", true),
         ("toolheads", true),
         ("account", true),
-        ("storage", false),
+        ("storage", true),
         ("multiace", false),
     ] {
         assert_eq!(info[key], is, "{key}");
@@ -908,4 +950,72 @@ fn a_long_file_goes_in_parts() {
     assert_eq!(last.url, "/api/user/device/upload/cancel");
     assert_eq!(body(&last), json!({ "uploadId": "up-1" }));
     assert_eq!(cloud.orders().len(), 1);
+}
+
+/// "Storage" and "Files" of a U1 of the account: what is there by its
+/// address, listed, shown, printed and deleted through the account.
+#[test]
+fn the_files_of_a_u1_of_the_account_are_those_by_its_address() {
+    let cloud = cloud();
+    let probe = &cloud.probe;
+    // More than one page of them.
+    (cloud.kept.lock().unwrap().files).extend((0..130).map(|at| (format!("part {at}.gcode"), 900)));
+    let far = |args: Value| {
+        let mut args = args;
+        args["device"] = json!("snapmaker:d1");
+        args
+    };
+    let there = probe.call("printer_files", far(json!({}))).unwrap();
+    let there = there["files"].as_array().unwrap().clone();
+    let host =
+        json!({ "host_type": "octoprint", "print_host": cloud.u1.address(), "name": "Near" });
+    probe.call("print_host_set", host).unwrap();
+    let here = probe.call("printer_files", json!({})).unwrap();
+    let here = here["files"].as_array().unwrap().clone();
+    let names = |files: &[Value]| -> Vec<String> {
+        files.iter().map(|file| file["name"].to_string()).collect()
+    };
+    assert!(there.len() >= 130, "{}", there.len());
+    assert_eq!(names(&there), names(&here));
+    // The newest are described, and shown by their own name.
+    for (one, same) in there.iter().zip(&here).take(40) {
+        assert_eq!(one["print_time"], same["print_time"]);
+        assert_eq!(one["print_time"], 1200);
+        assert_eq!(one["thumbnail"], one["name"]);
+    }
+    assert_eq!(there[60]["print_time"], Value::Null);
+
+    let newest = there[0]["name"].clone();
+    let picture =
+        |args: Value| probe.call("printer_file_thumbnail", args).unwrap()["picture"].clone();
+    let shown = picture(far(json!({ "path": newest })));
+    assert!(
+        shown
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert_eq!(shown, picture(json!({ "path": here[0]["thumbnail"] })));
+
+    // Printed only once it was asked about, and then once.
+    let file = far(json!({ "name": newest }));
+    assert!(probe.call("printer_file_print", file.clone()).is_err());
+    let check = probe.call("printer_file_check", file.clone()).unwrap();
+    assert_eq!(check["busy"], false, "{check}");
+    probe.call("printer_file_print", file).unwrap();
+    let started = |asked: &&String| asked.contains("/printer/print/start?filename=part");
+    let asked = cloud.u1.asked();
+    assert_eq!(asked.iter().filter(started).count(), 1);
+
+    let old = far(json!({ "name": there[129]["name"] }));
+    let gone = probe.call("printer_file_delete", old.clone()).unwrap();
+    assert_eq!(gone["gone"], false);
+    let refused = probe.call("printer_file_delete", old).unwrap_err();
+    assert!(refused.contains("File does not exist"), "{refused}");
+    let after = probe.call("printer_files", far(json!({}))).unwrap();
+    assert_eq!(after["files"].as_array().unwrap().len(), there.len() - 1);
+    for bad in ["../x.gcode", "/x.gcode"] {
+        let bad = far(json!({ "name": bad }));
+        assert!(probe.call("printer_file_delete", bad).is_err());
+    }
 }
