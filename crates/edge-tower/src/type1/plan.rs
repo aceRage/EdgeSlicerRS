@@ -1008,6 +1008,26 @@ impl Planner<'_> {
                     used
                 })
                 .collect();
+            // Of nozzles of two sizes the blocks each layer purges into, by
+            // which what is under a purge is solid where every nozzle lays
+            // every layer (`layers_used_keys`): a block of the material that
+            // begins further up has nothing under it but the grid otherwise.
+            let mut loaded = self.current_tool;
+            let used_blocks: Vec<Vec<i32>> = (self.plan.iter())
+                .map(|layer| {
+                    loaded = layer.begins_with().unwrap_or(loaded);
+                    let mut used = Vec::new();
+                    if layer.changes.is_empty() {
+                        used.push(self.settings.group_key(loaded));
+                    }
+                    for change in &layer.changes {
+                        used.push(self.settings.group_key(change.old));
+                        used.push(self.settings.group_key(change.new));
+                    }
+                    loaded = layer.ends_with().unwrap_or(loaded);
+                    used
+                })
+                .collect();
             // In slabs a material stays on the tower as long as its blocks
             // do: a layer it lays nothing on is no change of material.
             let merging = self.settings.merging().is_some();
@@ -1030,13 +1050,17 @@ impl Planner<'_> {
             for block in &mut self.blocks {
                 let category = self.settings.key_category(block.key);
                 let has = |layer: usize| used[layer].contains(&category);
+                let visited = |layer: usize| match merging {
+                    true => has(layer),
+                    false => used_blocks[layer].contains(&block.key),
+                };
                 for layer in 0..count {
                     // Solid: not filled by purges here, and the category
                     // changes within the next layers.
                     if depth_of(layer, block.key) < block.layer_depths[layer] - self.line {
-                        let here = has(layer);
+                        let here = visited(layer);
                         for ahead in (1..=SOLID_BELOW).rev() {
-                            if layer + ahead < count && here != has(layer + ahead) {
+                            if layer + ahead < count && here != visited(layer + ahead) {
                                 block.layer_types[layer] = LayerType::Solid;
                                 break;
                             }
@@ -2870,6 +2894,37 @@ pub(crate) mod tests {
             "{first:?}"
         );
         assert!((plan.skip_points[0][0].1 - 1.75).abs() < 1e-4);
+    }
+
+    /// Where every nozzle lays every layer (a smooth timelapse), the layers
+    /// under the first purge of the second size of nozzle are solid in its
+    /// block, though its material is the other's (`layers_used_keys`).
+    #[test]
+    fn a_block_that_begins_higher_up_is_solid_under_its_first_purge() {
+        use super::super::merge::{Ladder, Slabs};
+        let mut s = settings(&H2D_TWO.replace(r#"["0.4", "0.4"]"#, r#"["0.4", "0.8"]"#));
+        let ladder = |min, max, band| Ladder { min, max, band };
+        s.slabs = Some(Slabs {
+            grid: 0.2,
+            foundation: false,
+            ladders: vec![ladder(0.08, 0.28, 1), ladder(0.16, 0.56, 2)],
+        });
+        s.smooth_timelapse = true;
+        assert!(s.merging().is_none());
+        let mut input = across(layers(20, &[0, 1]));
+        for layer in &mut input[..8] {
+            layer.changes.clear();
+        }
+        let plan = super::plan(&s, &input, 0).unwrap();
+        assert_eq!(plan.blocks.len(), 2);
+        assert_eq!(s.category(0), s.category(1));
+        let coarse = (plan.blocks.iter()).find(|block| block.key == s.group_key(1));
+        let kinds = &coarse.unwrap().layer_types;
+        assert!(kinds[..4].iter().all(|kind| *kind != LayerType::Solid));
+        assert!(
+            kinds[4..8].iter().all(|kind| *kind == LayerType::Solid),
+            "{kinds:?}"
+        );
     }
 
     /// Nozzles of two sizes (an H2D of 0.4 + 0.6, filament 2 on the 0.6):

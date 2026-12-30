@@ -549,6 +549,7 @@ impl Writer<'_> {
                 self.state.width = width.trim().parse().unwrap_or(0.0);
             } else if let Some(height) = line.strip_prefix("; LAYER_HEIGHT: ") {
                 self.state.height_tag = height.trim().parse().unwrap_or(0.0);
+                self.state.height_of_tower = true;
             } else if command == "G92" {
                 // E is relative throughout.
             }
