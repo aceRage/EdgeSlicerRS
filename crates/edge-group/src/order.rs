@@ -101,56 +101,117 @@ pub fn solve_order(
             None => return (Vec::new(), None),
         },
     };
-    let count = all.len();
-    let states = 1usize << count;
-    // The least cost of having been to every tool in `state` and standing
-    // at `target`, and which tool that way came from.
-    let mut least = vec![vec![0x7fff_ffff as f32; count]; states];
-    let mut from = vec![vec![usize::MAX; count]; states];
-    least[1][0] = 0.0;
-    for state in 0..states {
-        if state & 1 == 0 {
-            continue;
-        }
-        for target in 0..count {
-            if state >> target & 1 == 0 {
-                continue;
-            }
-            for middle in 0..count {
-                if state >> middle & 1 == 0 {
-                    continue;
-                }
-                let so_far = least[state - (1 << target)][middle] + cost(all[middle], all[target]);
-                if least[state][target] > so_far {
-                    least[state][target] = so_far;
-                    from[state][target] = middle;
-                }
-            }
-        }
-    }
+    let ways = Ways::new(&cost, all, added);
     // The first tool, other than the start, that the cheapest way ends at.
-    let whole = states - 1;
     let (mut best, mut end, mut found) = (f32::MAX, 0, None);
-    for last in 0..count {
-        if all[last] != start && best > least[whole][last] {
-            best = least[whole][last];
+    for (last, tool) in ways.all.iter().enumerate() {
+        if *tool != start && best > ways.to(last) {
+            best = ways.to(last);
             end = last;
             found = Some(best);
         }
     }
-    let mut path = Vec::with_capacity(count);
-    let (mut state, mut at) = (whole, end);
-    while at != usize::MAX {
-        path.push(all[at]);
-        let before = from[state][at];
-        state -= 1 << at;
-        at = before;
+    (ways.path(end), found)
+}
+
+/// The cheapest orders of `tools` from `start`, one for each tool that one of
+/// them ends with, and what they cost: where [`solve_order`] takes the first
+/// of several as cheap, all there is to choose from.
+pub fn cheapest_ends(
+    cost: impl Fn(usize, usize) -> f32,
+    tools: &[usize],
+    start: usize,
+) -> (Vec<Vec<usize>>, f32) {
+    let mut all = tools.to_vec();
+    let at = all.iter().position(|tool| *tool == start);
+    match at {
+        Some(at) => all.swap(0, at),
+        None => all.insert(0, start),
     }
-    if added {
-        path.pop();
+    if all.len() == 1 {
+        return (vec![all], 0.0);
     }
-    path.reverse();
-    (path, found)
+    let ways = Ways::new(&cost, all, at.is_none());
+    let ends = 1..ways.all.len();
+    let best = (ends.clone())
+        .map(|last| ways.to(last))
+        .fold(f32::MAX, f32::min);
+    let orders = ends
+        .filter(|last| ways.to(*last) <= best)
+        .map(|last| ways.path(last))
+        .collect();
+    (orders, best)
+}
+
+/// The least it costs to have been to every set of tools and stand at each.
+struct Ways {
+    /// The start first.
+    all: Vec<usize>,
+    /// Whether the start is not one of the tools.
+    added: bool,
+    least: Vec<Vec<f32>>,
+    from: Vec<Vec<usize>>,
+}
+
+impl Ways {
+    fn new(cost: &impl Fn(usize, usize) -> f32, all: Vec<usize>, added: bool) -> Self {
+        let count = all.len();
+        let states = 1usize << count;
+        // The least cost of having been to every tool in `state` and standing
+        // at `target`, and which tool that way came from.
+        let mut least = vec![vec![0x7fff_ffff as f32; count]; states];
+        let mut from = vec![vec![usize::MAX; count]; states];
+        least[1][0] = 0.0;
+        for state in 0..states {
+            if state & 1 == 0 {
+                continue;
+            }
+            for target in 0..count {
+                if state >> target & 1 == 0 {
+                    continue;
+                }
+                for middle in 0..count {
+                    if state >> middle & 1 == 0 {
+                        continue;
+                    }
+                    let so_far =
+                        least[state - (1 << target)][middle] + cost(all[middle], all[target]);
+                    if least[state][target] > so_far {
+                        least[state][target] = so_far;
+                        from[state][target] = middle;
+                    }
+                }
+            }
+        }
+        Self {
+            all,
+            added,
+            least,
+            from,
+        }
+    }
+
+    /// What it costs to go through them all and end at the one at `last`.
+    fn to(&self, last: usize) -> f32 {
+        self.least[self.least.len() - 1][last]
+    }
+
+    /// The way there, without a start that is not one of the tools.
+    fn path(&self, last: usize) -> Vec<usize> {
+        let mut path = Vec::with_capacity(self.all.len());
+        let (mut state, mut at) = (self.least.len() - 1, last);
+        while at != usize::MAX {
+            path.push(self.all[at]);
+            let before = self.from[state][at];
+            state -= 1 << at;
+            at = before;
+        }
+        if self.added {
+            path.pop();
+        }
+        path.reverse();
+        path
+    }
 }
 
 /// The order of `tools` on one nozzle from `start`, and what it flushes by
