@@ -521,6 +521,10 @@ function multiaceAddress(info) {
   return typed || (info.devices.length < 2 && remembered.get('multiace_host')) || info.connection.print_host.replace(/:7125\/?$/, '');
 }
 
+function rememberMultiace(info, address) {
+  remembered.set(info.device ? `multiace_host:${info.device}` : 'multiace_host', address);
+}
+
 listbox($('send-printer'), { bare: true });
 $('send-printer').addEventListener('change', () => attempt(async () => {
   const project = state.project;
@@ -664,7 +668,7 @@ $('send-form').addEventListener('submit', (event) => {
       crossing: hostsState.crossing,
     });
     if (!sent) return;
-    if (multiace) remembered.set(info.device ? `multiace_host:${info.device}` : 'multiace_host', multiace);
+    if (multiace) rememberMultiace(info, multiace);
     $('send-dialog').close('ok');
     hostsState.watching.add(sent.id);
     hostsState.queue = sent.queue;

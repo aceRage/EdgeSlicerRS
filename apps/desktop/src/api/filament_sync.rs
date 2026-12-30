@@ -77,11 +77,30 @@ fn empty(head: &Toolhead) -> bool {
     !head.loaded || matches!(head.filament_type.as_str(), "" | "NONE")
 }
 
-/// The preset for what a toolhead holds (FilamentSyncMatch.cpp `match_preset`).
+/// The preset for what a toolhead holds.
 fn preset_for(candidates: &[Candidate], head: &Toolhead) -> Option<String> {
     let name = name_of(head);
+    match_preset(
+        candidates,
+        &name,
+        &head.filament_type,
+        &head.vendor,
+        &head.color,
+    )
+}
+
+/// The preset of a spool's name, else its vendor's of that type nearest in
+/// colour, else the "Generic" one of the type (FilamentSyncMatch.cpp
+/// `match_preset`).
+pub(super) fn match_preset(
+    candidates: &[Candidate],
+    name: &str,
+    kind: &str,
+    vendor: &str,
+    colour: &str,
+) -> Option<String> {
     let named = |system: bool| {
-        (candidates.iter()).find(|one| one.system == system && same(base_name(&one.name), &name))
+        (candidates.iter()).find(|one| one.system == system && same(base_name(&one.name), name))
     };
     if let Some(found) = named(true).or_else(|| named(false)) {
         return Some(found.name.clone());
@@ -89,7 +108,7 @@ fn preset_for(candidates: &[Candidate], head: &Toolhead) -> Option<String> {
     let stock = |vendor: &str| {
         ["", "generic", "snapmaker", "none"].contains(&vendor.trim().to_lowercase().as_str())
     };
-    if let Some(colour) = rgb(&head.color).filter(|_| !head.vendor.trim().is_empty()) {
+    if let Some(colour) = rgb(colour).filter(|_| !vendor.trim().is_empty()) {
         let away = |one: &&Candidate| -> i32 {
             let its = rgb(&one.colour).unwrap_or_default();
             (0..3)
@@ -97,7 +116,7 @@ fn preset_for(candidates: &[Candidate], head: &Toolhead) -> Option<String> {
                 .sum()
         };
         let nearest = (candidates.iter())
-            .filter(|one| same(&one.vendor, &head.vendor) && same(&one.kind, &head.filament_type))
+            .filter(|one| same(&one.vendor, vendor) && same(&one.kind, kind))
             // Of a vendor whose name says nothing, only its own presets, not
             // the person's made from them.
             .filter(|one| one.system || !stock(&one.vendor))
@@ -106,13 +125,9 @@ fn preset_for(candidates: &[Candidate], head: &Toolhead) -> Option<String> {
             return Some(found.name.clone());
         }
     }
-    let generic = format!("Generic {}", head.filament_type);
+    let generic = format!("Generic {kind}");
     (candidates.iter())
-        .find(|one| {
-            one.system
-                && same(&one.kind, &head.filament_type)
-                && same(base_name(&one.name), &generic)
-        })
+        .find(|one| one.system && same(&one.kind, kind) && same(base_name(&one.name), &generic))
         .map(|one| one.name.clone())
 }
 
@@ -198,13 +213,15 @@ fn matched(filaments: &[(String, String)], heads: &[Toolhead]) -> Vec<Option<usi
 }
 
 /// What the dialog's "Sync Now" asks for: the preset (none: as it is) and the
-/// colour of each filament, from the first; and whether they are all there
+/// colour (none: as it is, or the next one of a new filament) of each
+/// filament, from the first; and whether they are all there
 /// are ("Direct Override"), what printed in one that is no more going to the
 /// ones there are in turn and the mixed filaments going.
 pub(super) struct Asked {
-    filaments: Vec<(Option<String>, String)>,
-    /// The colours of each that has several, where they are told.
-    several: Option<Vec<Vec<String>>>,
+    filaments: Vec<(Option<String>, Option<String>)>,
+    /// The colours of each that has several, where they are told; none for
+    /// one that keeps its own.
+    several: Option<Vec<Option<Vec<String>>>>,
     whole: bool,
     /// The mixed filaments stay, but for those of filaments that go.
     keep_mixes: bool,
@@ -223,14 +240,17 @@ impl Asked {
             if rgb(colour).is_none() {
                 return Err(format!("{colour}: not a colour"));
             }
-            filaments.push((one["preset"].as_str().map(str::to_owned), colour.to_owned()));
+            filaments.push((
+                one["preset"].as_str().map(str::to_owned),
+                Some(colour.to_owned()),
+            ));
             let own: Vec<String> = (one["colours"].as_array().into_iter().flatten())
                 .filter_map(|colour| colour.as_str().map(str::to_owned))
                 .collect();
             if let Some(odd) = own.iter().find(|colour| rgb(colour).is_none()) {
                 return Err(format!("{odd}: not a colour"));
             }
-            several.push(own);
+            several.push(Some(own));
         }
         // The list never gets empty, nor shorter than the project's where
         // each filament has its toolhead.
@@ -246,6 +266,24 @@ impl Asked {
             whole,
             keep_mixes: args["ams"].is_object(),
         })
+    }
+
+    /// `count` filaments, of which those taken (from 0, with a preset and a
+    /// colour) take after a spool and the others stay as they are; those the
+    /// project has not yet are new ([`super::multiace_sync`]).
+    pub(super) fn some(count: usize, taken: Vec<(usize, Option<String>, Option<String>)>) -> Self {
+        let mut filaments = vec![(None, None); count];
+        let mut several = vec![None; count];
+        for (at, preset, colour) in taken {
+            several[at] = colour.is_some().then(Vec::new);
+            filaments[at] = (preset, colour);
+        }
+        Self {
+            filaments,
+            several: Some(several),
+            whole: true,
+            keep_mixes: true,
+        }
     }
 
     pub(super) fn count(&self) -> usize {
@@ -270,7 +308,8 @@ impl Asked {
         chosen
     }
 
-    /// Makes the list so. Answers what each filament's number is after it.
+    /// Makes the list so; `next` gives the colour of a new filament that is
+    /// told none. Answers what each filament's number is after it.
     pub(super) fn apply(
         &self,
         model: &mut Model,
@@ -278,6 +317,7 @@ impl Asked {
         bed: Option<&Bed>,
         basis: &FlushBasis,
         volumes: bool,
+        mut next: impl FnMut() -> String,
     ) -> Result<Vec<usize>, String> {
         let failed = |error: edge_engine::Failure| error.to_string();
         let count = model.filament_count();
@@ -301,18 +341,26 @@ impl Asked {
         }
         for (_, colour) in self.filaments.iter().skip(count) {
             let table = model.renumbered_by_adding();
-            model.add_filament(bed, colour, basis).map_err(failed)?;
+            let colour = colour.clone().unwrap_or_else(&mut next);
+            model.add_filament(bed, &colour, basis).map_err(failed)?;
             after(&table);
         }
-        for (at, (_, colour)) in self.filaments.iter().enumerate().take(count) {
+        for (at, (preset, colour)) in self.filaments.iter().enumerate().take(count) {
+            // Another preset flushes otherwise, in the colour it has too.
+            let own = || (preset.as_ref()).map(|_| model.filament_colours()[at].clone());
+            let Some(colour) = &colour.clone().or_else(own) else {
+                continue;
+            };
             model
                 .set_filament_colour(bed, at + 1, colour, volumes.then_some(basis))
                 .map_err(failed)?;
         }
         for (at, colours) in self.several.iter().flatten().enumerate() {
-            model
-                .set_filament_multi_colours(at + 1, colours)
-                .map_err(failed)?;
+            if let Some(colours) = colours {
+                model
+                    .set_filament_multi_colours(at + 1, colours)
+                    .map_err(failed)?;
+            }
         }
         wanted.over.resize_with(self.count(), BTreeMap::new);
         let last = wanted.presets.last().cloned().unwrap_or_default();

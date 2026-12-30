@@ -1489,6 +1489,15 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #ams-sync-dialog p { margin: 0 0 var(--space-2); }
 #filament-sync-dialog .segmented { display: flex; }
 #filament-sync-dialog .segmented > button { flex: 1; }
+#multiace-sync-dialog { width: min(760px, 94vw); max-width: none; }
+#multiace-sync-dialog .row > input { flex: 1; }
+#mace-status:empty { display: none; }
+#mace-status p { margin: var(--space-1) 0; }
+#mace-scroll { max-height: min(420px, 46vh); overflow-y: auto; border: 1px solid var(--line-1); border-radius: var(--radius-l); }
+#mace-scroll th { position: sticky; top: 0; z-index: 1; padding: 6px var(--space-2); background: var(--surface-well); color: var(--text-2); font-weight: 500; text-align: left; }
+#mace-map tr:last-child td { border-bottom: 0; }
+#mace-map .none td { color: var(--text-3); padding-top: 2px; padding-bottom: 2px; }
+#mace-map .swatch.unknown { background: linear-gradient(135deg, transparent 46%, var(--text-3) 46% 54%, transparent 54%); }
 .sync-map { border-collapse: collapse; width: 100%; }
 .sync-map td { padding: 5px var(--space-2); border-bottom: 1px solid var(--line-1); }
 .sync-chip { display: inline-flex; align-items: center; gap: var(--space-2); }
