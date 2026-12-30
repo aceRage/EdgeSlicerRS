@@ -1406,6 +1406,16 @@
       return this.camera.matrices(box);
     },
 
+    // With "Hide other plates while moving" the Move tool shows the plate
+    // worked on and those something selected stands on (PlateFocusHide.hpp);
+    // else null, for all.
+    platesShown(plate) {
+      const { data } = this.scene;
+      if (!data || data.plates.length < 2 || !GL.edit || GL.edit.tool !== 'move' || !pref('hide_other_plates_on_move')) return null;
+      const chosen = this.selection();
+      return new Set([plate, ...data.placings.filter((placing) => chosen.has(placing.id)).map((placing) => placing.plate)]);
+    },
+
     draw() {
       if (!this.active) return;
       if (this.pending) {
@@ -1425,6 +1435,7 @@
       r.begin(this.scene.background, realistic && pref('opengl_phong_ssao'));
       if (model.tab === 'prepare') {
         this.scene.views = mine.views;
+        this.scene.only = this.platesShown(plate);
         const xray = this.xrayShown();
         const shade = realistic && pref('opengl_phong_basic_plate_shadows') && !xray && this.surfaceFree() ? this.scene.castShadows(frame) : null;
         const objects = (pass) => {

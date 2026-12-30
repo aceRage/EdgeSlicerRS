@@ -192,6 +192,7 @@
       const whole = M.multiply(frame.projection, frame.view);
       const colours = this.stage.scene.data ? this.stage.scene.data.colours : [];
       this.list.forEach((tower) => {
+        if (this.stage.scene.away(tower.plate)) return;
         const shapes = this.shapes(tower);
         const matrix = this.shifted(whole, tower);
         const paint = (filament, bright) => [...(tower.wrong ? WRONG : GL.filamentColour(colours, filament)).map((part) => part * bright), ALPHA];
@@ -226,6 +227,7 @@
     // Every tower in the colour of its number, for what is under the pointer.
     drawPicked(matrix, first) {
       this.list.forEach((tower, index) => {
+        if (this.stage.scene.away(tower.plate)) return;
         const { bands, brim } = this.shapes(tower);
         const at = this.shifted(matrix, tower);
         [brim, ...bands.flatMap((band) => [band.top, band.side])]

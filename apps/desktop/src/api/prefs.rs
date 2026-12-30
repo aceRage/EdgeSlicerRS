@@ -184,6 +184,12 @@ pub static GENERAL: [(&str, &[Pref]); 7] = [
                 default: "1.0",
                 under: None,
             },
+            flag(
+                "hide_other_plates_on_move",
+                "Hide other plates while moving",
+                "While the Move tool is open, show only the plate you are working on. The other plates and their objects come back when the Move tool closes, and a plate you drag onto reappears when you release.",
+                false,
+            ),
             Pref {
                 key: "preview_default_view_type",
                 label: "Default preview view type",

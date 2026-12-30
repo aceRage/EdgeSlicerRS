@@ -762,6 +762,17 @@
       return (object.part_list || []).length > 1;
     },
 
+    // "Hide other plates while moving", where there are others.
+    focusRow() {
+      const data = this.data();
+      if (!data || data.plates.length < 2) return [];
+      const key = 'hide_other_plates_on_move';
+      const box = el('input', { type: 'checkbox', checked: Prefs.flag(key) });
+      box.addEventListener('change', () => attempt(async () => { await Prefs.set(key, box.checked); this.stage.frame(); }));
+      const title = t('Show only the plate you are working on while the Move tool is open. The other plates and their objects come back when the Move tool closes, and a plate you drag an object onto reappears as soon as you release it.');
+      return [el('label', { className: 'edit-check', title }, box, ` ${t('Hide other plates while moving')}`)];
+    },
+
     setTool(tool) {
       if (tool && !this.usable(tool)) return;
       if (tool && this.arrangeOpen) this.closeArrangeMenu();
@@ -2230,7 +2241,7 @@
           ...row(t('Position'), object ? [0, 0, 0] : m.position, { unit: 'mm', key: object ? 'along' : 'position', tips: [null, null, drops ? DROP_WORDS.typed : null] }), el('span'));
         const drop = el('button', { type: 'button', className: 'small', textContent: t('Drop'), title: DROP_WORDS.drop, disabled: this.busy || !this.canDrop(chosen) });
         drop.addEventListener('click', () => this.dropDown(chosen));
-        foot = [el('div', { className: 'edit-drop' }, drop, ...(whole ? [el('label', { className: 'edit-check', title: DROP_WORDS.auto }, auto, ` ${t('Auto-Drop')}`)] : [])), GL.align.rows(this, chosen)];
+        foot = [el('div', { className: 'edit-drop' }, drop, ...(whole ? [el('label', { className: 'edit-check', title: DROP_WORDS.auto }, auto, ` ${t('Auto-Drop')}`)] : [])), ...this.focusRow(), GL.align.rows(this, chosen)];
       } else if (this.tool === 'rotate') {
         grid.append(el('span', { className: 'edit-label', textContent: t('World'), title: t('Coordinate system used for transform actions.') }), ...head.slice(1), el('span'),
           ...row(t('Relative'), this.fields.relative, { unit: '°', key: 'relative' }),

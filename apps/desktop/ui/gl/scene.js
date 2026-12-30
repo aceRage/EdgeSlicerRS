@@ -212,6 +212,10 @@
       // (GLCanvas3D.hpp `m_object_view_modes`); what is not in it is drawn
       // as ever. The stage gives the shown project's (stage.js `mine`).
       this.views = new Map();
+      // "Hide other plates while moving": the plates that are drawn, by
+      // their ids; null for all of them (GLCanvas3D.cpp
+      // `apply_plate_focus_hide`). A copy on no plate is always drawn.
+      this.only = null;
       // "Show Overhang": the angle automatic supports hold an object up
       // from, by its id; null where the highlight is off.
       this.overhangs = null;
@@ -467,7 +471,7 @@
         }
       }
       for (const plate of this.plates) {
-        if (!plate.box || (!all && plate !== shown)) continue;
+        if (!plate.box || (!all && plate !== shown) || this.away(plate.id)) continue;
         const selected = plate === shown;
         r.blend(true);
         if (!selected && !below) r.drawFlat(plate.fill, M.multiply(matrix, M.translation(0, 0, PLATE.ground)), PLATE.fill[mode]);
@@ -549,8 +553,8 @@
     // fall on the plates fill the picture.
     castShadows(frame) {
       if (!this.data) return null;
-      const casting = this.data.placings.filter((placing) => placing.printable && this.meshOf(placing.object));
-      const box = this.boxOf((placing) => placing.printable);
+      const casting = this.data.placings.filter((placing) => placing.printable && !this.away(placing.plate) && this.meshOf(placing.object));
+      const box = this.boxOf((placing) => placing.printable && !this.away(placing.plate));
       if (!box) return null;
       const v = frame.view;
       const own = [-0.4574957, 0.4574957, 0.7624929];
@@ -597,7 +601,12 @@
     // Those shadows on the plates.
     drawShadows(frame, shade) {
       const matrix = M.multiply(frame.projection, frame.view);
-      for (const plate of this.plates) if (plate.fill) this.renderer.drawShadow(plate.fill, matrix, PLATE.ground + 0.035, shade);
+      for (const plate of this.plates) if (plate.fill && !this.away(plate.id)) this.renderer.drawShadow(plate.fill, matrix, PLATE.ground + 0.035, shade);
+    }
+
+    // Whether a copy, a plate or a prime tower is left out for `only`.
+    away(plate) {
+      return Boolean(this.only) && plate !== null && plate !== undefined && !this.only.has(plate);
     }
 
     // On which plate a copy stands, and whether partly over its edge or too
@@ -613,7 +622,7 @@
       r.blend(pass === 1);
       this.data.placings.forEach((placing) => {
         const mesh = this.meshOf(placing.object);
-        if (!mesh) return;
+        if (!mesh || this.away(placing.plate)) return;
         // Only of a copy partly over its plate's edge or too high is what
         // reaches out darker (3DScene.cpp `partly_inside`): one wholly
         // beside the plates keeps its colours.
@@ -710,7 +719,7 @@
       r.blend(true);
       for (const placing of this.data.placings) {
         const mesh = this.meshOf(placing.object);
-        if (!mesh) continue;
+        if (!mesh || this.away(placing.plate)) continue;
         for (const piece of this.pieces(placing)) {
           if (piece.view === 'hidden' || (ghosts && piece.view !== 'ghost')) continue;
           r.drawMesh(mesh, frame, piece.matrix, { palette: this.palette, tint: placing.printable ? [0, 0, 0, -1] : UNPRINTABLE, range: piece.range, xray: true });
@@ -745,6 +754,7 @@
         const matrix = M.multiply(frame.projection, frame.view);
         const width = Math.min(Math.max(SUNK.width * zoom, 1.5), 12);
         for (const placing of this.data.placings) {
+          if (this.away(placing.plate)) continue;
           const moving = this.moving && this.moving.object === placing.object;
           if (!moving && !(placing.box && placing.box[0][2] < SUNK.under && placing.box[1][2] >= 0)) continue;
           const mesh = this.meshOf(placing.object);
@@ -877,7 +887,7 @@
         const matrix = M.multiply(projection, frame.view);
         if (plates) {
           this.plates.forEach((plate, index) => {
-            if (plate.fill) r.drawFlat(plate.fill, matrix, GL.Renderer.pickColour(0x800000 + index));
+            if (plate.fill && !this.away(plate.id)) r.drawFlat(plate.fill, matrix, GL.Renderer.pickColour(0x800000 + index));
           });
         }
         this.drawPicked(matrix);
@@ -894,7 +904,7 @@
       this.data.placings.forEach((placing, index) => {
         const mesh = this.meshOf(placing.object);
         if (this.isolated && placing.id !== this.isolated.copy) return;
-        if (!mesh) return;
+        if (!mesh || this.away(placing.plate)) return;
         // A click goes through what is a ghost or hidden.
         for (const piece of this.viewed(this.data.objects[placing.object]) ? this.pieces(placing) : [{ matrix: placing.matrix, view: 'normal' }]) {
           if (piece.view === 'normal') this.renderer.drawFlat(mesh, M.multiply(matrix, piece.matrix), GL.Renderer.pickColour(index + 1), undefined, piece.range || undefined);
