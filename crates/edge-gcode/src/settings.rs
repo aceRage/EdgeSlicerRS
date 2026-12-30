@@ -1441,7 +1441,7 @@ impl PrintSettings {
                 settings.text("gcode_flavor").unwrap_or("marlin")
             ));
         }
-        let scarf = Scarf::read(settings, &mut unsupported)?;
+        let scarf = Scarf::read(settings, index, &mut unsupported)?;
         // A share written as a percentage, such as "100%".
         let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
             match first_text(key) {

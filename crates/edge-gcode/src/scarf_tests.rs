@@ -1410,3 +1410,41 @@ fn settings_are_read_and_what_cannot_be_is_said_or_refused() {
         );
     }
 }
+
+/// Bambu Studio's scarf by filament: in the process's place unless the
+/// process has its own way, in the same terms.
+#[test]
+fn a_filament_of_bambu_studios_has_its_own_scarf() {
+    let read = |json: &str, filament: usize| {
+        let settings = Settings::from_json(json).unwrap();
+        Scarf::read(&settings, filament, &mut Vec::new()).unwrap()
+    };
+    let theirs = r#""filament_scarf_seam_type": ["none", "all", "external"],
+        "filament_scarf_height": ["5%", "0.05", "10%"], "filament_scarf_length": ["10", "14", "nil"],
+        "seam_slope_type": "external", "seam_slope_start_height": "20%",
+        "seam_slope_min_length": "30", "seam_slope_steps": "7""#;
+    let process = read(
+        &format!("{{{theirs}, \"override_filament_scarf_seam_setting\": \"1\"}}"),
+        1,
+    );
+    assert_eq!(process.kind, ScarfSeam::External);
+    assert_eq!(process.start_height, FloatOrPercent::Percent(20.0));
+    assert_eq!((process.min_length, process.steps), (30.0, 7));
+    for by_filament in ["", ", \"override_filament_scarf_seam_setting\": \"0\""] {
+        let read = |filament| read(&format!("{{{theirs}{by_filament}}}"), filament);
+        assert_eq!(read(0), process, "one that asks for none");
+        let all = Scarf {
+            kind: ScarfSeam::All,
+            start_height: FloatOrPercent::Value(0.05),
+            min_length: 14.0,
+            ..process
+        };
+        assert_eq!(read(1), all);
+        let external = Scarf {
+            start_height: FloatOrPercent::Percent(10.0),
+            ..process
+        };
+        assert_eq!(read(2), external);
+        assert_eq!(read(5), process, "past the list the first counts");
+    }
+}

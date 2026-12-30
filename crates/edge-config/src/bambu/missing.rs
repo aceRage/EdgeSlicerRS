@@ -16,8 +16,14 @@ struct Missing {
     /// Its value where the project asks for nothing (Bambu Studio's
     /// default).
     usual: &'static str,
-    /// Another setting, and the value of it at which this one matters.
-    with: Option<(&'static str, &'static str)>,
+    /// The value at which Bambu Studio prints as this engine does anyway,
+    /// where that is another.
+    ours: Option<&'static str>,
+    /// Other settings, and the value of each at which this one matters: one
+    /// of them is enough. None for one that always does.
+    with: &'static [(&'static str, &'static str)],
+    /// Other settings, and the value of each at which this one does not.
+    unless: &'static [(&'static str, &'static str)],
     /// Whether it matters only with more than one filament.
     many: bool,
     /// Those that say more of it, and nothing without it: said with it.
@@ -36,7 +42,9 @@ const fn covering(
     Missing {
         key,
         usual,
-        with: None,
+        ours: None,
+        with: &[],
+        unless: &[],
         many: false,
         covers,
     }
@@ -44,12 +52,6 @@ const fn covering(
 
 const MISSING: &[Missing] = &[
     missing("avoid_crossing_wall_includes_support", "0"),
-    // The bed's temperature with several filaments: the first one's, as
-    // here, or the hottest one's.
-    Missing {
-        many: true,
-        ..missing("bed_temperature_formula", "by_first_filament")
-    },
     covering(
         "conformal_infill",
         "0",
@@ -66,11 +68,6 @@ const MISSING: &[Missing] = &[
         "cooling_slowdown_logic",
         "uniform_cooling",
         &["cooling_perimeter_transition_distance"],
-    ),
-    covering(
-        "detect_floating_vertical_shell",
-        "1",
-        &["vertical_shell_speed"],
     ),
     missing("embedding_wall_into_infill", "0"),
     covering(
@@ -95,31 +92,40 @@ const MISSING: &[Missing] = &[
             "filament_mixed_sublayer_ratios",
         ],
     ),
-    // A scarf seam a filament asks for, unless the process has its own way.
+    // The inner wall cut back at the scarf seam a filament asks for, unless
+    // the process has its own way: `seam_slope_gap` by filament.
     Missing {
-        with: Some(("override_filament_scarf_seam_setting", "0")),
-        ..covering(
-            "filament_scarf_seam_type",
-            "none",
-            &[
-                "filament_scarf_gap",
-                "filament_scarf_height",
-                "filament_scarf_length",
-                "override_filament_scarf_seam_setting",
-            ],
-        )
+        unless: &[
+            ("filament_scarf_seam_type", "none"),
+            ("override_filament_scarf_seam_setting", "1"),
+        ],
+        ..missing("filament_scarf_gap", "0")
     },
     missing("filament_velocity_adaptation_factor", "1"),
     missing("first_x_layer_part_fan_speed", "0"),
     missing("infill_rotate_step", "0"),
     missing("modifier_ignore_infill", "0"),
-    missing("monotonic_travel_into_wall", "45%"),
+    // How far the nozzle goes on into the wall at the end of a line, laying
+    // nothing, in that pattern alone. At 0 it turns where the line ends.
+    Missing {
+        ours: Some("0"),
+        with: &[
+            ("top_surface_pattern", "monotonicline"),
+            ("bottom_surface_pattern", "monotonicline"),
+        ],
+        ..missing("monotonic_travel_into_wall", "45%")
+    },
     covering(
         "multi_nozzle_diameter_mode",
         "0",
         &["filament_diameter_map", "printer_nozzle_diameter_mode"],
     ),
-    missing("overhang_threshold_participating_cooling", "95%"),
+    // Up to how much a wall may hang out and still be slowed for a short
+    // layer. All of a layer's lines are here, which is 100%.
+    Missing {
+        ours: Some("100%"),
+        ..missing("overhang_threshold_participating_cooling", "95%")
+    },
     covering(
         "periodic_modifier",
         "0",
@@ -132,16 +138,6 @@ const MISSING: &[Missing] = &[
     missing("prime_tower_ramming_line_width", "0"),
     missing("print_in_clockwise", "0"),
     missing("seam_slope_gap", "0"),
-    // Object by object only.
-    Missing {
-        with: Some(("print_sequence", "by object")),
-        ..missing("skirt_per_object", "1")
-    },
-    covering(
-        "smooth_speed_discontinuity_area",
-        "1",
-        &["smooth_coefficient"],
-    ),
     // `undertop_surface_pattern` here, which the reference has found to be
     // the same but does not read it as (Format/BambuUiKeys.cpp
     // `inferred_equivalents`).
@@ -152,11 +148,34 @@ const MISSING: &[Missing] = &[
     missing("z_direction_outwall_speed_continuous", "0"),
 ];
 
-/// Settings only Bambu Studio has that this engine follows all the same,
-/// beyond the reference. They have no place among our settings: a project
-/// or a preset of Bambu Studio's brings them, and takes them along when it
-/// is exported again.
-const FOLLOWED: &[&str] = &["seam_placement_away_from_overhangs"];
+/// Settings only Bambu Studio has that a project loses nothing by here, and
+/// that go with it all the same when it is exported again. They have no
+/// place among our settings: a project or a preset of Bambu Studio's brings
+/// them.
+const FOLLOWED: &[&str] = &[
+    // Followed beyond the reference (`edge_gcode`'s seam_plan.rs).
+    "seam_placement_away_from_overhangs",
+    // Our `seam_slope_type`, `seam_slope_start_height` and
+    // `seam_slope_min_length` by filament, unless the process has its own way
+    // (`edge_gcode`'s scarf.rs).
+    "filament_scarf_height",
+    "filament_scarf_length",
+    "filament_scarf_seam_type",
+    "override_filament_scarf_seam_setting",
+    // "by_highest_temp" is what the bed is heated by here whatever this says,
+    // as in the reference (GCode.cpp `get_bed_temperature_max`).
+    "bed_temperature_formula",
+    // Each is on where a project asks for nothing, and set otherwise turns
+    // off something of Bambu Studio's own that is not done here to begin
+    // with: a wall over air found and laid slower, an outer wall's change of
+    // speed drawn out, and a skirt round each object printing object by
+    // object, for which `skirt_type` here is "perobject".
+    "detect_floating_vertical_shell",
+    "vertical_shell_speed",
+    "smooth_speed_discontinuity_area",
+    "smooth_coefficient",
+    "skirt_per_object",
+];
 
 /// Whether `key` is one of the settings only Bambu Studio has that say
 /// something of the print, followed here or not.
@@ -196,16 +215,23 @@ pub fn without_counterpart(settings: &Settings, printing: usize) -> Vec<String> 
         .collect();
     let on = |missing: &Missing| -> Option<String> {
         let value = settings.unnoted(missing.key)?;
-        let matters = missing.with.is_none_or(|(other, at)| {
-            settings
-                .unnoted(other)
-                .is_some_and(|value| texts(value).iter().any(|text| alike(text, at)))
-        });
+        let entries = |key: &str| settings.unnoted(key).map(texts);
+        let matters = (missing.with.is_empty()
+            || missing.with.iter().any(|(other, at)| {
+                entries(other).is_some_and(|value| value.iter().any(|text| alike(text, at)))
+            }))
+            && !missing.unless.iter().any(|(other, at)| {
+                entries(other).is_some_and(|value| value.iter().all(|text| alike(text, at)))
+            });
         if !matters || (missing.many && printing < 2) {
             return None;
         }
         (texts(value).iter())
-            .find(|text| !matches!(text.as_str(), "" | "nil") && !alike(text, missing.usual))
+            .find(|text| {
+                !matches!(text.as_str(), "" | "nil")
+                    && !alike(text, missing.usual)
+                    && !missing.ours.is_some_and(|ours| alike(text, ours))
+            })
             .map(|text| format!("{} \"{text}\"", missing.key))
     };
     let only: Vec<String> = MISSING.iter().filter_map(on).collect();

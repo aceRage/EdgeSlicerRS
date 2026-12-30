@@ -546,3 +546,47 @@ fn what_only_bambu_studio_has_goes_back_with_the_project() {
         Some("not apply")
     );
 }
+
+/// What only Bambu Studio has is said where it asks for something this
+/// engine does not do, and not where it asks for what is done here anyway
+/// or by a setting of ours.
+#[test]
+fn what_only_bambu_studio_has_is_said_where_it_is_not_done() {
+    for quiet in [
+        r#"{"seam_placement_away_from_overhangs": "1"}"#,
+        r#"{"monotonic_travel_into_wall": "0%", "top_surface_pattern": "monotonicline"}"#,
+        r#"{"monotonic_travel_into_wall": "100%", "top_surface_pattern": "monotonic",
+            "bottom_surface_pattern": "monotonic"}"#,
+        r#"{"bed_temperature_formula": "by_highest_temp"}"#,
+        r#"{"overhang_threshold_participating_cooling": ["95%", "100%"]}"#,
+        r#"{"filament_scarf_seam_type": ["all"], "filament_scarf_height": ["10%"],
+            "filament_scarf_gap": ["0%"], "override_filament_scarf_seam_setting": "0"}"#,
+        r#"{"filament_scarf_seam_type": ["none"], "filament_scarf_gap": ["5%"]}"#,
+        r#"{"filament_scarf_seam_type": ["all"], "filament_scarf_gap": ["5%"],
+            "override_filament_scarf_seam_setting": "1"}"#,
+        r#"{"skirt_per_object": "0", "print_sequence": "by object"}"#,
+        r#"{"detect_floating_vertical_shell": "0", "smooth_speed_discontinuity_area": "0"}"#,
+    ] {
+        let said = bambu::without_counterpart(&read(quiet), 2);
+        assert!(said.is_empty(), "{quiet}: {said:?}");
+    }
+    for (json, named) in [
+        (
+            r#"{"monotonic_travel_into_wall": "100%", "bottom_surface_pattern": "monotonicline"}"#,
+            "monotonic_travel_into_wall \"100%\"",
+        ),
+        (
+            r#"{"overhang_threshold_participating_cooling": ["100%", "50%"]}"#,
+            "overhang_threshold_participating_cooling \"50%\"",
+        ),
+        (
+            r#"{"filament_scarf_seam_type": ["none", "all"], "filament_scarf_gap": ["0", "5%"]}"#,
+            "filament_scarf_gap \"5%\"",
+        ),
+        (r#"{"print_in_clockwise": "1"}"#, "print_in_clockwise \"1\""),
+    ] {
+        let said = bambu::without_counterpart(&read(json), 2);
+        assert_eq!(said.len(), 1, "{json}: {said:?}");
+        assert!(said[0].ends_with(named), "{said:?}");
+    }
+}
