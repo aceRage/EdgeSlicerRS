@@ -22,6 +22,7 @@ mod bake;
 mod bambu_account;
 mod bambu_ams;
 mod bambu_lan;
+mod bambu_store;
 mod bringing;
 mod calib;
 mod clearances;
@@ -1846,6 +1847,7 @@ impl Session {
             }
             name if print_history::JSON.contains(&name) => self.print_history_json(name, args),
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
+            name if bambu_store::JSON.contains(&name) => self.bambu_store_json(name, args),
             name if bambu_account::JSON.contains(&name) => self.bambu_account_json(name, args),
             name if snapmaker_account::JSON.contains(&name) => {
                 self.snapmaker_account_json(name, args)

@@ -56,7 +56,7 @@ pub(super) const JSON: [&str; 14] = [
 ];
 
 /// Sends under way.
-type Task = (Arc<Mutex<Progress>>, Arc<AtomicBool>);
+pub(super) type Task = (Arc<Mutex<Progress>>, Arc<AtomicBool>);
 
 /// What the session keeps for Bambu Lab printers.
 pub(super) struct Bambu {
@@ -64,8 +64,8 @@ pub(super) struct Bambu {
     pub(super) kept: Mutex<Kept>,
     /// The Bambu Lab account's sign-in (bambu_account.rs).
     pub(super) account: Mutex<super::bambu_account::AccountState>,
-    tasks: Mutex<HashMap<u64, Task>>,
-    next_task: AtomicU64,
+    pub(super) tasks: Mutex<HashMap<u64, Task>>,
+    pub(super) next_task: AtomicU64,
     /// What the send dialog last asked a printer of its nozzles.
     asked: Mutex<Option<Asked>>,
     /// The printers on the local network.
@@ -210,15 +210,19 @@ fn bed_gcode(bed: &str) -> &'static str {
 
 /// The dialog's state: `PrintDialogStatus`, its message, whether it is a
 /// warning, whether "Send" is on.
-struct Status {
+pub(super) struct Status {
     key: &'static str,
-    message: String,
+    pub(super) message: String,
     warning: bool,
-    can_send: bool,
+    pub(super) can_send: bool,
 }
 
 impl Status {
-    fn new(key: &'static str, message: String, warning: bool, can_send: bool) -> Self {
+    pub(super) fn json(&self) -> Value {
+        json!({ "key": self.key, "message": self.message, "warning": self.warning, "can_send": self.can_send })
+    }
+
+    pub(super) fn new(key: &'static str, message: String, warning: bool, can_send: bool) -> Self {
         Status {
             key,
             message,
@@ -226,6 +230,22 @@ impl Status {
             can_send,
         }
     }
+}
+
+/// A folder of its own for the files of one send, made.
+pub(super) fn bambu_folder() -> Result<std::path::PathBuf, String> {
+    static FOLDERS: AtomicU64 = AtomicU64::new(1);
+    let folder = std::env::temp_dir()
+        .join("EdgeSlicerRS")
+        .join("ultranet")
+        .join(format!(
+            "{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::SeqCst)
+        ));
+    std::fs::create_dir_all(&folder)
+        .map_err(|_| tr("Abnormal print file data. Please slice again"))?;
+    Ok(folder)
 }
 
 /// The plate as the dialog reads it.
@@ -857,7 +877,7 @@ impl Session {
 
     /// Dials the printer (`MachineObject::connect`), starting the bridge if
     /// need be; answers as `bambu_state`.
-    fn bambu_connect(&self, args: &Value) -> Result<Value, String> {
+    pub(super) fn bambu_connect(&self, args: &Value) -> Result<Value, String> {
         self.bambu_moved();
         let printer = self.bambu_printer(args)?;
         let Some(code) = self.bambu_code(&printer.dev_id)? else {
@@ -1241,6 +1261,69 @@ impl Session {
         }
     }
 
+    /// What is said while the printer has not said how it stands (no
+    /// bridge, no session, no report yet); none once it has.
+    pub(super) fn bambu_reading(&self, remote: &Remote) -> Option<Status> {
+        match self.bambu.client.state() {
+            State::Running => {}
+            State::Idle => {
+                return Some(Status::new(
+                    "reading",
+                    tr("Synchronizing device information"),
+                    false,
+                    false,
+                ));
+            }
+            _ => {
+                return Some(Status::new(
+                    "bridge",
+                    self.bridge_json()["said"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    true,
+                    false,
+                ));
+            }
+        }
+        match &remote.session {
+            Link::Connected => {}
+            Link::Failed(_) if remote.refused => {
+                return Some(Status::new(
+                    "refused",
+                    tr("The printer refused the access code. Re-enter it"),
+                    true,
+                    false,
+                ));
+            }
+            Link::Failed(_) | Link::Lost => {
+                return Some(Status::new(
+                    "timeout",
+                    tr("Synchronizing device information time out"),
+                    true,
+                    false,
+                ));
+            }
+            Link::Idle | Link::Connecting => {
+                return Some(Status::new(
+                    "reading",
+                    tr("Synchronizing device information"),
+                    false,
+                    false,
+                ));
+            }
+        }
+        if !remote.machine.ready() {
+            return Some(Status::new(
+                "reading",
+                tr("Synchronizing device information"),
+                false,
+                false,
+            ));
+        }
+        None
+    }
+
     /// `update_show_status`, for a printer in LAN mode with one extruder.
     fn bambu_status(
         &self,
@@ -1251,7 +1334,6 @@ impl Session {
         timelapse: bool,
         (mapped, valid): (&[Mapped], bool),
     ) -> Status {
-        let client = &self.bambu.client;
         let plate = match plate {
             Some(plate) => plate,
             None => {
@@ -1263,64 +1345,10 @@ impl Session {
                 );
             }
         };
-        match client.state() {
-            State::Running => {}
-            State::Idle => {
-                return Status::new(
-                    "reading",
-                    tr("Synchronizing device information"),
-                    false,
-                    false,
-                );
-            }
-            _ => {
-                return Status::new(
-                    "bridge",
-                    self.bridge_json()["said"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    true,
-                    false,
-                );
-            }
-        }
-        match &remote.session {
-            Link::Connected => {}
-            Link::Failed(_) if remote.refused => {
-                return Status::new(
-                    "refused",
-                    tr("The printer refused the access code. Re-enter it"),
-                    true,
-                    false,
-                );
-            }
-            Link::Failed(_) | Link::Lost => {
-                return Status::new(
-                    "timeout",
-                    tr("Synchronizing device information time out"),
-                    true,
-                    false,
-                );
-            }
-            Link::Idle | Link::Connecting => {
-                return Status::new(
-                    "reading",
-                    tr("Synchronizing device information"),
-                    false,
-                    false,
-                );
-            }
+        if let Some(reading) = self.bambu_reading(remote) {
+            return reading;
         }
         let m = &remote.machine;
-        if !m.ready() {
-            return Status::new(
-                "reading",
-                tr("Synchronizing device information"),
-                false,
-                false,
-            );
-        }
         // `is_blocking_printing`: the file's model against the printer's.
         let models = self.bambu_models();
         if let Some(profile) = &plate.model_id
@@ -1568,7 +1596,7 @@ impl Session {
                 "nozzle_offset_cali": { "shown": machine.is_two(), "value": on(options.nozzle_offset_cali) },
                 "use_ams": { "shown": machine.has_ams() && !machine.is_rack() && !machine.is_two(), "value": use_ams },
             },
-            "status": { "key": status.key, "message": status.message, "warning": status.warning, "can_send": status.can_send },
+            "status": status.json(),
             "note": note,
             "unslotted": unslotted,
             "arrange": arrange,
@@ -1577,7 +1605,7 @@ impl Session {
     }
 
     /// The project's printer is Bambu Lab's.
-    fn bambu_project(&self, args: &Value) -> Result<(), String> {
+    pub(super) fn bambu_project(&self, args: &Value) -> Result<(), String> {
         let bambu = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
@@ -1903,18 +1931,7 @@ impl Session {
         })?;
         // The sliced file, as "Export plate sliced file" writes it.
         let task = self.bambu.next_task.fetch_add(1, Ordering::SeqCst);
-        // A folder of its own for each send of this process.
-        static FOLDERS: AtomicU64 = AtomicU64::new(1);
-        let folder = std::env::temp_dir()
-            .join("EdgeSlicerRS")
-            .join("ultranet")
-            .join(format!(
-                "{}-{}",
-                std::process::id(),
-                FOLDERS.fetch_add(1, Ordering::SeqCst)
-            ));
-        std::fs::create_dir_all(&folder)
-            .map_err(|_| tr("Abnormal print file data. Please slice again"))?;
+        let folder = bambu_folder()?;
         let ready = self.sliced_project(args, false)?;
         let project_name: String = {
             let (file, name, _) = ready.naming();
@@ -2108,7 +2125,7 @@ impl Session {
 
 #[cfg(test)]
 #[path = "bambu_lan_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "bambu_rack_tests.rs"]

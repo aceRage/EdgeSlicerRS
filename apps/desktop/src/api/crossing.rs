@@ -19,11 +19,12 @@ use super::i18n::tr;
 use super::{Done, Session, lock, slot};
 
 /// The calls a slice leaves the app by.
-const WAYS_OUT: [&str; 6] = [
+const WAYS_OUT: [&str; 7] = [
     "export",
     "export_sliced",
     "bambu_connect_send",
     "bambu_send",
+    "bambu_store",
     "multiace_review",
     "print_send",
 ];

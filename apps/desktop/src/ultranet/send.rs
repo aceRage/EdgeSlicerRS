@@ -52,6 +52,17 @@ pub struct Plan {
     pub file: PathBuf,
 }
 
+impl Plan {
+    /// `PrintParams` whole.
+    fn with_code(&self) -> Value {
+        let mut params = self.params.clone();
+        params["password"] = json!(self.code);
+        params["dev_ip"] = json!(self.ip);
+        params["username"] = json!("bblp");
+        params
+    }
+}
+
 /// `BambuLanFailure` (BambuSendDiagnosis.cpp l.135).
 fn classify(code: i64, detail: &str, refused: bool) -> &'static str {
     if refused {
@@ -120,12 +131,30 @@ pub fn failure_text(
     refused: bool,
     failure: Option<Failure>,
 ) -> (String, String) {
+    let (headline, more) = cause_text(code, detail, refused, failure);
+    let more = format!(
+        "{more} {}",
+        tr(
+            "(There is no Bambu cloud fallback: EdgeSlicer's network plug-in prints over the local network only.)"
+        )
+    );
+    (headline, more.trim().to_owned())
+}
+
+/// The same without what is said of the cloud: a file put on the card
+/// alone never goes by it.
+fn cause_text(
+    code: i64,
+    detail: &str,
+    refused: bool,
+    failure: Option<Failure>,
+) -> (String, String) {
     let with = |text: &str| tr(text).replace("%1%", &code.to_string());
     let class = match failure {
         Some(failure) if !refused => proven(failure),
         _ => classify(code, detail, refused),
     };
-    let (headline, more) = match class {
+    match class {
         "connect" => (
             with("LAN send failed: could not connect to the printer (error %1%)."),
             tr(
@@ -184,14 +213,97 @@ pub fn failure_text(
                 tr("The network plug-in reported: %1%").replace("%1%", detail)
             },
         ),
+    }
+}
+
+/// The progress a stage of [`store`] stands for (SendJob.cpp
+/// `StagePercentPoint`).
+const STORE_PERCENT: [i64; 7] = [20, 30, 99, 99, 99, 100, 100];
+
+/// Puts `plan`'s file on the printer's card and starts nothing
+/// (`SendJob::process` over LAN), telling `progress` as it goes, until it
+/// ends. `sent` is called once, when the file is there.
+pub fn store(
+    client: &Client,
+    plan: Plan,
+    progress: &Arc<Mutex<Progress>>,
+    cancel: &Arc<AtomicBool>,
+    sent: impl FnOnce(),
+) {
+    let set = |update: &dyn Fn(&mut Progress)| {
+        update(&mut progress.lock().unwrap_or_else(|poison| poison.into_inner()));
     };
-    let more = format!(
-        "{more} {}",
-        tr(
-            "(There is no Bambu cloud fallback: EdgeSlicer's network plug-in prints over the local network only.)"
+    let over_lan = tr("Sending G-code file over LAN");
+    set(&|p| (p.percent, p.message) = (10, over_lan.clone()));
+    let mut said = String::new();
+    let result = client
+        .start_job(
+            "start_send_gcode_to_sdcard",
+            json!({ "params": plan.with_code(), "wait": false }),
         )
-    );
-    (headline, more.trim().to_owned())
+        .and_then(|job| {
+            client.wait_job(
+                job,
+                |stage, code, info| {
+                    if !(0..=100).contains(&code) || stage == 7 {
+                        if !info.is_empty() {
+                            said = info.to_owned();
+                        }
+                        return;
+                    }
+                    let at = STORE_PERCENT.get(stage as usize).copied().unwrap_or(10);
+                    let (percent, message) = match stage {
+                        1 => (
+                            at + (STORE_PERCENT[2] - at) * code / 100,
+                            match info {
+                                "" => over_lan.clone(),
+                                info => format!("{over_lan}({info})"),
+                            },
+                        ),
+                        _ => (at, over_lan.clone()),
+                    };
+                    set(&|p| (p.percent, p.message) = (percent, message.clone()));
+                },
+                || cancel.load(Ordering::SeqCst),
+            )
+        });
+    let _ = std::fs::remove_file(&plan.file);
+    let (headline, detail, code, failure) = match result {
+        Ok(Ended { ret: 0, .. }) => {
+            sent();
+            set(&|p| {
+                (p.percent, p.done, p.ok) = (100, true, true);
+                p.message = tr("Successfully sent. Close current page in %s s").replace("%s", "3");
+            });
+            return;
+        }
+        Ok(Ended { ret: -18, .. }) => (tr("Task canceled."), String::new(), -18, None),
+        Ok(Ended { ret, failure }) => {
+            let said = client.scrub(&said);
+            // `bambu_upload_error_is_storage`.
+            let low = said.to_lowercase();
+            let (headline, detail) =
+                if low.contains("stor rejected") || low.contains("could not create file") {
+                    (
+                        tr("Printer storage unavailable: insert a USB drive or check free space."),
+                        tr("Printer reply: %1%").replace("%1%", &said),
+                    )
+                } else {
+                    cause_text(ret, &said, false, failure)
+                };
+            // Where the bridge does not prove why, the code may be it.
+            set(&|p| p.ask_code = failure.is_none());
+            (headline, detail, ret, failure)
+        }
+        Err(why) => (why, String::new(), -1, None),
+    };
+    set(&|p| {
+        (p.percent, p.done, p.ok, p.code) = (-1, true, false, code);
+        p.message = headline.clone();
+        p.error = Some(headline.clone());
+        p.detail = (!detail.is_empty()).then(|| detail.clone());
+        p.refused = failure == Some(Failure::AccessCode);
+    });
 }
 
 /// The progress a stage stands for (`StagePercentPoint`).
@@ -242,10 +354,7 @@ pub fn run(
         finish(&plan);
         return;
     }
-    let mut params = plan.params.clone();
-    params["password"] = json!(plan.code);
-    params["dev_ip"] = json!(plan.ip);
-    params["username"] = json!("bblp");
+    let params = plan.with_code();
     // The access-code check: a small upload to the printer's card.
     if let Some(verify) = &plan.verify {
         let mut check = params.clone();

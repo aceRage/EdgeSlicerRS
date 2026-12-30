@@ -1308,7 +1308,7 @@ function showButtons() {
   // "Export all sliced file": every plate that holds something sliced
   // (`can_export_all_gcode`).
   const allSliced = Boolean(project) && plates.length > 0 && plates.every((plate) => isSliced(project, plate));
-  const ready = Boolean(project && onPlater() && !busy && (action === 'all_sliced' ? allSliced : project.sliced && !failed));
+  const ready = Boolean(project && onPlater() && !busy && (/all/.test(action) ? allSliced : project.sliced && !failed));
   $('export').textContent = t(PRINT_ACTIONS[action] || 'Export G-code file');
   $('export').disabled = !ready;
   $('export').title = sending && hostsState.info ? `Send the plate to ${hostsState.info.target || hostsState.info.printer}` : '';
@@ -1369,6 +1369,10 @@ $('export').addEventListener('click', () => attempt(async () => {
   }
   if (action === 'bambu_print') {
     await openBambuSend();
+    return;
+  }
+  if (action === 'bambu_store' || action === 'bambu_store_all') {
+    await BambuStore.open(action === 'bambu_store_all');
     return;
   }
   if (action === 'sliced' || action === 'all_sliced') {

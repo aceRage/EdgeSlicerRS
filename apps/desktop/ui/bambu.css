@@ -59,6 +59,9 @@ button.icon.bambu-edit { right: calc(var(--space-1) + 24px); }
 #bambu-add-result.error { color: var(--danger); }
 
 dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
+.bambu-send .bambu-head { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); }
+.bambu-head > label { flex: 0 0 72px; margin: 0; }
+.bambu-head > select, .bambu-head > input { flex: 1; min-width: 0; }
 .bambu-filaments { display: flex; flex-direction: column; gap: var(--space-2); }
 .bambu-filament { display: flex; align-items: center; gap: var(--space-2); }
 .bambu-filament .swatch { width: 14px; height: 14px; }
@@ -67,7 +70,9 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 #bambu-send-status, #bambu-send-note, #bambu-send-slots { margin: 0; }
 #bambu-send-status.warn, #bambu-send-note.warn, #bambu-send-slots { color: var(--warn); }
 #bambu-send-slots { white-space: pre-line; }
-#bambu-send-status.error, #bambu-send-message.error { color: var(--danger); }
+#bambu-store-status, #bambu-store-message { margin: 0; }
+#bambu-store-status.warn { color: var(--warn); }
+#bambu-store-status.error, #bambu-store-message.error, #bambu-send-status.error, #bambu-send-message.error { color: var(--danger); }
 .bambu-sending { display: flex; flex-direction: column; gap: var(--space-1); }
 .bambu-sending[hidden] { display: none; }
 .bambu-sending .queue-bar, .bambu-progress .queue-bar { flex: none; height: 6px; }
