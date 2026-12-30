@@ -174,7 +174,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 .fit-results { flex: 1 1 100%; display: flex; flex-direction: column; gap: var(--space-1); min-height: 20px; }
 .fit-results.stale { opacity: 0.55; }
 .fit-result { margin: 0; color: var(--text-1); font-weight: 600; }
-.fit-list { max-height: 190px; overflow: auto; border: 1px solid var(--line-1); border-radius: var(--radius-m); background: var(--surface-well); }
+.fit-list { max-height: 220px; overflow: auto; border: 1px solid var(--line-1); border-radius: var(--radius-m); background: var(--surface-well); }
 .fit-parts { width: 100%; border-collapse: collapse; font: var(--size-small) var(--font-mono); color: var(--text-2); }
 .fit-parts tr { cursor: pointer; }
 .fit-parts tr:hover, .fit-parts tr:focus-visible { background: var(--fill-hover); }

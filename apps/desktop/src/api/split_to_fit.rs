@@ -899,6 +899,13 @@ impl Session {
             choice.lay_flat,
             &watch,
         );
+        // Arranging is part of it: called off then, nothing is done either.
+        let arranged = match (&bed, &done) {
+            (Some(bed), Ok(Some(done))) if !cancel.load(Ordering::Relaxed) => {
+                Some(model.arrange_split(bed, Some(&settings), &arrange, done, choice.loose_apart))
+            }
+            _ => None,
+        };
         self.mesh_ended(id, &cancel)?;
         let done = done
             .map_err(|error| {
@@ -950,10 +957,8 @@ impl Session {
             note.push('\n');
             note.push_str(&warning_text(warning, &held.plan));
         }
-        if let Some(bed) = &bed {
-            let arranged = model
-                .arrange_split(bed, Some(&settings), &arrange, &done, choice.loose_apart)
-                .map_err(|error| error.to_string())?;
+        if let Some(arranged) = arranged {
+            let arranged = arranged.map_err(|error| error.to_string())?;
             let names = [
                 tr("parts"),
                 tr("loose parts"),
