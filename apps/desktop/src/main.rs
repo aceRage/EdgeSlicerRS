@@ -160,6 +160,11 @@ fn pick(
             .add_filter("SVG files", &["svg"])
             .set_file_name(suggested.unwrap_or_else(|| "drawing.svg".into()))
             .blocking_save_file(),
+        "dxf_save" => dialog
+            .set_title("Export DXF file:")
+            .add_filter("DXF files", &["dxf"])
+            .set_file_name(suggested.unwrap_or_else(|| "image.dxf".into()))
+            .blocking_save_file(),
         "folder" | "stl_folder" | "preset_folder" => dialog.blocking_pick_folder(),
         "gcode" => dialog
             .add_filter("G-code", &["gcode"])

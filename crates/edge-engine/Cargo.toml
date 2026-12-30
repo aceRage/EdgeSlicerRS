@@ -27,6 +27,7 @@ edge-slice.workspace = true
 edge-step.workspace = true
 edge-support.workspace = true
 edge-measure.workspace = true
+edge-outline.workspace = true
 edge-svg.workspace = true
 edge-text.workspace = true
 edge-edit.workspace = true

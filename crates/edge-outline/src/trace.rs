@@ -4,9 +4,8 @@
 //! [`crate::palette`]. Each level is smoothed, its outline found between
 //! the points, cleaned of specks and simplified.
 //!
-//! Left out, as only the C++'s "Add image" dialog (a picture as SVG parts)
-//! needs them: the level written as an SVG file with its settings in it,
-//! and the depth of each level.
+//! The levels as drawings with the settings in them, and how far each is
+//! raised, are [`crate::levels`]'.
 
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM};
 
@@ -86,7 +85,7 @@ impl Default for Params {
 }
 
 impl Params {
-    fn within_limits(&self) -> Self {
+    pub(crate) fn within_limits(&self) -> Self {
         let number = |v: f64, low: f64, high: f64, otherwise: f64| {
             if v.is_finite() {
                 v.clamp(low, high)
@@ -137,6 +136,7 @@ struct Field {
     values: Vec<f32>,
 }
 
+const TOO_DETAILED_FOR_A_PART: &str = "The trace is too detailed for an SVG part. Raise the smoothing, the simplification or remove specks, or lower the resolution.";
 const TOO_DETAILED: &str = "The image is too detailed (noise or a photo?). Raise the smoothing, remove specks or use fewer colours.";
 
 pub fn trace(picture: &Picture, params: &Params) -> Result<Traced, OutlineError> {
@@ -272,7 +272,7 @@ pub fn trace(picture: &Picture, params: &Params) -> Result<Traced, OutlineError>
             corners += ring.points.len();
         }
         if outlines > MAX_OUTLINES || 3 * corners + 4 * outlines > MAX_CORNERS {
-            return Err(OutlineError::said(TOO_DETAILED));
+            return Err(OutlineError::said(TOO_DETAILED_FOR_A_PART));
         }
     }
     if p.colours > 1 && out.colours_found > out.levels.len() {
@@ -310,7 +310,10 @@ fn mean(work: &Picture, values: &[f32], at: f32) -> [u8; 3] {
 }
 
 /// The brightness that tells dark from light best (`otsu_threshold`:
-/// OpenCV's THRESH_OTSU, on the picture laid on white).
+/// OpenCV's THRESH_OTSU, on the picture laid on white). In the middle of the
+/// brightnesses no point has above it: at the lower end of them, where the
+/// reference leaves it, a drawing of plain black on white is not found, as
+/// its black is just what the threshold asks for.
 fn otsu(picture: &Picture) -> u8 {
     let mut counts = [0u32; 256];
     for point in picture.points() {
@@ -340,7 +343,8 @@ fn otsu(picture: &Picture) -> u8 {
             best = (i, between);
         }
     }
-    best.0 as u8
+    let next = (best.0 + 1..256).find(|i| counts[*i] > 0);
+    ((best.0 + next.map_or(best.0, |next| next - 1)) / 2) as u8
 }
 
 /// The colour most of the picture's border has.

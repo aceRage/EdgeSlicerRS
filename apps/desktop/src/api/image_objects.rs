@@ -45,7 +45,7 @@ pub(super) const BYTES: [&str; 1] = ["image_object_meshes"];
 
 /// The longest side traced as the settings are changed, and for the object
 /// (`I2O_PREVIEW_SIDE`, `I2O_FINAL_SIDE`).
-const SHOWN_SIDE: usize = 480;
+pub(super) const SHOWN_SIDE: usize = 480;
 const MADE_SIDE: usize = 1536;
 /// The small copy a project keeps (`encode_trace_source`).
 const KEPT_SIDE: usize = 1024;
@@ -54,27 +54,46 @@ const KEPT_BYTES: usize = 1 << 20;
 const GAP: f32 = 8.0;
 /// A filament this near a colour is used for it, instead of a new one
 /// (`IMAGE_TRACE_REUSE_DELTA_E`).
-const REUSED: f64 = 8.0;
+pub(super) const REUSED: f64 = 8.0;
 
-/// The last picture opened.
+/// The last picture opened, here or by "Trace to shapes"
+/// ([`super::image_trace`]).
 #[derive(Default)]
 pub(super) struct Last(Mutex<Option<Arc<Source>>>);
 
-struct Source {
+pub(super) struct Source {
     id: u64,
-    picture: Picture,
+    pub(super) picture: Picture,
     /// Made smaller, for the drawing beside the settings.
-    shown: Picture,
-    kept: Arc<Vec<u8>>,
+    pub(super) shown: Picture,
+    pub(super) kept: Arc<Vec<u8>>,
     /// Its file's name without the ending.
-    name: String,
+    pub(super) name: String,
 }
 
-fn words(said: &Said) -> String {
+/// The picture a call carries, its small copy of at most so many `bytes` and
+/// its file's name without the ending.
+pub(super) fn picture_of(
+    args: &Value,
+    bytes: usize,
+) -> Result<(Picture, Arc<Vec<u8>>, String), String> {
+    let (data, file) = file_of(args)?;
+    let picture = Picture::read(&data).map_err(|error| {
+        fill(
+            &tr("Image \"%1%\" can not be traced:\n%2%"),
+            &[&file, &refused(error)],
+        )
+    })?;
+    let kept = picture.small_png(KEPT_SIDE, bytes).unwrap_or_default();
+    let name = Path::new(&file).file_stem().unwrap_or_default();
+    Ok((picture, Arc::new(kept), name.to_string_lossy().into_owned()))
+}
+
+pub(super) fn words(said: &Said) -> String {
     said.fill(&tr(said.id))
 }
 
-fn refused(error: OutlineError) -> String {
+pub(super) fn refused(error: OutlineError) -> String {
     match error {
         OutlineError::Said(said) => words(&said),
         // Not one of the things it knows to say.
@@ -199,14 +218,14 @@ fn plan(colours: &[[u8; 3]], filaments: &[String], how: &str) -> Result<Plan, St
 }
 
 /// The colours of the project's filaments, the mixed ones left out.
-fn filaments_of(model: &Model) -> Vec<String> {
+pub(super) fn filaments_of(model: &Model) -> Vec<String> {
     let mut colours = model.filament_colours();
     colours.truncate(model.filament_count());
     colours
 }
 
 /// The project's model; a new project's when it has nothing yet.
-fn model_of(stage: &Stage) -> Model {
+pub(super) fn model_of(stage: &Stage) -> Model {
     (stage.file.as_ref()).map_or_else(Model::new, |file| file.model.clone())
 }
 
@@ -238,6 +257,13 @@ fn file_of(args: &Value) -> Result<(Vec<u8>, String), String> {
         .map_err(|_| tr("The image file could not be read."))?;
     let name = Path::new(path).file_name().unwrap_or_default();
     Ok((data, name.to_string_lossy().into_owned()))
+}
+
+/// The picture a call carries as a PNG, its sides at most `side` long.
+pub(super) fn png_of(args: &Value, side: usize) -> Result<Vec<u8>, String> {
+    let (data, _) = file_of(args)?;
+    let picture = Picture::read(&data).map_err(refused)?;
+    (picture.smaller(side).png()).ok_or_else(|| tr("The image file could not be read."))
 }
 
 /// The number at the end of "Colour 3", in whatever language the project
@@ -438,7 +464,7 @@ impl Session {
     }
 
     /// The picture a call names; the session holds one.
-    fn source_shown(&self, args: &Value) -> Result<Arc<Source>, String> {
+    pub(super) fn source_shown(&self, args: &Value) -> Result<Arc<Source>, String> {
         let id = whole(args, "picture")?;
         (lock(&self.image_objects.0).clone())
             .filter(|source| source.id == id)
@@ -470,21 +496,8 @@ impl Session {
                 Ok(picture) => (picture, recipe.picture.clone(), recipe.name.clone()),
                 Err(_) => return Ok(json!({ "missing": true })),
             },
-            _ => {
-                let (data, file) = file_of(args)?;
-                let picture = Picture::read(&data).map_err(|error| {
-                    fill(
-                        &tr("Image \"%1%\" can not be traced:\n%2%"),
-                        &[&file, &refused(error)],
-                    )
-                })?;
-                let kept = picture.small_png(KEPT_SIDE, KEPT_BYTES).unwrap_or_default();
-                let name = Path::new(&file).file_stem().unwrap_or_default();
-                (picture, Arc::new(kept), name.to_string_lossy().into_owned())
-            }
+            _ => picture_of(args, KEPT_BYTES)?,
         };
-        let shown = picture.smaller(SHOWN_SIDE);
-        let thumb = shown.png().unwrap_or_default();
         let mut settings = match &edited {
             Some((_, settings)) => settings.clone(),
             None => (args.get("settings").and_then(Settings::from_json)).unwrap_or_default(),
@@ -492,6 +505,17 @@ impl Session {
         let limits: Vec<Value> = (settings.numbers().iter())
             .map(|n| json!([n.section, n.key, n.least, n.most]))
             .collect();
+        let mut answer = self.hold_picture(picture, kept, name);
+        answer["settings"] = settings.json();
+        answer["limits"] = json!(limits);
+        Ok(answer)
+    }
+
+    /// Holds a picture for the calls that follow, and answers what a dialog
+    /// shows of it.
+    pub(super) fn hold_picture(&self, picture: Picture, kept: Arc<Vec<u8>>, name: String) -> Value {
+        let shown = picture.smaller(SHOWN_SIDE);
+        let thumb = shown.png().unwrap_or_default();
         let mut last = lock(&self.image_objects.0);
         let id = last.as_ref().map_or(1, |source| source.id + 1);
         let answer = json!({
@@ -500,8 +524,6 @@ impl Session {
             "size": [picture.width(), picture.height()],
             "alpha": picture.has_alpha(),
             "shown": format!("data:image/png;base64,{}", crate::hosts::base64(&thumb)),
-            "settings": settings.json(),
-            "limits": limits,
         });
         *last = Some(Arc::new(Source {
             id,
@@ -510,7 +532,7 @@ impl Session {
             kept,
             name,
         }));
-        Ok(answer)
+        answer
     }
 
     /// `image_object_preview`: what the settings come to, from above: its

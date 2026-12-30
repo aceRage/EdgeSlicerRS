@@ -40,6 +40,7 @@ mod gcode_file;
 mod gcode_pictures;
 mod image_fill;
 mod image_objects;
+mod image_trace;
 mod layout;
 mod masses;
 mod matching;
@@ -1819,6 +1820,7 @@ impl Session {
             name if texture::JSON.contains(&name) => self.texture_json(name, args),
             name if image_fill::JSON.contains(&name) => self.image_fill_json(name, args),
             name if image_objects::JSON.contains(&name) => self.image_objects_json(name, args),
+            name if image_trace::JSON.contains(&name) => self.image_trace_json(name, args),
             name if bake::JSON.contains(&name) => self.bake_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)

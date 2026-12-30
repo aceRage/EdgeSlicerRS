@@ -68,6 +68,8 @@ mod round;
 mod surface;
 #[path = "emboss_svg.rs"]
 pub mod svg;
+#[path = "emboss_trace.rs"]
+pub mod trace;
 pub use bend::{SurfaceArc, emboss_on_arc, surface_arc};
 pub use glyphs::{TextLine, emboss_per_glyph, line_centers};
 pub use round::Ground;
@@ -357,6 +359,18 @@ fn bent_shape(
     let (shape, healed) = edge_text::union_with_delta(&shapes, UNION_DELTA, UNION_MAX_HEAL)
         .map_err(|e| e.to_string())?;
     Ok((shape, scale, healed))
+}
+
+/// The outlines of a text as it is, bent when it is, in shape units, and how
+/// many mm one is.
+pub fn text_outline(
+    fonts: TextFonts<'_>,
+    text: &TextVolume,
+) -> Result<(Vec<edge_geom::ExPolygon>, f64), Failure> {
+    let on_surface = text.shape.use_surface;
+    let bend = text.shape.bend.as_ref();
+    let (shape, scale, _) = bent_shape(fonts, &text.text, bend, on_surface)?;
+    Ok((shape, scale))
 }
 
 fn resolved(

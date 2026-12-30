@@ -76,6 +76,7 @@ use edge_mesh::{Mesh, Transform};
 use rustc_hash::FxHashMap;
 
 use super::super::{Model, refused};
+use super::trace::group_of;
 use super::{NewEmboss, SAFE_SURFACE_OFFSET, TextFonts, emboss_bent, regions_mm};
 use crate::Failure;
 
@@ -553,8 +554,9 @@ fn cut2model(within: &Mesh, kept: &[usize], front: f64, back: f64) -> Mesh {
 impl Model {
     /// The surface a text part in `object` is projected onto, in the frame
     /// `frame` (the text's, in the object): the object's printed parts
-    /// other than `part` (`create_volume_sources`, `create_sources`); for
-    /// a text not yet added, `part` is none. None when there is no such
+    /// other than `part` and those made of the same drawing or picture, which
+    /// lie beside it (`create_volume_sources`, `create_sources`); for a text
+    /// not yet added, `part` is none. None when there is no such
     /// part, or none bounds a volume.
     pub fn text_surface(
         &self,
@@ -579,18 +581,36 @@ impl Model {
         let back = frame
             .inverse()
             .ok_or_else(|| refused("the text is squashed flat"))?;
+        let own = shape.ids.iter().position(|id| Some(*id) == part);
+        let group = own.and_then(|own| group_of(&shape.parts[own]));
         Ok(SurfaceKey {
             parts: (shape.parts.iter().zip(&shape.ids))
                 .filter(|(held, id)| held.kind == PartKind::Normal && Some(**id) != part)
+                .filter(|(held, _)| group.is_none() || group_of(held) != group)
                 .map(|(held, _)| (held.mesh.clone(), held.transform.then(&back)))
                 .collect(),
         })
     }
 
+    /// Whether the object has a printed part that `part` could follow the
+    /// surface of: one not made of the same drawing or picture.
+    pub fn has_ground(&self, object: u64, part: u64) -> Result<bool, Failure> {
+        let at = self.object_at(object)?;
+        let index = self.part_at(at, part)?;
+        let parts = &self.objects[at].shape.parts;
+        let group = group_of(&parts[index]);
+        Ok((parts.iter().enumerate()).any(|(other, held)| {
+            other != index
+                && held.kind == PartKind::Normal
+                && (group.is_none() || group_of(held) != group)
+        }))
+    }
+
     /// How far a text's origin is to be moved, in its own frame, to lie on
     /// the surface when "Use surface" is turned on (SurfaceDrag.cpp
     /// `calc_surface_offset`): to the nearest point the line along its Z
-    /// meets on the object's other parts either way, or when it meets none
+    /// meets on the object's other parts (but those of the same drawing,
+    /// where the reference looks at them too) either way, or when it meets none
     /// the nearest point of them; none when that is nearer than the
     /// reference's `EPSILON` squared.
     pub fn emboss_surface_offset(
@@ -604,11 +624,13 @@ impl Model {
         let back = frame
             .inverse()
             .ok_or_else(|| refused("the text is squashed flat"))?;
+        let group = group_of(&shape.parts[self.part_at(at, part)?]);
         let mut hit: Option<(f64, Vec3)> = None;
         let mut close: Option<(f64, Vec3)> = None;
         let far = |p: Vec3| p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
         for (held, id) in shape.parts.iter().zip(&shape.ids) {
-            if *id == part || held.mesh.triangles.is_empty() {
+            let beside = || group.is_some() && group_of(held) == group;
+            if *id == part || held.mesh.triangles.is_empty() || beside() {
                 continue;
             }
             // The part in the text's frame, whose origin is the text's.
