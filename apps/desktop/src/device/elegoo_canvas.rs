@@ -5,7 +5,8 @@
 //! printer's status says that one is attached (`AmsConnectStatus`).
 //!
 //! Looked at only: no command of this printer's that sets a slot, loads or
-//! unloads one is in the reference.
+//! unloads one is in the reference, nor written down elsewhere. The
+//! Carbon 2's slots are read here too, and can be set (`elegoo_filament`).
 //!
 //! **Differs**, on purpose: the reference shows as "in use" the slot the
 //! printer names as active and every slot of status 2 besides, so two may
@@ -20,7 +21,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::Slot;
+use super::{Slot, bambu_ams::Allowed};
 use crate::hosts::{elegoo::ElegooLink, sdcp_files};
 
 /// `CANVAS_EVERY_MS`: how often a CANVAS is asked while it is looked at.
@@ -56,7 +57,7 @@ impl Canvases {
         let units = link
             .ask(sdcp_files::CANVAS, json!({}))
             .ok()
-            .and_then(|answer| units_of(&answer))
+            .and_then(|answer| units_of(&answer, false))
             .or(before.map(|(_, units)| units))
             .unwrap_or_else(|| vec![("CANVAS".into(), Vec::new())]);
         last().insert(host.to_owned(), (Instant::now(), units.clone()));
@@ -64,8 +65,9 @@ impl Canvases {
     }
 }
 
-/// The connected units of a `canvas_list`, each "CANVAS <its place>".
-pub(super) fn units_of(answer: &Value) -> Option<Units> {
+/// The connected units of a `canvas_list`, each "CANVAS <its place>";
+/// `edit`: what a slot holds can be set.
+pub(super) fn units_of(answer: &Value, edit: bool) -> Option<Units> {
     let list = answer["canvas_list"].as_array().filter(|l| !l.is_empty())?;
     let int = |object: &Value, key: &str| sdcp_files::int_at(object, key);
     let named = (
@@ -83,39 +85,50 @@ pub(super) fn units_of(answer: &Value) -> Option<Units> {
         let slots = trays
             .enumerate()
             .map(|(place, tray)| {
-                let color = sdcp_files::tray_color(tray);
-                let loaded = color.is_some();
+                let own = int(tray, "tray_id").unwrap_or(place as i64);
                 let active = if names_one {
-                    named == (id, int(tray, "tray_id").unwrap_or(place as i64))
+                    named == (id, own)
                 } else {
                     int(tray, "status").unwrap_or(-1) >= 2
                 };
-                let kind = if loaded {
-                    text(tray, "filament_type")
-                } else {
-                    ""
-                };
+                let slot = slot_of(tray, (place + 1).to_string());
                 Slot {
-                    name: (place + 1).to_string(),
-                    kind: kind.to_owned(),
-                    color: color.unwrap_or_default(),
-                    loaded,
-                    active: loaded && active,
-                    remain: -1,
-                    detail: if loaded {
-                        Some(spool(tray))
-                            .filter(|name| name != kind)
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
-                    },
-                    ..Slot::default()
+                    active: slot.loaded && active,
+                    can: edit.then(|| Allowed {
+                        unit: id,
+                        slot: own,
+                        ..Allowed::default()
+                    }),
+                    ..slot
                 }
             })
             .collect();
         units.push((format!("CANVAS {}", at + 1), slots));
     }
     Some(units)
+}
+
+/// What a tray holds.
+pub(super) fn slot_of(tray: &Value, name: String) -> Slot {
+    let Some(color) = sdcp_files::tray_color(tray) else {
+        return Slot {
+            name,
+            remain: -1,
+            ..Slot::default()
+        };
+    };
+    let kind = text(tray, "filament_type");
+    Slot {
+        name,
+        kind: kind.to_owned(),
+        color,
+        loaded: true,
+        remain: -1,
+        detail: Some(spool(tray))
+            .filter(|name| name != kind)
+            .unwrap_or_default(),
+        ..Slot::default()
+    }
 }
 
 fn text<'a>(tray: &'a Value, key: &str) -> &'a str {
@@ -166,7 +179,7 @@ mod tests {
                 answer["active_canvas_id"] = json!(1);
                 answer["active_tray_id"] = active;
             }
-            units_of(&answer).unwrap()
+            units_of(&answer, false).unwrap()
         };
         let units = answer(Value::Null);
         assert_eq!(units.len(), 1);
@@ -206,7 +219,7 @@ mod tests {
         assert_eq!(active(json!(-1)), [false, true, false, false]);
         // An empty slot is never in use.
         assert_eq!(active(json!(2)), [false; 4]);
-        assert_eq!(units_of(&json!({ "canvas_list": [] })), None);
-        assert_eq!(units_of(&json!({ "Ack": 1 })), None);
+        assert_eq!(units_of(&json!({ "canvas_list": [] }), false), None);
+        assert_eq!(units_of(&json!({ "Ack": 1 }), false), None);
     }
 }

@@ -720,7 +720,9 @@ impl Device for Bambu {
             // the reference's `command_upgrade_confirm` (DeviceManager.cpp
             // l.2095) only to a printer that offers that version and is
             // not printing. Never through `send_message_to_printer`.
-            Command::Tool { .. } | Command::Filament { .. } => Err(tr(super::NOT_HERE)),
+            Command::Tool { .. } | Command::Filament { .. } | Command::Spool(_) => {
+                Err(tr(super::NOT_HERE))
+            }
             Command::Update { version } => {
                 if !self.client.offers(&UPDATE) {
                     return Err(self.needs(&UPDATE));

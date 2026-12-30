@@ -59,7 +59,7 @@ pub(super) struct Devices {
 /// A printer's page: its adapter, the key its facts are kept under, its
 /// name for the questions.
 pub(super) struct Found {
-    device: Box<dyn Device>,
+    pub(super) device: Box<dyn Device>,
     key: String,
     name: String,
 }
@@ -398,8 +398,12 @@ impl Session {
     /// asked about: it is switched at once, as the reference's button does.
     fn device_command(&self, args: &Value) -> Result<Value, String> {
         let mut command = match args["action"].as_str() {
-            // What a slot holds is said with a filament preset's own.
-            Some("holds") => Command::Bambu(self.slot_holds(args)?),
+            // What a slot holds is said with a filament preset's own, or
+            // with one the printer's family lists itself.
+            Some("holds") => match self.found(args)?.and_then(|found| found.device.holds(args)) {
+                Some(own) => own?,
+                None => Command::Bambu(self.slot_holds(args)?),
+            },
             _ => device::command_of(args)?,
         };
         let found = self.found(args)?.ok_or_else(|| tr(device::NOT_HERE))?;

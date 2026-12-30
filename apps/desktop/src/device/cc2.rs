@@ -8,6 +8,8 @@
 //! seen between the printer and Elegoo's own programs by others
 //! (xz0609/ECC2-MQTT-API, TigerTag-Studio-Manager's PROTOCOL.md). The fans
 //! are readings only. The print's speed is not read there, so none is shown.
+//! What a slot of its CANVAS holds can be set too, or its one spool where
+//! none is attached (`elegoo_filament`).
 //!
 //! The camera is an addition: the reference's relay is the first Carbon's
 //! and leaves this one out (GUI/ElegooCamRelay.hpp `is_cc2_name`). The
@@ -26,15 +28,16 @@
 //! "standby", with the step beside it. Here the step is the state's own
 //! words, and what cannot be done meanwhile is not offered.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 
 pub use super::cc2_link::Links;
 use super::{
     Caps, Command, Device, FanCap, Heater, HeaterCap, Reading,
-    cc2_link::{FIND_PORT, Link, Reach, Seen},
+    cc2_link::{self, FIND_PORT, Link, Reach, Seen},
     elegoo_camera::{Failed, Relays, Source, Target},
+    elegoo_filament::{self, Spool},
 };
 use crate::{
     api::i18n::{fill, tr},
@@ -56,6 +59,9 @@ const VIDEO: i64 = 1042;
 /// `{"power": 1}`.
 const HEAT: i64 = 1028;
 const LIGHT: i64 = 1029;
+
+/// How long the printer takes to say itself what a slot was set to.
+const SETTLED: Duration = Duration::from_secs(1);
 
 const PAUSE: i64 = 1021;
 const STOP: i64 = 1022;
@@ -89,7 +95,7 @@ fn number(value: &Value) -> Option<f64> {
     .filter(|n: &f64| n.is_finite())
 }
 
-fn whole(value: &Value) -> Option<i64> {
+pub(super) fn whole(value: &Value) -> Option<i64> {
     number(value).map(|n| n.round() as i64)
 }
 
@@ -190,12 +196,20 @@ pub fn caps_of(status: &Value) -> Caps {
     }
 }
 
-pub fn reading_of(seen: Seen, caps: &Caps) -> Reading {
+pub fn reading_of(mut seen: Seen, caps: &Caps) -> Reading {
     let s = &seen.status;
     let print = &s["print_status"];
     let (state, step) = state_of(s);
     let on_job = matches!(state, "printing" | "paused" | "preparing")
         || (state == "busy" && whole(&s["machine_status"]["status"]) == Some(PRINTING));
+    // As the AMS's: the print was started with what they hold.
+    if on_job {
+        let slots = seen.units.iter_mut().flat_map(|(_, slots)| slots);
+        for can in slots.filter_map(|slot| slot.can.as_mut()) {
+            can.edit = Some(tr(super::HOLDING));
+        }
+    }
+    let s = &seen.status;
     let done = state == "finished";
     let shown = on_job || done;
     let count = |key: &str, least: i64| {
@@ -272,8 +286,8 @@ impl Cc2 {
         let code = if code.is_empty() { FACTORY } else { code }.to_owned();
         // `net_connector`: 4 s to reach it, 8 s for the whole answer.
         let timeouts = Timeouts {
-            connect: timeouts.connect.min(std::time::Duration::from_secs(4)),
-            ask: timeouts.ask.min(std::time::Duration::from_secs(8)),
+            connect: timeouts.connect.min(Duration::from_secs(4)),
+            ask: timeouts.ask.min(Duration::from_secs(8)),
             ..timeouts
         };
         let asked = Connection {
@@ -303,6 +317,31 @@ impl Cc2 {
     }
 }
 
+/// What the slot of these ids holds, and the colours of them all.
+fn tray(seen: &Seen, (unit, slot): (i64, i64)) -> Option<(&Value, Vec<String>)> {
+    let int = |object: &Value, key: &str, or: usize| whole(&object[key]).unwrap_or(or as i64);
+    let list = |object: &'_ Value, key: &str| object[key].as_array().cloned().unwrap_or_default();
+    let mut colors: Vec<String> = Vec::new();
+    for slot in seen.units.iter().flat_map(|(_, slots)| slots) {
+        if slot.loaded && !colors.contains(&slot.color) {
+            colors.push(slot.color.clone());
+        }
+    }
+    if unit == elegoo_filament::SPOOL {
+        return seen.spool.is_object().then_some((&seen.spool, colors));
+    }
+    let at = list(&seen.canvas, "canvas_list")
+        .iter()
+        .enumerate()
+        .position(|(at, one)| int(one, "canvas_id", at) == unit)?;
+    let unit = &seen.canvas["canvas_list"][at];
+    let at = list(unit, "tray_list")
+        .iter()
+        .enumerate()
+        .position(|(at, one)| int(one, "tray_id", at) == slot)?;
+    Some((&unit["tray_list"][at], colors))
+}
+
 impl Device for Cc2 {
     fn caps(&self) -> Result<Caps, String> {
         Ok(caps_of(&self.link.see(&self.reach)?.status))
@@ -310,6 +349,34 @@ impl Device for Cc2 {
 
     fn read(&self, caps: &Caps) -> Result<Reading, String> {
         Ok(reading_of(self.link.see(&self.reach)?, caps))
+    }
+
+    fn slot(&self, args: &Value) -> Option<Result<Value, String>> {
+        let shown = || {
+            let at = elegoo_filament::ids(args)?;
+            let reading = self.read(&self.caps()?)?;
+            let slot = (reading.slots.iter().flat_map(|(_, slots)| slots))
+                .find(|slot| slot.can.as_ref().is_some_and(|c| (c.unit, c.slot) == at));
+            if let Some(why) = slot.and_then(|slot| slot.can.as_ref()?.edit.clone()) {
+                return Err(why);
+            }
+            let seen = self.link.see(&self.reach)?;
+            let not_there = || tr("The printer does not report this slot.");
+            let (tray, colors) = tray(&seen, at).ok_or_else(not_there)?;
+            let name = &slot.ok_or_else(not_there)?.name;
+            Ok(elegoo_filament::dialog(name, tray, &colors))
+        };
+        Some(shown())
+    }
+
+    fn holds(&self, args: &Value) -> Option<Result<Command, String>> {
+        let read = || {
+            let seen = self.link.see(&self.reach)?;
+            let (tray, _) = tray(&seen, elegoo_filament::ids(args)?)
+                .ok_or_else(|| tr("The printer does not report this slot."))?;
+            Spool::read(args, tray).map(Command::Spool)
+        };
+        Some(read())
     }
 
     /// The camera (`elegoo_camera`).
@@ -354,6 +421,19 @@ impl Device for Cc2 {
                     _ => return Err(tr(super::NOT_HERE)),
                 };
                 (HEAT, json!({ key: super::sdcp::whole(*target) }))
+            }
+            Command::Spool(spool) => {
+                let (method, params) = spool.order();
+                self.link.tell(&self.reach, method, params)?;
+                // It is set. That the page shows it at once is asked for,
+                // and comes with the next question where this one fails.
+                std::thread::sleep(SETTLED);
+                let ask = match method {
+                    elegoo_filament::SET_SPOOL => cc2_link::SPOOL,
+                    _ => cc2_link::CANVAS,
+                };
+                let _ = self.link.ask(&self.reach, ask, json!({}));
+                return Ok(());
             }
             Command::Light(on) => (LIGHT, json!({ "power": u8::from(*on) })),
             _ => return Err(tr(super::NOT_HERE)),

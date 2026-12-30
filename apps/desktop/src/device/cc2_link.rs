@@ -33,7 +33,12 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::elegoo_canvas::{self, Units};
+use super::{
+    Slot,
+    bambu_ams::Allowed,
+    elegoo_canvas::{self, Units},
+    elegoo_filament,
+};
 use crate::{
     api::i18n::{fill, tr},
     hosts::{self, Http},
@@ -42,7 +47,11 @@ use crate::{
 
 const USER: &str = "elegoo";
 const STATUS: i64 = 1002;
-const CANVAS: i64 = 2005;
+/// What the slots hold, and the one spool where there is no CANVAS
+/// ("mono_filament_info"; TigerTag-Studio-Manager's PROTOCOL.md 8.2, not
+/// asked by the reference).
+pub const CANVAS: i64 = 2005;
+pub const SPOOL: i64 = 1061;
 const CHANGED: i64 = 6000;
 
 /// Where printers answer elegoo-link's search, and its question
@@ -393,6 +402,9 @@ struct State {
     error: String,
     next: Instant,
     status: Status,
+    /// "canvas_info" and "mono_filament_info" as last said.
+    canvas: Value,
+    spool: Value,
     units: Units,
     told: Vec<Told>,
     answers: HashMap<u64, Result<Value, String>>,
@@ -410,6 +422,8 @@ pub struct Link {
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub status: Value,
+    pub canvas: Value,
+    pub spool: Value,
     pub units: Units,
 }
 
@@ -457,6 +471,8 @@ impl Link {
             if let (true, Some(status)) = (state.live, &state.status.whole) {
                 return Ok(Seen {
                     status: status.clone(),
+                    canvas: state.canvas.clone(),
+                    spool: state.spool.clone(),
                     units: state.units.clone(),
                 });
             }
@@ -584,6 +600,7 @@ impl Link {
         let mut probed: Option<Instant> = None;
         let mut canvas: Option<Instant> = None;
         let mut want_status = true;
+        let mut want_spool = false;
         let ended = loop {
             let mut state = self.lock();
             if self.unwanted(&state) {
@@ -611,6 +628,9 @@ impl Link {
                 canvas = Some(Instant::now());
                 questions.push((CANVAS, json!({}), None));
             }
+            if std::mem::take(&mut want_spool) {
+                questions.push((SPOOL, json!({}), None));
+            }
             let mut broken = false;
             for (method, params, command) in questions {
                 number += 1;
@@ -637,7 +657,11 @@ impl Link {
                 if topic == changes {
                     let mut state = self.lock();
                     want_status |= state.status.change(&message);
-                    take_canvas(&mut state);
+                    // Only what this one says: the whole status keeps an
+                    // older word of it than 2005's answer.
+                    if !message["result"]["canvas_info"].is_null() {
+                        take_canvas(&mut state);
+                    }
                 } else if topic == answers
                     && let Some(id) = message["id"].as_i64()
                 {
@@ -648,7 +672,12 @@ impl Link {
                             Some(0) => Ok(result.clone()),
                             code => Err(error_text(code)),
                         };
-                        self.lock().answers.insert(command, answer);
+                        let mut state = self.lock();
+                        if answer.is_ok() {
+                            state.holds(result);
+                        }
+                        state.answers.insert(command, answer);
+                        drop(state);
                         self.changed.notify_all();
                     } else if let Some((method, _)) = asked.remove(&id)
                         && code == Some(0)
@@ -661,8 +690,12 @@ impl Link {
                             state.failures = 0;
                             self.changed.notify_all();
                         } else {
-                            // None connected, or no word of one: none.
-                            state.units = units(&result["canvas_info"]);
+                            if method == CANVAS {
+                                // No word of one: none.
+                                state.canvas = Value::Null;
+                            }
+                            state.holds(result);
+                            want_spool |= method == CANVAS && state.no_canvas();
                         }
                     }
                 }
@@ -710,15 +743,51 @@ impl Link {
     }
 }
 
-fn units(canvas_info: &Value) -> Units {
-    elegoo_canvas::units_of(canvas_info).unwrap_or_default()
+impl State {
+    fn no_canvas(&self) -> bool {
+        elegoo_canvas::units_of(&self.canvas, true).is_none_or(|units| units.is_empty())
+    }
+
+    /// Takes in what an answer says of the slots or the spool.
+    fn holds(&mut self, result: &Value) {
+        for (key, kept) in [
+            ("canvas_info", &mut self.canvas),
+            ("mono_filament_info", &mut self.spool),
+        ] {
+            if let Some(said) = result.get(key) {
+                *kept = said.clone();
+            }
+        }
+        self.units = elegoo_canvas::units_of(&self.canvas, true)
+            .filter(|units| !units.is_empty())
+            .unwrap_or_else(|| spool_of(&self.spool));
+    }
+}
+
+/// The one spool as a unit, where the printer says of it.
+fn spool_of(said: &Value) -> Units {
+    if !said.is_object() {
+        return Units::default();
+    }
+    let slot = Slot {
+        can: Some(Allowed {
+            unit: elegoo_filament::SPOOL,
+            ..Allowed::default()
+        }),
+        ..elegoo_canvas::slot_of(said, "Ext".into())
+    };
+    vec![(tr("Ext Spool"), vec![slot])]
 }
 
 /// `take_canvas_from_status`: a status may say what the CANVAS holds too.
 fn take_canvas(state: &mut State) {
-    let said = state.status.whole.as_ref().map(|s| &s["canvas_info"]);
+    let said = state
+        .status
+        .whole
+        .as_ref()
+        .map(|s| s["canvas_info"].clone());
     if let Some(info) = said.filter(|info| info["canvas_list"].is_array()) {
-        state.units = units(info);
+        state.holds(&json!({ "canvas_info": info }));
     }
 }
 
@@ -746,6 +815,8 @@ impl Links {
                         error: String::new(),
                         next: Instant::now(),
                         status: Status::default(),
+                        canvas: Value::Null,
+                        spool: Value::Null,
                         units: Units::default(),
                         told: Vec::new(),
                         answers: HashMap::new(),
