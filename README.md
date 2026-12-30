@@ -394,7 +394,7 @@ The EdgeSlicer phone apps connect to a *hub*: a small web server on your network
 - **In the desktop app**: *View > Mobile Hub...*, "Let phones connect". It runs while the app does.
 - **On its own**: `edge-hub` (`apps/hub`), a program without a window or the slicing engine, for a computer that is always on.
 
-It is off until you turn it on, and nothing listens before. Then every device on your network can reach its port (13640, or the next free one up to 13659), but only a phone with the link gets an answer. The link opens everything: treat it as a key. "New link" shuts out every phone that has the old one.
+It is off until you turn it on, and nothing listens before. Then every device on your network can reach its port (13640, or the next free one up to 13659), but only a phone with the link gets an answer. The link opens everything: treat it as a key. All phones have the same link, so forgetting a phone does not shut it out. For a phone that was lost or given away, make a new link and forget the paired phones with it (`edge-hub new-link --forget`); without that, a paired phone may fetch the new link by itself.
 
 ```sh
 cargo build --profile hub -p edge-hub-program     # target/hub/edge-hub

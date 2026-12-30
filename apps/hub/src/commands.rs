@@ -23,8 +23,9 @@ The EdgeSlicer Mobile Hub: phones on your network see and control your printers.
       --quiet-network: the apps cannot find it by themselves.
   edge-hub link            The code and link to pair a phone with
   edge-hub new-link [--forget]
-      Another link: the one before stops working at once. --forget: phones
-      paired before cannot come back by themselves either.
+      Another link: the one before stops working at once, but a phone paired
+      before may fetch the new one by itself. --forget: none can; for a phone
+      that was lost or given away.
   edge-hub status          What it is doing, and who asks to be paired
   edge-hub allow CODE      Lets the phone in that shows CODE
   edge-hub deny            Turns the phone away that asks
@@ -295,8 +296,9 @@ fn status(state: &Value) -> Result<(), String> {
     println!("Connections now: {}", state["connections"]);
     if let Some(asking) = state["asking"].as_object() {
         println!(
-            "\"{}\" asks to be paired and shows {}.\nIf that is your phone: edge-hub allow {}",
+            "\"{}\" ({}) asks to be paired and shows {}.\nIf that is your phone: edge-hub allow {}",
             asking["device"].as_str().unwrap_or("A phone"),
+            asking["ip"].as_str().unwrap_or_default(),
             asking["code"].as_str().unwrap_or_default(),
             asking["code"].as_str().unwrap_or_default(),
         );
