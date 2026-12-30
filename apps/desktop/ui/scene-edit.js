@@ -1497,6 +1497,7 @@
     refresh() {
       if (GL.plateTools) GL.plateTools.refresh();
       if (!this.bar) return;
+      if (GL.facts) GL.facts.follow(this);
       const project = this.host.project();
       const on = this.editing();
       this.bar.hidden = !on;
