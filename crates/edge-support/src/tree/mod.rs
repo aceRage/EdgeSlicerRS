@@ -289,7 +289,7 @@ fn finish(
     // layers below, each closed up and rounded, inside the body; and the
     // roofs the tips were placed under.
     let settings = job.settings;
-    let flow = settings.flow(job.layer_height, false)?;
+    let flow = settings.dense_flow(job.layer_height)?;
     let spacing = flow.scaled_spacing();
     // A foot is printed as the first of its dense layers and projected
     // onto the rest. The reference comes to the same by another way: its

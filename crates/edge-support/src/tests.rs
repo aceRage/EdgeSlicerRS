@@ -581,6 +581,14 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     assert_eq!(same.interface_bottom_layers, 4);
     assert_eq!(normal.flow(0.2, false).unwrap().width, 0.42);
     assert!(normal.unsupported.is_empty(), "{:?}", normal.unsupported);
+    // With no width set a support line is as wide as the nozzle, where the
+    // part's are an eighth wider (Flow.cpp `auto_extrusion_width`).
+    let auto = read(
+        r#"{"enable_support": "1", "nozzle_diameter": ["0.4"], "line_width": "0",
+            "support_line_width": "0", "initial_layer_line_width": "0"}"#,
+    );
+    assert_eq!(auto.flow(0.2, false).unwrap().width, 0.4);
+    assert_eq!(auto.flow(0.2, true).unwrap().width, 0.4);
 
     assert_eq!(normal.style, Style::Normal);
     // Layers held up with supports off, and those alone.
@@ -3143,6 +3151,34 @@ fn by_nozzles(
     )
     .unwrap()
     .lines
+}
+
+/// With no width set each nozzle lays supports as wide as itself.
+#[test]
+fn support_lines_of_no_set_width_are_as_wide_as_their_nozzle() {
+    let mut nozzles = two_nozzles(0, 15);
+    for nozzle in &mut nozzles.all {
+        let unset = edge_config::FloatOrPercent::Value(0.0);
+        nozzle.line_width = unset;
+        nozzle.support_line_width = unset;
+        nozzle.initial_layer_line_width = unset;
+    }
+    for (body, dense) in [(0, 1), (1, 0)] {
+        (nozzles.body, nozzles.dense) = (Some(body), Some(dense));
+        let made = by_nozzles(&mushroom(), &on(), &nozzles);
+        for (role, by) in [(Role::Support, body), (Role::SupportInterface, dense)] {
+            let own = &nozzles.all[by];
+            let widths: Vec<f64> = (made.iter().flatten())
+                .filter(|line| line.role == role && filament(line) == own.filament as u32)
+                .map(|line| line.flow.width)
+                .collect();
+            assert!(!widths.is_empty(), "{role:?} {body}");
+            assert!(
+                widths.iter().all(|width| *width == own.diameter),
+                "{widths:?}"
+            );
+        }
+    }
 }
 
 /// The filament a line is made for or asked to be laid in.

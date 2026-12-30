@@ -1757,7 +1757,7 @@ fn normal(
     // A snug support's dense layers beside its topmost and its lowest,
     // closed up, a line wider and rounded, as a tree's are
     // (`generate_interface_layers`, `regularize`).
-    let line = settings.flow(layer_height, false)?.scaled_spacing();
+    let line = settings.dense_flow(layer_height)?.scaled_spacing();
     let rounded = |areas: Vec<ExPolygon>, open: f64| -> Result<Vec<ExPolygon>, SupportError> {
         if !settings.snug {
             return joined(&areas);
