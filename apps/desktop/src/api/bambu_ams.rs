@@ -4,8 +4,8 @@
 //!
 //! **Differs** from the reference: on two extruders the presets are those
 //! of the nozzle the slot feeds, where it asks after the right one always.
-//! **Not here**: the slot's "PA Profile" (`extrusion_cali_sel`), whose list
-//! is of the printer's own flow dynamics results; it stays as it is.
+//! The slot's "PA Profile" is one of the printer's own flow dynamics
+//! results (`device/bambu_pa.rs`).
 
 use serde_json::{Value, json};
 
@@ -13,7 +13,10 @@ use edge_config::Kind;
 
 use super::{Choices, Session, lock, needed};
 use crate::api::i18n::{fill, tr};
-use crate::device::bambu_ams::{Filament, Order, allowed, name, tray};
+use crate::device::{
+    bambu_ams::{Filament, Order, allowed, name, tray},
+    bambu_pa::{self, Choice, DEFAULT},
+};
 use crate::ultranet::{client::Session as Link, machine::Machine, mapping};
 
 impl Session {
@@ -54,10 +57,7 @@ impl Session {
     /// person's own where the printer takes those.
     fn slot_filaments(&self, model: &str, m: &Machine, unit: i64) -> Result<Vec<Filament>, String> {
         const VENDOR: &str = "BBL";
-        let side = (m.extruder_of(m.number(&unit.to_string(), "0"))).unwrap_or(0);
-        let nozzle = (m.nozzle_on(side).map(|nozzle| nozzle.diameter))
-            .filter(|size| *size > 0.0)
-            .or(m.nozzle_diameter)
+        let nozzle = bambu_pa::diameter(m, unit)
             .ok_or_else(|| tr("The printer has not said its nozzle size yet."))?;
         let shelf = self.shelf(VENDOR)?;
         let machine = (shelf.machines().iter())
@@ -161,6 +161,9 @@ impl Session {
         let filaments = self.slot_filaments(&model, &m, unit)?;
         Ok(json!({
             "name": name(&m, unit, slot),
+            // What it is comes from its tag: only the profile is chosen.
+            "tagged": held.tagged(),
+            "profiles": bambu_pa::has(&m),
             "color": color(held),
             "colors": colors,
             "filament": held.setting_id,
@@ -172,14 +175,88 @@ impl Session {
         }))
     }
 
+    /// The printer's flow dynamics results for a slot. Without `after` it is
+    /// asked for them, and `{ after }` answers; with it, the same until its
+    /// answer is there, then `{ chosen, profiles [{ index, name, filament,
+    /// k }] }`. Nothing on the printer moves for it.
+    pub(super) fn device_slot_profiles(&self, args: &Value) -> Result<Value, String> {
+        let (unit, slot) = ids(args)?;
+        let (_, m) = self.slot_printer(args)?;
+        if !bambu_pa::has(&m) {
+            return Err(tr("The printer keeps no flow dynamics results."));
+        }
+        let Some(after) = args["after"].as_u64() else {
+            let printer = match args["row"].as_str() {
+                Some(row) => row
+                    .strip_prefix(super::all_printers::BAMBU)
+                    .map(str::to_owned),
+                None => None,
+            };
+            let dev_id = match printer {
+                Some(dev_id) => dev_id,
+                None => self.bambu_printer(args)?.dev_id,
+            };
+            let ret = (self.bambu.client).publish(&dev_id, &bambu_pa::question(&m, unit), 0)?;
+            if ret != 0 {
+                return Err(format!("The printer was not sent the command ({ret})."));
+            }
+            return Ok(json!({ "after": m.pa.answers }));
+        };
+        if m.pa.answers <= after {
+            return Ok(json!({ "after": after }));
+        }
+        Ok(json!({
+            "chosen": bambu_pa::chosen(&m, unit, slot),
+            "profiles": bambu_pa::listed(&m, unit).iter().map(|one| json!({
+                "index": one.index, "name": one.name, "filament": one.filament, "k": one.k,
+            })).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// The profile the page chose for a slot with this filament, of those
+    /// the printer listed.
+    fn slot_profile(
+        m: &Machine,
+        unit: i64,
+        id: &str,
+        args: &Value,
+    ) -> Result<Option<Choice>, String> {
+        let Some(index) = args["profile"].as_i64().filter(|_| bambu_pa::has(m)) else {
+            return Ok(None);
+        };
+        let name = if index == DEFAULT {
+            tr("Default")
+        } else {
+            (bambu_pa::listed(m, unit).iter())
+                .find(|one| one.index == index && one.filament == id)
+                .map(|one| one.name.clone())
+                .ok_or_else(|| tr("The printer has no such profile for this filament."))?
+        };
+        Ok(Some(Choice {
+            index,
+            name,
+            filament: id.to_owned(),
+        }))
+    }
+
     /// The order of the page's `holds`: `filament` an id of the list and
-    /// `color` "#RRGGBB"; without a filament the slot is cleared.
+    /// `color` "#RRGGBB"; without a filament the slot is cleared. `profile`
+    /// is its "PA Profile"; of a spool with a tag it is all there is.
     pub(super) fn slot_holds(&self, args: &Value) -> Result<Order, String> {
         let (unit, slot) = ids(args)?;
+        let mut profile = None;
         let filament = match args["filament"].as_str() {
             None => None,
             Some(id) => {
                 let (model, m) = self.slot_printer(args)?;
+                let held = tray(&m, unit, slot);
+                if let Some(held) = held.filter(|tray| tray.tagged()) {
+                    let choice = Self::slot_profile(&m, unit, &held.setting_id, args)?;
+                    if let Some(choice) = choice {
+                        return Ok(Order::Profile { unit, slot, choice });
+                    }
+                }
+                profile = Self::slot_profile(&m, unit, id, args)?;
                 let filament = (self.slot_filaments(&model, &m, unit)?.into_iter())
                     .find(|one| one.id == id)
                     .ok_or_else(|| tr("You need to select the material type and color first."))?;
@@ -193,6 +270,7 @@ impl Session {
             unit,
             slot,
             filament,
+            profile,
         })
     }
 }

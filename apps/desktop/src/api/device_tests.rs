@@ -2747,6 +2747,77 @@ fn an_ams_slot_is_loaded_unloaded_and_named_only_once_confirmed() {
 }
 
 #[test]
+fn a_slot_is_given_one_of_the_printer_s_own_profiles() {
+    let result = |index: i64, id: &str, k: &str| {
+        json!({ "cali_idx": index, "name": format!("Mine {index}"), "filament_id": id,
+            "k_value": k, "n_coef": "1.4", "setting_id": "" })
+    };
+    let mock = Mock::new(Setup {
+        profiles: Some(json!([
+            result(3, "GFL99", "0.031"),
+            result(5, "GFG99", "0.05"),
+            result(6, "GFL99", "12"),
+        ])),
+        ..Setup::default()
+    });
+    let probe = bambu_connected(&mock);
+    let slot = json!({ "unit": 0, "slot": 1 });
+    assert_eq!(probe.ask("device_slot", slot.clone())["profiles"], true);
+    let asked = probe.ask("device_slot_profiles", slot.clone());
+    let mut next = slot.clone();
+    next["after"] = asked["after"].clone();
+    let mut found = Value::Null;
+    probe.until("the printer's list", || {
+        found = probe.ask("device_slot_profiles", next.clone());
+        found["profiles"].is_array().then_some(())
+    });
+    assert_eq!(
+        sent_as(&mock, "extrusion_cali_get"),
+        [json!({ "command": "extrusion_cali_get", "filament_id": "", "nozzle_diameter": "0.4" })]
+    );
+    // One whose factor cannot be is left out.
+    assert_eq!(found["profiles"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        found["profiles"][0],
+        json!({ "index": 3, "name": "Mine 3", "filament": "GFL99", "k": 0.031 })
+    );
+    assert_eq!(found["chosen"], -1);
+
+    // Nothing of it is sent before it is confirmed; then what the slot
+    // holds first, and its profile after.
+    let holds = json!({ "action": "holds", "unit": 0, "slot": 1, "filament": "GFL99",
+        "color": "#11aa22", "profile": 3 });
+    let asked = probe.ask("device_command", holds.clone());
+    assert_eq!(asked["confirm"]["lines"][1], "PA Profile: Mine 3");
+    assert!(sent_as(&mock, "extrusion_cali_sel").is_empty());
+    probe.confirmed(holds.clone());
+    assert_eq!(sent_as(&mock, "ams_filament_setting").len(), 1);
+    let chosen = |index: i64| {
+        json!({ "command": "extrusion_cali_sel", "tray_id": 1, "ams_id": 0, "slot_id": 1,
+            "cali_idx": index, "filament_id": "GFL99", "nozzle_diameter": "0.4" })
+    };
+    assert_eq!(sent_as(&mock, "extrusion_cali_sel"), [chosen(3)]);
+    probe.until("the slot's profile", || {
+        (probe.ask("device_slot_profiles", next.clone())["chosen"] == 3).then_some(())
+    });
+    // "Default", and one that is another filament's.
+    let mut other = holds.clone();
+    other["profile"] = json!(-1);
+    probe.confirmed(other.clone());
+    assert_eq!(sent_as(&mock, "extrusion_cali_sel")[1], chosen(-1));
+    other["profile"] = json!(5);
+    assert_eq!(
+        probe.refused("device_command", other),
+        "The printer has no such profile for this filament."
+    );
+    // Without a word of it the slot keeps the one it has.
+    let mut without = holds;
+    without.as_object_mut().unwrap().remove("profile");
+    probe.confirmed(without);
+    assert_eq!(sent_as(&mock, "extrusion_cali_sel").len(), 2);
+}
+
+#[test]
 fn a_printer_not_in_developer_mode_is_sent_no_ams_command() {
     let mock = Mock::new(Setup {
         secured: true,

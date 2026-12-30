@@ -703,8 +703,14 @@ printers on 127.0.0.1. None was ever sent to a printer.
   button off with that reason, where the reference takes an unknown as
   yes; an external spool the printer has no filament for is not loaded;
   "Edit" on two extruders is of the spool picked and of the nozzle it feeds.
-  **not here**: a slot's "PA Profile" (`extrusion_cali_sel`: it stays as it
-  is), reading a tag again.
+  "PA Profile" (`src/device/bambu_pa.rs`) is one of the printer's own flow
+  dynamics results for the filament, asked for (`extrusion_cali_get`) as the
+  dialog opens and set (`extrusion_cali_sel`) after what the slot holds; of a
+  spool with a tag it is all that can be set. **differs**: the results are
+  those of the nozzle the slot feeds; while the printer has not listed them
+  the slot keeps the one it has; "Reset" leaves it too.
+  **not here**: reading a tag again, typing a factor K for a P1P with old
+  firmware (`extrusion_cali_set`).
 - **"AMS Settings"** (`src/device/bambu_options.rs`; AMSSetting.cpp): a
   button on the AMS card, its switches drawn from what the printer reports:
   "Insertion update" (gone for an AMS lite that always reads, `ams_f1/0`

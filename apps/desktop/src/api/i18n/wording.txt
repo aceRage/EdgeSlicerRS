@@ -76,6 +76,10 @@ Print with multiACE
 multiACE is checking the plate. This can take a few minutes; nothing prints yet.
 Spool for filament %1%
 No spool
+Asking the printer for its profiles...
+The printer did not list its profiles. The slot keeps the one it has.
+The printer has no such profile for this filament.
+The printer keeps no flow dynamics results.
 Asking the printer once more, then starting…
 loading unit %1% slot %2% failed
 multiACE

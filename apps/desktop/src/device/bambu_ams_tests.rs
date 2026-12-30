@@ -211,6 +211,7 @@ fn holds(unit: i64, slot: i64, filament: Option<(Filament, &str)>) -> Order {
         unit,
         slot,
         filament,
+        profile: None,
     }
 }
 
@@ -346,4 +347,45 @@ fn a_rack_s_slots_are_sent_as_bambu_s_hotend_page_does() {
         (&json!(255), &json!(253), &json!(0))
     );
     assert_eq!(sent(&m, unload(255, 0))["slot_id"], 255);
+}
+
+#[test]
+fn a_spool_with_a_tag_is_given_a_profile_and_nothing_else() {
+    let mut m = one();
+    let choice = Choice {
+        index: 4,
+        name: "Mine".into(),
+        filament: "GFA00".into(),
+    };
+    let profile = |unit, slot| Order::Profile {
+        unit,
+        slot,
+        choice: choice.clone(),
+    };
+    // A printer that keeps no results of its own.
+    assert!(why(&m, profile(0, 2)).starts_with("This Bambu spool's colour"));
+    say(
+        &mut m,
+        json!({ "cali_version": 0, "nozzle_diameter": "0.4" }),
+    );
+    assert_eq!(allowed(&m, 0, 2).edit, None);
+    assert_eq!(
+        sent(&m, profile(0, 2)),
+        json!({ "command": "extrusion_cali_sel", "tray_id": 2, "ams_id": 0, "slot_id": 2,
+            "cali_idx": 4, "filament_id": "GFA00", "nozzle_diameter": "0.4" })
+    );
+    assert!(why(&m, holds(0, 2, None)).starts_with("This Bambu spool's colour"));
+    // The external spool, by its own number.
+    assert_eq!(
+        sent(&m, profile(254, 0)),
+        json!({ "command": "extrusion_cali_sel", "tray_id": 254, "ams_id": 255, "slot_id": 0,
+            "cali_idx": 4, "filament_id": "GFA00", "nozzle_diameter": "0.4" })
+    );
+    // What the printer answers is what the slot has from then on.
+    let answer =
+        json!({ "print": { "command": "extrusion_cali_sel", "tray_id": 2, "cali_idx": 4 } });
+    m.read(&answer.to_string());
+    assert_eq!(tray(&m, 0, 2).unwrap().cali_idx, Some(4));
+    say(&mut m, json!({ "gcode_state": "RUNNING" }));
+    assert!(why(&m, profile(0, 2)).contains("while printing is not supported"));
 }
