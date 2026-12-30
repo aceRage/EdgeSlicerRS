@@ -11,14 +11,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
-mod device;
-mod hosts;
 mod menubar;
 mod outside;
-mod secrets;
 mod serve;
-mod snapmaker;
-mod ultranet;
+
+/// The printers' connections, a library of their own that the phone hub
+/// uses as well (crates/edge-devices).
+use edge_devices::{device, hosts, secrets, snapmaker, ultranet};
 
 use std::sync::Arc;
 
