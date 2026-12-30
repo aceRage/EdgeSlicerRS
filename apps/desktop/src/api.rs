@@ -48,6 +48,7 @@ mod memory;
 mod menu;
 mod mesh;
 mod mixed;
+mod multiace_device;
 mod multiace_sync;
 mod nozzles;
 mod older_projects;

@@ -534,6 +534,21 @@
             <header class="u1-bar"><h3 id="u1-filament-name">Filament</h3><button type="button" class="icon u1-tab u1-refresh" id="u1-refresh-filament" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5,10A6.5,6.5,0,1,1,14.6,5.4M15.2,2.3v3.4h-3.4"/></svg></button></header>
             <div id="u1-heads" class="u1-heads"></div>
           </section>
+          <!-- What the multiACE on it reports (device-multiace.js). -->
+          <section class="card u1-panel" id="u1-multiace" aria-labelledby="u1-ace-name" hidden>
+            <header class="u1-bar"><h3 id="u1-ace-name">multiACE</h3><button type="button" class="icon u1-tab u1-refresh" id="u1-ace-refresh" title="Read the units, slots and heads from multiACE again" aria-label="Refresh"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5,10A6.5,6.5,0,1,1,14.6,5.4M15.2,2.3v3.4h-3.4"/></svg></button><button type="button" id="u1-ace-preflight" title="multiACE's preflight page: check the filament swaps and start the print">Open preflight</button></header>
+            <div class="u1-ace">
+              <p id="u1-ace-inbox" role="status"></p>
+              <p id="u1-ace-said" class="quiet"></p>
+              <p id="u1-ace-trouble" role="status"></p>
+              <div id="u1-ace-body" hidden>
+                <h4 class="caps">Heads</h4>
+                <div id="u1-ace-heads" class="u1-ace-heads"></div>
+                <h4 class="caps">Units</h4>
+                <div id="u1-ace-units" class="dv-units"></div>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
       <div id="device-hms" class="dv-pane" hidden>

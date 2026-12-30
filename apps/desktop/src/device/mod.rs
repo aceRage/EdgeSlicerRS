@@ -600,6 +600,9 @@ pub fn gate(
             if state == "printing" || state == "preparing" {
                 return refuse(&tr(MOVING));
             }
+            if caps.family == "elegoo" && matches!(state, "paused" | "busy") {
+                return refuse(&tr(AT_WORK));
+            }
             if mm.abs() < 1.0 && !caps.fine {
                 return refuse(&tr(NOT_HERE));
             }
@@ -625,6 +628,10 @@ pub fn gate(
                     tr(") to locate the toolhead's position. This prevents device moving beyond the printable boundary and causing equipment wear.")
                 ));
             }
+            // The first Carbon says nothing of it.
+            if caps.family == "elegoo" && reading.homed.is_none() {
+                lines.push(tr(NOT_TOLD));
+            }
             lines.push(tr(CHECK));
             Ok(Confirm {
                 title: tr("Confirm"),
@@ -638,6 +645,9 @@ pub fn gate(
             }
             if state == "printing" || state == "preparing" {
                 return refuse(&tr(MOVING));
+            }
+            if caps.family == "elegoo" && matches!(state, "paused" | "busy") {
+                return refuse(&tr(AT_WORK));
             }
             confirm(
                 tr("Go Home"),
@@ -827,6 +837,11 @@ pub fn unavailable(caps: &Caps, part: &str) -> String {
 pub const NOT_HERE: &str = "This printer cannot do that from here.";
 /// The axes while a print runs (the reference turns them off then).
 pub const MOVING: &str = "The printer is printing: the axes and the extruder cannot be moved now.";
+
+/// A Centauri Carbon that is paused, levels, heats or homes: what a move does
+/// to such a job is written nowhere.
+pub const AT_WORK: &str = "The printer is at work or paused: its axes cannot be moved now.";
+pub const NOT_TOLD: &str = "This printer does not say whether its axes are homed. If it was just switched on, home them first.";
 
 /// A change of toolhead while a job is on the printer.
 pub const CHANGING: &str = "There is a print on the printer: its toolheads cannot be changed now.";

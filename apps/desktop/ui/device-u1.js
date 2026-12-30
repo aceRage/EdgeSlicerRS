@@ -64,6 +64,7 @@ function drawU1(known, r, answer) {
     $('u1-tab-lapse').hidden = !films;
   }
   drawU1Files(r);
+  drawMultiace();
   if (!known) for (const control of $('u1').querySelectorAll('.dv-control')) control.disabled = true;
 }
 

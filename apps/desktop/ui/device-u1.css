@@ -129,6 +129,27 @@ button.u1-head-edit[hidden] { display: none; }
 #u1-filament-dialog select { width: 100%; min-width: 0; }
 .u1-head figcaption { max-width: 100%; height: 1.5em; overflow: hidden; font-size: var(--size-small); line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
 
+/* multiACE: the heads in a row, and its units as an AMS's. */
+#u1-multiace { grid-column: 1 / -1; }
+/* It answers for itself, whether the rest of the printer does or not. */
+#device-native.offline #u1-multiace > :not(.u1-bar) { opacity: 1; }
+#u1-multiace[hidden], #u1-ace-body[hidden] { display: none; }
+#u1-ace-preflight { align-self: center; margin-inline: auto var(--space-2); }
+.u1-ace { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); }
+.u1-ace p { margin: 0; }
+.u1-ace > p:empty { display: none; }
+#u1-ace-inbox.waiting { color: var(--accent); font-weight: 600; }
+#u1-ace-trouble { white-space: pre-line; overflow-wrap: anywhere; }
+.u1-ace h4 { margin: var(--space-3) 0 var(--space-2); }
+.u1-ace-heads { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--space-2); }
+.u1-ace-head { min-width: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-float); }
+.u1-ace-head p { display: flex; align-items: center; gap: var(--space-2); min-height: 1.6em; }
+.u1-ace .dv-unit.off { opacity: 0.6; }
+/* A label of an earlier print, not of the spool that is there. */
+.u1-ace .dv-canister.hint .dv-can { border-style: dashed; }
+.u1-ace .dv-canister.hint .dv-can-fill { opacity: 0.35; }
+.u1-ace .dv-canister.hint .dv-can-type { border-radius: var(--radius-s); background: var(--surface-well); color: var(--text-2); }
+
 @container device (min-width: 700px) {
   .u1-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

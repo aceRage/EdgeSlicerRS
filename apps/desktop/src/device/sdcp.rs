@@ -8,7 +8,7 @@
 //! that commented out for the CC1"). The reference's Device tab shows the
 //! printer's own page and the CANVAS card: this page is beyond it (the
 //! owner's decision of 2026-11-15); the readings and commands are the ones
-//! its Printers tab and phone hub use, and the camera the one its hub
+//! its Printers tab and phone hub use (but for heat, moves 401 and home 402), and the camera the one its hub
 //! relays (`elegoo_camera`).
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::{
-    Caps, Command, Device, FanCap, Heater, HeaterCap, Reading, elegoo_camera::Relays,
+    Caps, Command, Device, FanCap, Heater, HeaterCap, JogCap, Reading, elegoo_camera::Relays,
     elegoo_canvas::Canvases,
 };
 use crate::api::i18n::{fill, tr};
@@ -168,7 +168,12 @@ impl Device for Sdcp {
             light: s["LightStatus"]["SecondLight"]
                 .as_i64()
                 .map(|_| "SecondLight".to_owned()),
-            jog: None,
+            // **Differs**: elegoo-link names the two commands and the
+            // reference offers neither. The printer's own page sends them.
+            jog: Some(JogCap {
+                z_label: tr("Bed"),
+                extrude: false,
+            }),
             slots: self.link.takes_canvas().then_some("canvas"),
             // Whether it has one only its answer to command 386 says.
             camera_frames: true,
@@ -278,6 +283,12 @@ impl Device for Sdcp {
                 };
                 self.send(403, json!({ key: whole(*target) }))
             }
+            // As the printer's own page: whole millimetres, minus the other way.
+            Command::Jog { axis, mm } => self.send(
+                401,
+                json!({ "Axis": axis.to_ascii_uppercase().to_string(), "Step": *mm as i64 }),
+            ),
+            Command::Home { .. } => self.send(402, json!({ "Axis": "XYZ" })),
             // `light_data`.
             Command::Light(on) => self.send(
                 403,
