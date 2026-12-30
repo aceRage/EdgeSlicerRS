@@ -7,7 +7,8 @@
 use std::path::Path;
 
 use edge_engine::{
-    Bed, Chosen, MeshStat, Model, Overrides, PaintKind, Saving, Unwatched, open_edges, simplify,
+    Bed, Chosen, MeshStat, Model, Overrides, PaintKind, Remade, Saving, Unwatched, open_edges,
+    simplify,
 };
 use edge_mesh::Mesh;
 
@@ -269,7 +270,16 @@ fn the_bed_is_found_in_a_parts_own_coordinates_and_a_repair_is_put_in() {
     .unwrap();
     assert!(report.triangles_after > 0);
     model
-        .set_part_meshes(Some(&BED), object, vec![(part, made, MeshStat::default())])
+        .set_part_meshes(
+            Some(&BED),
+            object,
+            vec![Remade {
+                part,
+                mesh: made,
+                stat: MeshStat::default(),
+                apart: 0.0,
+            }],
+        )
         .unwrap();
     assert!(!model.mesh_errors(object, None).unwrap().shown());
     assert!(lowest(&model).abs() < 1e-4);

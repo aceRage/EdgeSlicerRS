@@ -11,6 +11,9 @@ use super::{
 };
 use crate::{Mesh, Transform};
 
+/// A paint's codes, by triangle.
+type Listed<'a> = &'a [(u32, String)];
+
 /// The paint of a field's old mesh as the new one has it, by whatever way
 /// the part's other paint goes there.
 pub struct Laid<'a> {
@@ -18,7 +21,7 @@ pub struct Laid<'a> {
     pub under: &'a [(u32, String)],
     /// What the last bake left and what was there at the end, where other
     /// tools painted on it in between ([`Field::last_bake`]).
-    pub touched: Option<(&'a [(u32, String)], &'a [(u32, String)])>,
+    pub touched: Option<(Listed<'a>, Listed<'a>)>,
 }
 
 impl Field {
