@@ -184,6 +184,22 @@ fn send_problem(
         .or_else(|| problem(force))
 }
 
+/// What the sliced file says about nozzles, filled in
+/// ([`snapmaker::apply_sliced_nozzles`]).
+pub(super) fn apply_sliced_nozzles(
+    filaments: &mut [FileFilament],
+    heads: &mut [Toolhead],
+    settings: &edge_config::Settings,
+) {
+    let texts = |key: &str| settings.texts(key).unwrap_or_default();
+    let (sizes, flows) = (texts("nozzle_diameter"), texts("filament_volume_type"));
+    // The file's filaments are numbered by its tools, each a nozzle; with
+    // more of them than nozzles, the one it was sliced on.
+    snapmaker::apply_sliced_nozzles(filaments, heads, sizes, flows, |filament| {
+        edge_config::variants::process_extruder(settings, sizes.len(), filament)
+    });
+}
+
 /// The file's filaments, each with its colour and type and whether the
 /// print uses it (RemoteSend.cpp `file_filaments_of`).
 pub(super) fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
@@ -829,7 +845,7 @@ impl Session {
                 Some(Err(error)) => return Err(error),
                 None => Vec::new(),
             };
-            snapmaker::apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
+            apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
             let mapping = match args["options"]["mapping"].as_array() {
                 Some(chosen) => chosen
                     .iter()
@@ -920,7 +936,7 @@ impl Session {
             _ => String::new(),
         };
         let mut file = file_filaments(&done.sliced);
-        snapmaker::apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
+        apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
         let mapping: Vec<i32> = match args.get("mapping").and_then(Value::as_array) {
             Some(chosen) => chosen
                 .iter()

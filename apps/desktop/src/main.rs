@@ -12,16 +12,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
-mod device;
-mod hosts;
 mod mcp;
 mod menubar;
 mod outside;
-mod secrets;
 mod serve;
-mod snapmaker;
-mod test_mode;
-mod ultranet;
+
+/// The printers' connections, a library of their own that the phone hub
+/// uses as well (crates/edge-devices).
+use edge_devices::{device, hosts, secrets, snapmaker, test_mode, ultranet};
 
 use std::sync::Arc;
 
@@ -576,7 +574,9 @@ fn agent_window(app: &tauri::App, mcp: &Arc<mcp::Mcp>) -> tauri::Result<()> {
 
 /// Starts a copy for an agent to drive.
 fn agent_start(launch: &mcp::guard::Launch) -> Result<(Arc<Session>, Arc<mcp::Mcp>), String> {
-    test_mode::enable(&launch.datadir);
+    test_mode::enable(&launch.datadir, |line| {
+        mcp::log::line(mcp::log::Level::Warning, line)
+    });
     mcp::log::open(&launch.datadir).map_err(|error| format!("no log could be kept: {error}"))?;
     let session = Arc::new(Session::with_settings(
         launch.model.clone(),

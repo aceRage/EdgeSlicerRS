@@ -82,12 +82,22 @@ fn first_report(sample: &Sample) -> Value {
     let mut print = of(include_str!("samples/idle.json"));
     match sample.key {
         "h2d" => {
-            merge(&mut print, of(include_str!("../ultranet/samples/h2d.json")));
+            merge(
+                &mut print,
+                of(include_str!(
+                    "../../../../crates/edge-devices/src/ultranet/samples/h2d.json"
+                )),
+            );
             // Bits 12 and 13: an SD card, normal.
             print["aux"] = json!("1000");
         }
         "h3c" => {
-            merge(&mut print, of(include_str!("../ultranet/samples/h3c.json")));
+            merge(
+                &mut print,
+                of(include_str!(
+                    "../../../../crates/edge-devices/src/ultranet/samples/h3c.json"
+                )),
+            );
             // The flags are not in the recording: empty, but for the card.
             for flags in ["cfg", "fun", "stat"] {
                 print[flags] = json!("");
