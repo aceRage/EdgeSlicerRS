@@ -89,9 +89,10 @@
     // plate's lock and name (`plate_menu`), then what its icons beside
     // the plate do and "Duplicate Current Plate", there being no Edit
     // menu here to hold it.
-    menu(x, y, id) {
+    async menu(x, y, id) {
       const plate = this.listed(id);
       if (!plate || !this.edit()) return;
+      await window.CustomModels.refresh();
       const project = this.project();
       const on = this.copiesOn(id);
       const count = project.plates.length;
@@ -129,6 +130,7 @@
       return [
         [t('Add Primitive'), null, { items: window.Shapes.items(shape, disabled).concat([null, ...edit.drawings('part', null)]) }],
         [t('Add Handy models'), null, { items: window.Shapes.handy(handy, disabled) }],
+        [t('Add Custom Models'), null, { items: window.CustomModels.items((path) => edit.addFiles([path], 'keep', { shipped: true, ...plate }), edit.wholeObjects(), disabled) }],
         [t('Add Models'), () => edit.add(), { disabled }],
         [`${t('Image to object')}...`, () => window.ImageObject.add(id), { disabled, title: t('Make a printable object from the outline of a PNG or JPG image: a cookie cutter, a box with a lid or a clicker') }],
       ];
@@ -136,8 +138,10 @@
 
     // The right button beside the objects and the plates, and on the bed of
     // a project that has nothing yet (`create_default_menu`).
-    defaultMenu(x, y) {
-      if (this.edit() && this.edit().editing() && !this.edit().busy) this.host.menu(x, y, this.adding(null));
+    async defaultMenu(x, y) {
+      if (!this.edit() || !this.edit().editing() || this.edit().busy) return;
+      await window.CustomModels.refresh();
+      this.host.menu(x, y, this.adding(null));
     },
 
     // The menu from the keys, under what has them (Shift+F10, the menu key).

@@ -144,6 +144,13 @@ const Menu = (() => {
     uncut(answer.uncut);
   }
 
+  // One of the app's own folders in the system's file manager; in a browser
+  // its path is said.
+  async function showFolder(name) {
+    if (tauri) await tauri.core.invoke('show_folder', { name });
+    else say((await call('folder', { name })).path);
+  }
+
   async function exportStls(which = {}) {
     const dir = await pick('stl_folder');
     if (!dir) return;
@@ -526,6 +533,7 @@ const Menu = (() => {
       case 'calibration.yolo_perfectionist': return go(() => Calib.flowRate('flow_yolo_perfectionist'));
       case 'calibration.tutorial': return go(Calib.tutorial);
       case 'help.shortcuts': return go(showShortcuts);
+      case 'help.config_folder': return go(() => showFolder('data'));
       case 'help.wizard': return go(() => openPrinterSelection({ wizard: true }));
       case 'app.about': case 'help.about': return go(showAbout);
       case 'app.preferences': return go(showPreferences);
@@ -803,7 +811,7 @@ const Menu = (() => {
     return Prefs.show();
   }
 
-  return { refresh, run, pageState, exportSliced, exportStl, exportStls, get tree() { return tree; } };
+  return { refresh, run, pageState, exportSliced, exportStl, exportStls, showFolder, get tree() { return tree; } };
 })();
 
 // The first menu, and again as the session changes (app.js `tick` calls

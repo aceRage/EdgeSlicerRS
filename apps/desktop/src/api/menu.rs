@@ -260,7 +260,6 @@ const NO_MOBILE_HUB: &str = "not yet: there is no Mobile Hub";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
 const NO_COSTS: &str = "not yet: no prices or rates of your own are kept";
 const NO_LAYOUT: &str = "not yet: the sidebar's layout is not reset";
-const NO_FOLDER: &str = "not yet: folders are not shown in the system's file manager";
 const NO_LOGS: &str = "not yet: the app keeps no logs";
 const NO_TIPS: &str = "not yet: there are no tips";
 const NO_UPDATES: &str = "not yet: there are no releases to check for";
@@ -823,8 +822,7 @@ static HELP: &[Node] = &[
         "Show Configuration Folder",
         "Show Configuration Folder",
         When::Always,
-    )
-    .waits(NO_FOLDER)),
+    )),
     I(item(
         "help.migrate",
         "Migrate Filament Presets",

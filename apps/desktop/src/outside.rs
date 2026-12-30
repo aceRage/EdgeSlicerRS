@@ -444,6 +444,9 @@ pub enum HandOff {
     Web(String),
     /// A project file (`.3mf`) Bambu Studio is to open.
     BambuStudio(PathBuf),
+    /// A folder of the app's own, in the system's file manager
+    /// (`desktop_open_folder`).
+    Folder(PathBuf),
 }
 
 /// Whether Bambu Connect is installed here (`detect_installed`).
@@ -566,6 +569,23 @@ pub fn perform(what: &HandOff) -> Outcome {
                 Outcome::Launched
             } else {
                 Outcome::Failed(CONNECT_SCHEME.into())
+            }
+        }
+        HandOff::Folder(dir) => {
+            let path = dir.to_string_lossy().into_owned();
+            if !dir.is_dir() {
+                return Outcome::Failed(path);
+            }
+            // Not waited for: Explorer says it failed when it did not.
+            let program = match () {
+                () if cfg!(target_os = "macos") => "open",
+                () if cfg!(windows) => "explorer",
+                () => "xdg-open",
+            };
+            if start(&[program.into(), path.clone()]) {
+                Outcome::Launched
+            } else {
+                Outcome::Failed(path)
             }
         }
         HandOff::BambuStudio(file) => {

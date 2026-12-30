@@ -301,6 +301,23 @@ fn hand_off(
     }
 }
 
+/// Opens one of the app's own folders in the system's file manager, by its
+/// name ([`Session::folder_named`]): the page can name no other.
+#[tauri::command(async)]
+fn show_folder(
+    webview: tauri::Webview,
+    session: tauri::State<'_, Arc<Session>>,
+    name: String,
+) -> Result<(), String> {
+    main_only(&webview)?;
+    let dir = session.folder_named(&name)?;
+    match outside::perform(&outside::HandOff::Folder(dir)) {
+        outside::Outcome::Launched => Ok(()),
+        outside::Outcome::NotFound => Err(name),
+        outside::Outcome::Failed(path) => Err(path),
+    }
+}
+
 /// Keeps the open projects for the next start, if Preferences say so.
 fn keep_projects(session: &Arc<Session>) {
     match session.call("session_keep", &json!({})) {
@@ -590,6 +607,7 @@ fn main() {
             pick,
             pick_models,
             hand_off,
+            show_folder,
             close_window
         ])
         .build(tauri::generate_context!())

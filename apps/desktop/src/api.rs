@@ -28,6 +28,7 @@ mod clearances;
 mod clipboard;
 mod compare;
 mod costs;
+mod custom_models;
 mod device;
 mod edit;
 mod emboss;
@@ -1783,6 +1784,9 @@ impl Session {
             }
             name if gcode_pictures::JSON.contains(&name) => self.gcode_pictures(args),
             name if menu::JSON.contains(&name) => self.menu_json(name, args),
+            "custom_models" => self.custom_model_list(),
+            "custom_model_save" => self.custom_model_save(args),
+            "folder" => Ok(json!({ "path": shown(&self.folder_named(needed(args, "name")?)?) })),
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
             name if spoolman::JSON.contains(&name) => self.spoolman_json(name, args),
