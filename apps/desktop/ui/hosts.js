@@ -759,7 +759,7 @@ function watchQueue() {
 function openPreflight(job) {
   const url = hostsState.info && hostsState.info.device_url;
   if (!url || !framable(url) || new URL(url).origin !== new URL(job.page).origin) {
-    inform(t('Send to multiACE'), `${job.message}\n${job.page}`);
+    inform(job.title || t('Send to multiACE'), `${job.message}\n${job.page}`);
     return;
   }
   hostsState.preflight = job.page;

@@ -112,16 +112,20 @@ fn notes(all: &Loadout) -> Vec<String> {
             "multiACE did not send its full state, so no hints are shown.",
         ));
     }
-    if !all.odd.is_empty() {
-        let mut list = (all.odd.iter().take(6).cloned())
-            .collect::<Vec<_>>()
-            .join("; ");
-        if all.odd.len() > 6 {
-            list.push_str("; …");
-        }
-        said.push(tr("Not understood in multiACE's answer, and left out: %s").replace("%s", &list));
-    }
+    said.extend(left_out(all));
     said
+}
+
+/// What in the answers was not understood, the first few; none where all was.
+pub(super) fn left_out(all: &Loadout) -> Option<String> {
+    let mut list = (all.odd.iter().take(6).cloned())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if all.odd.len() > 6 {
+        list.push_str("; …");
+    }
+    let said = tr("Not understood in multiACE's answer, and left out: %s");
+    (!list.is_empty()).then(|| said.replace("%s", &list))
 }
 
 /// How many filaments there are after it (`plan_apply`): as many as the

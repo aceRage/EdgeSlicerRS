@@ -21,7 +21,7 @@ use super::{Answer, Connection, Failure, Form, Host, Http, Progress, Timeouts, U
 use crate::api::i18n::tr;
 
 const INBOX: &str = "multiace/api/preflight/inbox";
-const PAGE: &str = "/multiace/";
+pub const PAGE: &str = "/multiace/";
 
 /// The web origin multiACE is served on, from what the person typed
 /// (`origin_of`); none where there is no usable host. Moonraker's port 7125 is
@@ -132,6 +132,40 @@ fn detail(answer: &Answer) -> String {
         .unwrap_or_default()
 }
 
+/// What is in the inbox (`InboxStatus`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inbox {
+    /// Not asked, or not said.
+    Unknown,
+    Empty,
+    /// A file, by its name; empty where it is not named.
+    Waiting(String),
+    /// A multiACE older than its inbox.
+    Missing,
+}
+
+/// The name of the file waiting, by an answer; none where the answer does not
+/// say whether there is one.
+fn pending(answer: &Answer) -> Option<Option<String>> {
+    let json = answer.json().filter(|_| answer.ok())?;
+    let pending = &json["pending"];
+    let pending = (pending.as_bool()).or_else(|| pending.as_f64().map(|n| n != 0.0))?;
+    Some(pending.then(|| json["name"].as_str().unwrap_or_default().to_owned()))
+}
+
+/// Looks into the inbox (`inbox_status_of`), taking nothing out of it.
+fn inbox(http: &Http) -> Inbox {
+    match http.get(INBOX) {
+        Ok(answer) if answer.status == 404 => Inbox::Missing,
+        Ok(answer) => match pending(&answer) {
+            Some(Some(name)) => Inbox::Waiting(name),
+            Some(None) => Inbox::Empty,
+            None => Inbox::Unknown,
+        },
+        Err(_) => Inbox::Unknown,
+    }
+}
+
 /// One printer's inbox.
 pub struct MultiAce {
     http: Http,
@@ -189,10 +223,8 @@ impl MultiAce {
         if answer.status == 404 {
             return Err(self.refusal(&answer));
         }
-        let json = answer.json().filter(|_| answer.ok()).unwrap_or_default();
-        let pending = json["pending"].as_bool() == Some(true)
-            || json["pending"].as_f64().is_some_and(|n| n != 0.0);
-        Ok(json["name"].as_str().filter(|_| pending).map(str::to_owned))
+        let waiting = pending(&answer).flatten();
+        Ok(waiting.filter(|name| !name.is_empty()))
     }
 }
 

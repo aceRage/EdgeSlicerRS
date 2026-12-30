@@ -359,3 +359,271 @@ fn only_an_address_of_a_printer_is_read() {
     }
     assert!(!is_cloud("http://notsnapmaker.com"));
 }
+
+// ---- what Device shows (tests/slic3rutils/multiace_device_tests.cpp) ----
+
+const INBOX: &str = "multiace/api/preflight/inbox";
+
+/// Multi mode, two units connected, head 2 fed by hand, a 0.6 nozzle on head 3.
+pub const DEVICE_LIVE: &str = r##"{
+  "live_slots": [
+    {"ace": 0, "slot": 0, "material": "PLA",  "color": "#ff8800"},
+    {"ace": 1, "slot": 3, "material": "PETG", "color": "#000080"}
+  ],
+  "head_ctx": {
+    "mode": "multi",
+    "head_ace": {"0": 0, "1": 1, "2": 2, "3": 3},
+    "ace_heads": [0, 1, 2, 3],
+    "manual_heads": [{"head": 2, "material": "TPU", "color": "#000000"}],
+    "head_nozzles": {"0": 0.4, "1": 0.4, "2": 0.4, "3": 0.6},
+    "connected_aces": [0, 1]
+  }
+}"##;
+
+pub const DEVICE_STATE: &str = r##"{
+  "display_index_base": 1,
+  "aces": [
+    {"idx": 0, "connected": true, "protocol": "ace2", "humidity": 31.6, "temp": 41,
+     "dryer": {"status": "drying", "target_temp": 55}, "unit_name": "Left shelf",
+     "slots": [
+        {"idx": 0, "state": "ready", "source": "rfid", "material": "PLA", "color": "#ff8800", "brand": "Anycubic"},
+        {"idx": 1, "state": "empty"},
+        {"idx": 2, "state": "ready", "source": "derived", "material": "ABS", "color": "#ffffff"},
+        {"idx": 3, "state": "loading"}
+     ]},
+    {"idx": 1, "connected": true, "humidity": null, "dryer": {},
+     "slots": [
+        {"idx": 3, "state": "ready", "source": "override", "material": "PETG", "color": "#000080"}
+     ]}
+  ],
+  "toolheads": [
+    {"idx": 0, "ace": 0, "slot": 0, "source": "rfid"},
+    {"idx": 1, "ace": null, "slot": null},
+    {"idx": 2, "manual": true, "material": "TPU", "color": "#000000"},
+    {"idx": 3, "ace": 1, "slot": 3, "load_failed": true}
+  ]
+}"##;
+
+fn looked(printer: &Printer) -> Look {
+    look(&printer.address(), "", Timeouts::default()).unwrap()
+}
+
+fn feeds(all: &Loadout) -> [Feed; 4] {
+    [0, 1, 2, 3].map(|head| all.feed(head))
+}
+
+#[test]
+fn the_units_and_heads_of_multi_mode() {
+    let printer = printer(&[
+        (VERSION, 200, r#"{"version": "1.97"}"#),
+        (LIVEDATA, 200, DEVICE_LIVE),
+        (STATE, 200, DEVICE_STATE),
+        (
+            INBOX,
+            200,
+            r#"{"pending": true, "name": "benchy.gcode", "size": 1234}"#,
+        ),
+    ]);
+    let seen = looked(&printer);
+    // Four GETs and nothing else, the inbox last.
+    let got = printer.got();
+    let wanted = [VERSION, LIVEDATA, STATE, INBOX].map(|path| format!("/{path}"));
+    assert_eq!(printer.asked().len(), 4);
+    assert!(got.iter().all(|got| got.method == "GET"));
+    assert_eq!(
+        got.iter().map(|got| &got.url).collect::<Vec<_>>(),
+        wanted.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(seen.inbox, Inbox::Waiting("benchy.gcode".into()));
+
+    let all = seen.loadout.unwrap();
+    assert!(all.odd.is_empty(), "{:?}", all.odd);
+    // Units 2 and 3 are not there and report nothing.
+    assert_eq!(all.cards().collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(
+        all.units[0],
+        Unit {
+            listed: true,
+            connected: Some(true),
+            humidity: Some(31.6),
+            temperature: Some(41.0),
+            dryer: "drying".into(),
+            name: "Left shelf".into(),
+        }
+    );
+    assert_eq!(
+        (all.units[1].humidity, all.units[1].dryer.as_str()),
+        (None, "")
+    );
+    let slots = all.slots(0);
+    assert_eq!(slots[0].source, Some(Source::Rfid));
+    assert!(slots[1].empty && slots[2].hint());
+    // A slot that is being loaded is neither known nor empty.
+    assert_eq!((slots[3].source, slots[3].empty), (None, false));
+    assert_eq!(slots[3].status, "loading");
+    assert_eq!(all.slots(1)[3].source, Some(Source::Override));
+
+    use Feed::{AnyUnit, HandFed};
+    assert_eq!(feeds(&all), [AnyUnit, AnyUnit, HandFed, AnyUnit]);
+    assert_eq!(all.heads[0].loaded, Some((0, 0)));
+    assert_eq!(all.heads[1].loaded, None);
+    assert!(all.heads[3].failed && !all.heads[0].failed);
+    assert_eq!(all.heads[3].nozzle, Some(0.6));
+}
+
+/// `head_ace` names a unit for every head, those on a side feeder too: only
+/// `ace_heads` says which are fed by it.
+#[test]
+fn in_head_mode_the_wiring_is_ace_heads_and_then_head_ace() {
+    let of = |context: &str, state: &str| {
+        let live = format!(r#"{{"live_slots": [], "head_ctx": {{"mode": "head", {context}}}}}"#);
+        parse(&live, Some(state)).unwrap()
+    };
+    use Feed::{HandFed, SideFeeder, Unit, Unknown};
+    let whole = r#""head_ace": {"0": 1, "1": 0, "2": 2, "3": 3}"#;
+    // Head 2's side feeder is empty, so `feeders` leaves it out.
+    let feeders = r##""feeders": [{"head": 3, "material": "PETG", "color": "#123456"}]"##;
+    let all = of(&format!(r#"{whole}, "ace_heads": [0, 1], {feeders}"#), "{}");
+    assert_eq!(feeds(&all), [Unit(1), Unit(0), SideFeeder, SideFeeder]);
+    assert_eq!(all.tools[3].colour, "#123456");
+    assert!(all.odd.is_empty(), "{:?}", all.odd);
+    // A multiACE without the list: as the reference reads it.
+    let all = of(r#""head_ace": {"0": 1, "1": 0}"#, "{}");
+    assert_eq!(feeds(&all), [Unit(1), Unit(0), Unknown, Unknown]);
+    // An empty one names no head, and only what is flagged is known.
+    let flags = r#"{"toolheads": [{"idx": 0, "feeder": true}, {"idx": 1, "manual": true}]}"#;
+    let all = of(&format!(r#"{whole}, "ace_heads": []"#), flags);
+    assert_eq!(feeds(&all), [SideFeeder, HandFed, Unknown, Unknown]);
+    // What is no head or no unit is told.
+    let all = of(
+        r#""head_ace": {"0": 7, "9": 0}, "ace_heads": [0, 4], "head_nozzles": {"0": "wide", "1": null}"#,
+        "{}",
+    );
+    assert_eq!(feeds(&all), [Unknown; 4]);
+    assert_eq!(
+        all.odd,
+        ["head_ace[0]", "head_ace[9]", "ace_heads", "head_nozzles[0]"]
+    );
+}
+
+#[test]
+fn whether_a_unit_is_there() {
+    // Not said of any: only the one with a slot known gets a card.
+    let all = parse(
+        r##"{"live_slots": [{"ace": 1, "slot": 1, "material": "PLA", "color": "#00ff00"}],
+             "head_ctx": {"mode": "head", "connected_aces": null}}"##,
+        None,
+    )
+    .unwrap();
+    assert_eq!(all.cards().collect::<Vec<_>>(), [1]);
+    assert_eq!(all.units[1].connected, None);
+
+    // One that is off has a card, and no spool of an old label.
+    let all = parse(
+        r#"{"live_slots": [], "head_ctx": {"mode": "multi", "connected_aces": [0]}}"#,
+        Some(
+            r#"{"display_index_base": 0, "aces": [
+                {"idx": 0, "connected": true, "slots": []},
+                {"idx": 1, "connected": false, "slots": [
+                    {"idx": 0, "state": "ready", "material": "PLA", "source": "derived"}]}]}"#,
+        ),
+    )
+    .unwrap();
+    assert_eq!((all.base, all.cards().collect::<Vec<_>>()), (0, vec![0, 1]));
+    assert_eq!(all.units[1].connected, Some(false));
+    assert_eq!(all.slots(1)[0].source, None);
+}
+
+#[test]
+fn the_names_of_the_engines_own_status() {
+    let live = r#"{"live_slots": [], "head_ctx": {"mode": "multi"}}"#;
+    let all = parse(
+        live,
+        Some(
+            r#"{"head_source": {"0": null, "1": {"ace_index": 0, "slot": 2, "type": "PLA"},
+                                "2": {"ace_index": 7, "slot": 0}},
+                "aces": [{"idx": 0, "dryer_status": {"status": "drying"}}],
+                "toolheads": [{"idx": 3, "source": {"ace": 1, "slot": 1}}]}"#,
+        ),
+    )
+    .unwrap();
+    assert_eq!(all.units[0].dryer, "drying");
+    let loaded: Vec<_> = all.heads.iter().map(|head| head.loaded).collect();
+    assert_eq!(loaded, [None, Some((0, 2)), None, Some((1, 1))]);
+    // There is no unit 7: left out, and told.
+    assert_eq!(all.odd, ["head_source[2]: ace, slot"]);
+
+    for (dryer, said, odd) in [
+        (r#""off""#, "", 0),
+        (r#""Heating""#, "Heating", 0),
+        (r#"{"status": "stop"}"#, "", 0),
+        (r#"{"active": true}"#, "on", 0),
+        (r#"{"running": false}"#, "", 0),
+        ("true", "on", 0),
+        ("false", "", 0),
+        ("{}", "", 0),
+        ("null", "", 0),
+        ("7", "", 1),
+        (r#"{"mode": 3}"#, "", 1),
+    ] {
+        let state = format!(r#"{{"aces": [{{"idx": 0, "dryer": {dryer}}}]}}"#);
+        let all = parse(live, Some(&state)).unwrap();
+        assert_eq!(
+            (all.units[0].dryer.as_str(), all.odd.len()),
+            (said, odd),
+            "{dryer}"
+        );
+    }
+}
+
+#[test]
+fn normal_mode_and_failures_on_device() {
+    // Normal mode is an answer here, and no error.
+    let normal = printer(&[
+        (
+            LIVEDATA,
+            200,
+            r#"{"live_slots": [], "head_ctx": {"mode": "normal", "connected_aces": []}}"#,
+        ),
+        (INBOX, 200, r#"{"pending": 0}"#),
+    ]);
+    let seen = looked(&normal);
+    assert_eq!(seen.inbox, Inbox::Empty);
+    let all = seen.loadout.unwrap();
+    assert_eq!((feeds(&all), all.cards().count()), ([Feed::Stock; 4], 0));
+    assert!(asked(&normal).unwrap_err().contains("normal mode"));
+
+    // An old one: no loadout, and no inbox.
+    let old = printer(&[(VERSION, 200, r#"{"version": "1.10"}"#)]);
+    let seen = looked(&old);
+    assert!(!seen.unreachable && seen.loadout.unwrap_err().contains("too old"));
+    assert_eq!(seen.inbox, Inbox::Missing);
+
+    // Nobody there: the inbox is not asked for.
+    let address = {
+        let gone = printer(&[]);
+        gone.address()
+    };
+    let seen = look(&address, "", Timeouts::default()).unwrap();
+    assert!(seen.unreachable && seen.loadout.is_err());
+    assert_eq!(seen.inbox, Inbox::Unknown);
+}
+
+#[test]
+fn what_the_inbox_says() {
+    let of = |status: u16, body: &'static str| {
+        let printer = Printer::start(Box::new(move |_, _| (status, body.into())), None);
+        let connection = Connection {
+            print_host: printer.address(),
+            ..Connection::default()
+        };
+        super::super::inbox(&Http::new(&connection, Timeouts::default()).unwrap())
+    };
+    assert_eq!(of(200, r#"{"pending": false}"#), Inbox::Empty);
+    assert_eq!(of(200, r#"{"pending": 1}"#), Inbox::Waiting(String::new()));
+    assert_eq!(of(404, "{}"), Inbox::Missing);
+    // A web server that does not take GET, and answers that do not say.
+    for (status, body) in [(405, "{}"), (200, "{}"), (200, "<html>"), (500, "")] {
+        assert_eq!(of(status, body), Inbox::Unknown, "{status} {body}");
+    }
+}
