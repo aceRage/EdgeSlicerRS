@@ -616,6 +616,7 @@ pub mod i18n;
 mod print_history;
 mod print_host;
 mod printers;
+mod rack_request;
 mod settings;
 mod snapmaker_account;
 mod spoolman;
