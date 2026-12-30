@@ -11800,6 +11800,13 @@ impl Sliced {
         self.heights.top_of(index)
     }
 
+    /// How far a raft lifts an object, and how high over the bed its layers
+    /// begin without one, in mm.
+    pub(crate) fn stands(&self, object: usize) -> (f64, f64) {
+        let lift = self.seams.lifts.get(object).copied().unwrap_or(0.0);
+        (lift, self.seams.floor)
+    }
+
     /// For each entry, whether it is the first on its layer.
     pub(crate) fn starts(&self) -> Vec<bool> {
         let mut begun = vec![false; self.layers.len()];

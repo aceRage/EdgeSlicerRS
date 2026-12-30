@@ -91,6 +91,9 @@ pub struct Listener {
     place: Place,
     started: AtomicBool,
     heard: Arc<Heard>,
+    /// The port taken, which a test leaves to the system (`Here(0)`).
+    #[cfg(test)]
+    port: std::sync::atomic::AtomicU16,
 }
 
 impl Listener {
@@ -99,6 +102,8 @@ impl Listener {
             place,
             started: AtomicBool::new(false),
             heard: Arc::default(),
+            #[cfg(test)]
+            port: Default::default(),
         }
     }
 
@@ -126,8 +131,16 @@ impl Listener {
             .map(|one| one.ip)
     }
 
+    /// Where it listens, once it does.
+    #[cfg(test)]
+    pub fn port(&self) -> u16 {
+        self.port.load(Ordering::SeqCst)
+    }
+
     fn listen(&self) -> std::io::Result<()> {
         let socket = open(self.place)?;
+        #[cfg(test)]
+        (self.port).store(socket.local_addr()?.port(), Ordering::SeqCst);
         let heard: Weak<Heard> = Arc::downgrade(&self.heard);
         std::thread::Builder::new()
             .name("bambu-nearby".into())
