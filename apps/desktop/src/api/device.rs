@@ -356,4 +356,4 @@ impl Session {
 
 #[cfg(test)]
 #[path = "device_tests.rs"]
-mod tests;
+pub(super) mod tests;

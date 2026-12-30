@@ -118,7 +118,10 @@ impl Pictures {
                 let call = |action: &str, args: Value| found.device.camera(action, &args);
                 // The apps are shown pictures; the desktop's page plays more.
                 let started = call("start", json!({ "h264": false }))?;
-                if started["kind"].as_str().is_some_and(|kind| kind != "mjpeg") {
+                if started["kind"]
+                    .as_str()
+                    .is_some_and(|kind| !matches!(kind, "jpeg" | "mjpeg"))
+                {
                     let _ = call("stop", json!({}));
                     return Err("This camera's video has to be converted for a phone, which this hub does not do.".into());
                 }

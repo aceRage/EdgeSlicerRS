@@ -29,6 +29,7 @@ pub(crate) fn listed(
                 "printhost"
             },
             ip: "127.0.0.1".into(),
+            serial: String::new(),
         },
         Connection {
             host_type: "octoprint".into(),
@@ -321,4 +322,70 @@ fn a_closed_board_asks_nothing_and_leaves_no_thread_behind() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(count.load(Ordering::SeqCst) <= 2);
+}
+
+#[test]
+fn a_serial_number_is_in_no_text_of_a_printer() {
+    let listed = |name: &str| Listed {
+        id: "bambu-1".into(),
+        name: name.into(),
+        model: "P1S".into(),
+        kind: "bambu",
+        ip: String::new(),
+        serial: "00M00A000000001".into(),
+    };
+    for (name, shown) in [
+        ("00m00a000000001 ", "P1S"),
+        ("Shed 00M00A000000001", "Shed ********"),
+        ("Shed", "Shed"),
+    ] {
+        assert_eq!(listed(name).shown().name, shown);
+    }
+    let one = listed("Shed");
+    let reading = one.told_reading(Reading {
+        file: "00m00a000000001_\u{e9}t\u{e9}.3mf".into(),
+        message: "no answer from 00M00A000000001".into(),
+        ..Reading::default()
+    });
+    assert_eq!(reading.file, "********_\u{e9}t\u{e9}.3mf");
+    assert_eq!(reading.message, "no answer from ********");
+}
+
+#[test]
+fn an_endless_text_of_a_printer_is_cut() {
+    let endless = "\u{e9}".repeat(4 << 20);
+    let listed = Listed {
+        id: "1".into(),
+        name: endless.clone(),
+        model: String::new(),
+        kind: "printhost",
+        ip: String::new(),
+        serial: String::new(),
+    }
+    .shown();
+    let reading = listed.told_reading(Reading {
+        file: endless.clone(),
+        message: endless,
+        ..Reading::default()
+    });
+    let known = Known {
+        listed,
+        caps: None,
+        reading: Some(reading),
+        online: true,
+        error: String::new(),
+        seen: None,
+        asked: None,
+        next: Instant::now(),
+    };
+    assert!(row(&known, "/r/t").to_string().len() < 2500);
+}
+
+#[test]
+fn the_id_of_a_hidden_printer_needs_the_hubs_key() {
+    let (hide, other) = (Hide::new("one"), Hide::new("two"));
+    let id = hide.id("bambu", "00M00A000000001");
+    assert_eq!(id, Hide::new("one").id("bambu", "00M00A000000001"));
+    assert_ne!(id, hide.id("bambu", "00M00A000000002"));
+    assert_ne!(id, other.id("bambu", "00M00A000000001"));
 }

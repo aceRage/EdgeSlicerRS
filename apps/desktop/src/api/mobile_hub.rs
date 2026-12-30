@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use serde_json::{Value, json};
 
 use edge_devices::desk::{Desk, Found};
-use edge_hub::printers::{Listed, Printers};
+use edge_hub::printers::{Hide, Listed, Printers};
 
 use super::{Session, all_printers::BAMBU, i18n::tr, lock};
 use crate::ultranet::client::Session as Link;
@@ -37,26 +37,25 @@ pub(super) struct MobileHub {
 
 /// The app's printers for the phones: those of "Printers"
 /// (`all_printers`), through the same connections.
-struct Shown(Arc<OnceLock<Weak<Session>>>);
-
-/// What stands for a Bambu Lab printer's serial number on a phone.
-fn hidden(dev_id: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, dev_id.as_bytes());
-    let hex: String = (digest.as_ref().iter().take(8))
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("bambu-{hex}")
+struct Shown {
+    session: Arc<OnceLock<Weak<Session>>>,
+    /// Makes what stands for a Bambu Lab printer's serial number.
+    hide: OnceLock<Hide>,
 }
 
 impl Shown {
     fn session(&self) -> Option<Arc<Session>> {
-        self.0.get()?.upgrade()
+        self.session.get()?.upgrade()
     }
 }
 
 impl Printers for Shown {
+    fn hide(&self, hide: Hide) {
+        let _ = self.hide.set(hide);
+    }
+
     fn list(&self) -> Vec<Listed> {
-        let Some(session) = self.session() else {
+        let (Some(session), Some(hide)) = (self.session(), self.hide.get()) else {
             return Vec::new();
         };
         let mut out: Vec<Listed> = (lock(&session.hosts.kept).all())
@@ -68,11 +67,12 @@ impl Printers for Shown {
         for printer in listed["printers"].as_array().into_iter().flatten() {
             let text = |key: &str| printer[key].as_str().unwrap_or_default().to_owned();
             out.push(Listed {
-                id: hidden(&text("dev_id")),
+                id: hide.id("bambu", &text("dev_id")),
                 name: text("name"),
                 model: text("model_name"),
                 kind: "bambu",
                 ip: text("ip"),
+                serial: text("dev_id"),
             });
         }
         out
@@ -92,9 +92,10 @@ impl Printers for Shown {
             }
             return session.devices.page(session.reach(&chosen)?);
         }
+        let hide = self.hide.get().ok_or("no such printer")?;
         let dev_id = (lock(&session.bambu.kept).printers.iter())
             .map(|printer| printer.dev_id.clone())
-            .find(|dev_id| hidden(dev_id) == id)
+            .find(|dev_id| hide.id("bambu", dev_id) == id)
             .ok_or("no such printer")?;
         // UltraNet holds one printer's session at a time, which is the
         // app's to choose.
@@ -141,7 +142,10 @@ impl MobileHub {
                 ports,
                 reach,
                 announce: true,
-                printers: Arc::new(Shown(self.session.clone())),
+                printers: Arc::new(Shown {
+                    session: self.session.clone(),
+                    hide: OnceLock::new(),
+                }),
                 control: None,
             })?);
         }

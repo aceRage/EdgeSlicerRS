@@ -200,7 +200,6 @@ pub fn field(text: &str, name: &str) -> Option<String> {
     })
 }
 
-/// `%XX` put back; what is no such thing stays as it is.
 /// A form's fields, decoded, in their order.
 pub fn form(text: &str) -> Vec<(String, String)> {
     (text.split('&').filter(|part| !part.is_empty()))
@@ -209,6 +208,7 @@ pub fn form(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `%XX` put back; what is no such thing stays as it is.
 pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

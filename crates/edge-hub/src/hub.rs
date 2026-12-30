@@ -17,7 +17,7 @@ use crate::{
     known::{CHALLENGE_MS, Challenges},
     net, pairing,
     pairing::{Created, Requests, State},
-    printers::{Board, Printers},
+    printers::{Board, Hide, Printers},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
 };
@@ -103,6 +103,7 @@ impl Hub {
             config.announce = false;
         }
         let settings = Settings::open(&config.folder)?;
+        (config.printers).hide(Hide::new(&settings.ids));
         let events = Events::open(config.folder.join("events.json"));
         let on = settings.phone;
         let hub = Self(Arc::new(Inner {
