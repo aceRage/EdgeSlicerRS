@@ -79,6 +79,16 @@ fn a_status_is_read_as_the_reference_reads_it() {
     let r = read(bare);
     assert_eq!((r.state.as_str(), r.percent, r.left), ("idle", None, None));
     assert_eq!(r.heaters[0].now, 24.5);
+    // Which axes are homed, where it says so.
+    let homed = |said: &str| {
+        read(json!({ "machine_status": { "status": 1 }, "tool_head": { "homed_axes": said } }))
+            .homed
+    };
+    assert_eq!(r.homed, None);
+    assert_eq!(
+        (homed(""), homed("xyz")),
+        (Some(String::new()), Some("xyz".into()))
+    );
 }
 
 #[test]
@@ -437,6 +447,19 @@ fn a_command_is_sent_once_and_its_answer_is_said() {
         (heat("nozzle", 220.0), 1028, json!({ "extruder": 220 })),
         (heat("bed", 0.0), 1028, json!({ "heater_bed": 0 })),
         (Command::Light(false), 1029, json!({ "power": 0 })),
+        (
+            Command::Home { xy: false },
+            1026,
+            json!({ "homed_axes": "xyz" }),
+        ),
+        (
+            Command::Jog {
+                axis: 'z',
+                mm: -10.0,
+            },
+            1027,
+            json!({ "axes": "z", "distance": -10 }),
+        ),
     ] {
         device.command(&caps, &command).unwrap();
         let printer = mock.printer.lock().unwrap();
