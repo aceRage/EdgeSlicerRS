@@ -5381,6 +5381,14 @@ impl<'a> Writer<'a> {
         let s = self.settings;
         let layer = &parts[0];
         let (top, mut height) = layer.reported();
+        // Where the nozzle is before anything of the layer: its text is
+        // timed from there, the way to a photo taken ahead of its lines too
+        // (CoolingBuffer.cpp `m_current_pos`).
+        let start = clock::Start {
+            tool: self.state.tool,
+            at: self.starts_at(&self.state),
+            feedrate: self.state.feedrate.abs(),
+        };
         self.begin_pass(parts)?;
         // What lies between it and the layer before: more than its own
         // height over layers that were laid with it as a slab.
@@ -5730,11 +5738,6 @@ impl<'a> Writer<'a> {
                 Some((number, count)) => number + 1 == count,
                 None => index + 1 == self.layer_count,
             };
-        let start = clock::Start {
-            tool: before.0.tool,
-            at: self.starts_at(&before.0),
-            feedrate: before.0.feedrate.abs(),
-        };
         let all = self.all;
         let tools = fans::Tools {
             first: start.tool,

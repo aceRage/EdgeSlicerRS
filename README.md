@@ -2412,8 +2412,9 @@ Known gap: typed settings (values are text until a stage needs them).
     onto the line (GCode.cpp `height_slowdown_limits`). Bambu Lab's
     printers are not told the jerk.
   - Cooling: a layer shorter than `slow_down_layer_time`, timed with
-    acceleration, is laid out again with its fastest lines slowed, down
-    to `slow_down_min_speed` (one of supports alone by itself, where the
+    acceleration from where the layer before ended (the way to a
+    timelapse's photo and back counts), is laid out again with its fastest
+    lines slowed, down to `slow_down_min_speed` (one of supports alone by itself, where the
     reference counts it with the next); the part
     fan follows layer time. On a layer of several filaments each has its
     own time, slowest speed and `dont_slow_down_outer_wall`: all are

@@ -140,6 +140,39 @@ fn a_smooth_timelapse_in_one_filament_has_its_tower() {
     }
 }
 
+/// A layer slowed for its time takes that time with the way to the photo at
+/// its start and back, each once: on two nozzles the photo is taken ahead of
+/// the layer's lines, and the way there was timed from where it ends.
+#[test]
+fn the_way_to_a_photo_is_timed_from_where_the_layer_before_ended() {
+    let presets = [
+        "BBL",
+        "Bambu Lab H2D 0.4 nozzle",
+        "0.20mm Standard @BBL H2D",
+        "Bambu PLA Basic @BBL H2D",
+    ];
+    let set = r#""timelapse_type": "1", "enable_prime_tower": "1",
+        "time_lapse_gcode": "G90\nG1 Y300 F12000\n", "layer_change_gcode": "",
+        "slow_down_layer_time": ["12"], "slow_down_min_speed": ["10"]"#;
+    let gcode = slice(presets, set);
+    let limits = edge_time::Limits::from_gcode(&gcode).unwrap();
+    let times = edge_time::estimate(&gcode, &limits, edge_time::Model::Reference).by_line;
+    let mut layers: Vec<f64> = Vec::new();
+    for (line, seconds) in gcode.lines().zip(times) {
+        if line == "; CHANGE_LAYER" {
+            layers.push(0.0);
+        }
+        if let Some(layer) = layers.last_mut() {
+            *layer += seconds;
+        }
+    }
+    assert_eq!(layers.len(), 50);
+    // Neither on the bed nor the last, which the end G-code follows.
+    for (at, seconds) in layers.iter().enumerate().take(49).skip(1) {
+        assert!((seconds - 12.0).abs() < 0.2, "{seconds} s on layer {at}");
+    }
+}
+
 #[test]
 fn without_a_smooth_timelapse_one_filament_has_no_tower() {
     for set in [
