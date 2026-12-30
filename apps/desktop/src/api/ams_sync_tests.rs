@@ -497,3 +497,72 @@ fn mixes_and_objects_filaments_stay_valid() {
     probe.ask("undo", json!({}));
     assert_eq!(mixes(&probe.ask("project", json!({}))), 1);
 }
+
+#[test]
+fn with_none_connected_what_was_last_seen_is_offered() {
+    let (_mock, probe) = with("O1D", samples::h2d());
+    probe.sliced_for(H2D, PLA);
+    let live = look(&probe);
+    assert_eq!(live["seen"], Value::Null, "{live}");
+    let serial = live["dev_id"].as_str().unwrap().to_owned();
+    probe.session.bambu.client.forget(&serial);
+    let then = look(&probe);
+    assert!(then["seen"].as_u64().unwrap() > 1_700_000_000, "{then}");
+    for key in ["printer", "dev_id", "slots", "left", "unknowns"] {
+        assert_eq!(then[key], live[key], "{key}");
+    }
+    let after = take(&probe, &then, true);
+    assert_eq!(
+        after["choices"]["filaments"],
+        json!(names(&live["slots"], "preset"))
+    );
+
+    // Nothing of a spool's own is kept.
+    let kept = lock(&probe.session.state).store.data.ams_seen.clone();
+    assert_eq!(kept.len(), 1);
+    let text = &kept[&serial];
+    for word in ["tag", "remain"] {
+        assert!(!text.contains(word), "{text}");
+    }
+}
+
+#[test]
+fn the_printer_seen_last_of_the_projects_model_is_the_one_offered() {
+    let (_mock, probe) = with("O1D", samples::h2d());
+    probe.sliced_for(H2D, PLA);
+    let serial = look(&probe)["dev_id"].as_str().unwrap().to_owned();
+    probe.session.bambu.client.forget(&serial);
+    {
+        let mut state = lock(&probe.session.state);
+        let seen = &mut state.store.data.ams_seen;
+        let as_of = |name: &str, model: &str, at: u64| {
+            json!({ "at": at, "name": name, "model": model, "slots": [
+                { "name": "A1", "unit": "", "id": "GFA00", "kind": "PLA", "colour": "FF0000FF", "colours": [], "exists": true },
+            ] })
+            .to_string()
+        };
+        seen.insert("OLD".into(), as_of("Old", "O1D", 10));
+        seen.insert("NEW".into(), as_of("New", "O1D", 20));
+        seen.insert("P1S".into(), as_of("Other", "C12", 30));
+        seen.insert("BAD".into(), "no list".into());
+    }
+    // The one picked in Device first, whenever it was seen.
+    assert_eq!(look(&probe)["dev_id"], serial.as_str());
+    // Without it the newest of the model.
+    lock(&probe.session.state)
+        .store
+        .data
+        .ams_seen
+        .remove(&serial);
+    let answer = look(&probe);
+    assert_eq!(
+        (&answer["printer"], &answer["seen"]),
+        (&json!("New"), &json!(20))
+    );
+    assert_eq!(answer["slots"][0]["colour"], "#FF0000");
+    // Of the model the project is on, not of the one picked.
+    probe.sliced_for(P1S, PLA);
+    assert_eq!(look(&probe)["printer"], "Other");
+    lock(&probe.session.state).store.data.ams_seen.remove("P1S");
+    assert_eq!(look(&probe)["problem"], ams_sync::NO_LIST);
+}

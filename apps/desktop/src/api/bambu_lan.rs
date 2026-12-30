@@ -954,6 +954,9 @@ impl Session {
             ),
             Link::Lost => ("lost", tr("Offline")),
         };
+        if remote.session == Link::Connected && m.ready() {
+            self.ams_seen(&printer, m);
+        }
         let ams: Vec<Value> = m
             .ams
             .iter()

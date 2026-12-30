@@ -63,6 +63,7 @@ pub struct Remembered {
 }
 
 const AMS_FILAMENTS: &str = "ams_filament_ids";
+const AMS_SEEN: &str = "ams_seen";
 const SPOOLS: &str = "spoolman_bindings";
 
 /// Everything kept.
@@ -109,6 +110,10 @@ pub struct Data {
     /// section (Plater.cpp `Sidebar::sync_ams_list`). Each by the slot's
     /// name ("A1=GFA00"), where the reference goes by its place in the list.
     pub ams_filaments: BTreeMap<String, String>,
+    /// What the slots of each Bambu Lab printer held when it was last seen
+    /// connected, by its serial (`ams_sync.rs` `Seen`, as JSON): the
+    /// reference's `bambu_status_snapshot` section, in a shape of its own.
+    pub ams_seen: BTreeMap<String, String>,
     /// The Spoolman spool bound to each filament slot, "slot_0" on, as the
     /// reference keeps them in its `spoolman_bindings` section
     /// (SpoolmanDialog.cpp `bind_slot`).
@@ -296,6 +301,7 @@ impl Data {
         data.scale_to_volume = section("scale_to_volume");
         data.curved_tops = section("curved_tops_acknowledged");
         data.ams_filaments = section(AMS_FILAMENTS);
+        data.ams_seen = section(AMS_SEEN);
         data.spools = section(SPOOLS);
         if let Some(layout) = root.get("layout") {
             data.sidebar_width = layout
@@ -372,6 +378,7 @@ impl Data {
             "scale_to_volume",
             "curved_tops_acknowledged",
             AMS_FILAMENTS,
+            AMS_SEEN,
             SPOOLS,
             "layout",
         ] {
@@ -464,6 +471,9 @@ impl Data {
         }
         if !self.ams_filaments.is_empty() {
             root.insert(AMS_FILAMENTS.into(), json!(self.ams_filaments));
+        }
+        if !self.ams_seen.is_empty() {
+            root.insert(AMS_SEEN.into(), json!(self.ams_seen));
         }
         if !self.spools.is_empty() {
             root.insert(SPOOLS.into(), json!(self.spools));

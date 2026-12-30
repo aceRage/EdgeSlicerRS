@@ -9,7 +9,14 @@
 //! said. "Sync" after a first time keeps the preset of a slot that holds
 //! the same filament id as then, so that one chosen by hand stays.
 //!
+//! With no printer connected it offers what the slots held when the printer
+//! was last seen (BambuConnectStatus.cpp `Snapshot`, Plater.cpp
+//! `load_ams_snapshot`): the one picked in Device, else the one seen last of
+//! the project's model. It is kept as reports are read.
+//!
 //! **Differs** from the reference:
+//! - The nozzles a printer had when it was last seen are not taken along:
+//!   "Sync nozzle sizes" is a button of its own, for a connected printer.
 //! - It goes by the slots' names, not by their places in the list: there a
 //!   slot that got empty moves the ones after it, and "Sync" gives each of
 //!   those the preset of its neighbour. And what is kept has to be of the
@@ -27,6 +34,9 @@
 //! - Mixed filaments of filaments that stay are kept, and what printed in
 //!   one that goes prints in one there is.
 
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde_json::{Value, json};
 
 use super::filament_sync::{Candidate, OWN_SETTINGS, base_name, rgb, same};
@@ -35,7 +45,7 @@ use super::{Session, lock, printers};
 use crate::ultranet::{
     client::Session as Link,
     machine::{Machine, Tray},
-    printers::{Printer, matches},
+    printers::{Model, Printer, matches},
 };
 
 /// What a step of the history calls it.
@@ -48,18 +58,101 @@ pub(super) const OTHER_MODEL: &str = "The printer selected on the Device page (%
 pub(super) const NOTHING_FITS: &str =
     "There are no compatible filaments, and sync is not performed.";
 
+/// What is unchanged is written again after this long, to move its time on
+/// (`store_snapshot`), in seconds.
+const REFRESH: u64 = 600;
+
 /// A slot and what it is called.
-pub(super) struct Slot<'a> {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Slot {
     pub(super) name: String,
     unit: String,
-    tray: &'a Tray,
+    tray: Tray,
+}
+
+/// What a printer's slots held when it was last seen.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    /// Seconds since 1970.
+    at: u64,
+    name: String,
+    /// The model's id, as the printer says it.
+    model: String,
+    slots: Vec<Slot>,
+}
+
+impl Seen {
+    fn write(&self) -> String {
+        let slots: Vec<Value> = (self.slots.iter())
+            .map(|slot| {
+                let tray = &slot.tray;
+                json!({
+                    "name": slot.name, "unit": slot.unit, "id": tray.setting_id, "kind": tray.kind,
+                    "colour": tray.color, "colours": tray.colors, "exists": tray.exists,
+                })
+            })
+            .collect();
+        json!({ "at": self.at, "name": self.name, "model": self.model, "slots": slots }).to_string()
+    }
+
+    /// None where it is not what [`Self::write`] wrote, or holds nothing.
+    fn read(text: &str) -> Option<Self> {
+        let kept: Value = serde_json::from_str(text).ok()?;
+        let word = |from: &Value, key: &str| from[key].as_str().unwrap_or_default().to_owned();
+        let slots: Vec<Slot> = (kept["slots"].as_array()?.iter())
+            .map(|slot| Slot {
+                name: word(slot, "name"),
+                unit: word(slot, "unit"),
+                tray: Tray {
+                    setting_id: word(slot, "id"),
+                    kind: word(slot, "kind"),
+                    color: word(slot, "colour"),
+                    colors: (slot["colours"].as_array().into_iter().flatten())
+                        .filter_map(|one| Some(one.as_str()?.to_owned()))
+                        .collect(),
+                    exists: slot["exists"] == true,
+                    ..Tray::default()
+                },
+            })
+            .collect();
+        (!slots.is_empty()).then(|| Self {
+            at: kept["at"].as_u64().unwrap_or(0),
+            name: word(&kept, "name"),
+            model: word(&kept, "model"),
+            slots,
+        })
+    }
+}
+
+/// The printer whose slots are offered while none is connected
+/// (`pick_snapshot`): the one `picked` in Device unless it is of another
+/// model than the project's; else the one seen last of that model.
+fn pick(
+    all: &BTreeMap<String, String>,
+    picked: Option<&str>,
+    model: &str,
+    models: &[Model],
+) -> Option<(String, Seen)> {
+    let wanted = models.iter().find(|one| one.name == model);
+    let fits = |seen: &Seen| {
+        wanted.is_some_and(|one| !seen.model.is_empty() && matches(&one.id, &seen.model, models))
+    };
+    let of = |dev_id: &str| Some((dev_id.to_owned(), Seen::read(all.get(dev_id)?)?));
+    if let Some(found) = picked.and_then(of)
+        && (wanted.is_none() || found.1.model.is_empty() || fits(&found.1))
+    {
+        return Some(found);
+    }
+    (all.keys().filter_map(|dev_id| of(dev_id)))
+        .filter(|(_, seen)| fits(seen))
+        .max_by_key(|(_, seen)| seen.at)
 }
 
 /// The printer's slots in the order of the list (`BambuExtruderMap::
 /// ams_list_entry`: the unit's number times four and the slot's; the
 /// external spool is 254).
-pub(super) fn slots(machine: &Machine) -> Vec<Slot<'_>> {
-    let mut found: Vec<((i64, i64), Slot<'_>)> = Vec::new();
+pub(super) fn slots(machine: &Machine) -> Vec<Slot> {
+    let mut found: Vec<((i64, i64), Slot)> = Vec::new();
     for ams in &machine.ams {
         let Ok(unit) = ams.id.parse::<i64>() else {
             continue;
@@ -80,7 +173,7 @@ pub(super) fn slots(machine: &Machine) -> Vec<Slot<'_>> {
                 Slot {
                     name,
                     unit: unit_name,
-                    tray,
+                    tray: tray.clone(),
                 },
             ));
         }
@@ -89,7 +182,7 @@ pub(super) fn slots(machine: &Machine) -> Vec<Slot<'_>> {
         let slot = Slot {
             name: "Ext".into(),
             unit: String::new(),
-            tray,
+            tray: tray.clone(),
         };
         found.push(((254, 254), slot));
     }
@@ -177,13 +270,52 @@ impl Session {
         Ok((printer, remote.machine))
     }
 
+    /// Keeps what a connected printer's slots hold, for when it is not
+    /// (`remember_ams_snapshot`).
+    pub(super) fn ams_seen(&self, printer: &Printer, machine: &Machine) {
+        // The tag, the rest on the spool and the like are no part of it.
+        let plain = |slot: Slot| Slot {
+            tray: Tray {
+                setting_id: slot.tray.setting_id,
+                kind: slot.tray.kind,
+                color: slot.tray.color,
+                colors: slot.tray.colors,
+                exists: slot.tray.exists,
+                ..Tray::default()
+            },
+            ..slot
+        };
+        let seen = Seen {
+            at: (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs()),
+            name: printer.name.clone(),
+            model: printer.model.clone(),
+            slots: slots(machine).into_iter().map(plain).collect(),
+        };
+        if seen.slots.is_empty() {
+            return;
+        }
+        let mut state = lock(&self.state);
+        let old = (state.store.data.ams_seen.get(&printer.dev_id)).and_then(|old| Seen::read(old));
+        let fresh = old.is_some_and(|old| {
+            let since = seen.at.saturating_sub(old.at);
+            since < REFRESH && Seen { at: seen.at, ..old } == seen
+        });
+        if !fresh {
+            printers::keep(&mut state, |data| {
+                data.ams_seen.insert(printer.dev_id.clone(), seen.write());
+            });
+        }
+    }
+
     /// `ams_sync`: what "Synchronize filament list from AMS" would make of
     /// the project's filaments:
-    /// `{ printer, dev_id, again, slots [{ name, unit, id, type, colour,
+    /// `{ printer, dev_id, seen, again, slots [{ name, unit, id, type, colour,
     /// colours, preset, generic, stays, kept }], left [{ name, unit, type, why }],
     /// unknowns, filaments, mixes }`, or `{ problem }` where there is
     /// nothing to take. `kept` is the preset "Sync" keeps, none where it
-    /// changes; `again` whether a list was taken from this printer before.
+    /// changes; `again` whether a list was taken from this printer before;
+    /// `seen` when it was last seen, in seconds since 1970, where no printer
+    /// is connected and this is what it held then, else null.
     pub(super) fn ams_sync(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let choices = {
@@ -198,11 +330,24 @@ impl Session {
         let model = (settled.as_ref())
             .and_then(|own| own.text("printer_model"))
             .unwrap_or_default();
-        let (printer, machine) = match self.bambu_here(model, NO_LIST) {
-            Ok(found) => found,
-            Err(problem) => return Ok(json!({ "problem": problem })),
+        let (dev_id, name, slots, seen) = match self.bambu_here(model, NO_LIST) {
+            Ok((printer, machine)) => {
+                self.ams_seen(&printer, &machine);
+                (printer.dev_id, printer.name, slots(&machine), None)
+            }
+            Err(problem) => {
+                let picked = self.bambu_printer(&json!({})).ok();
+                let picked = picked.map(|printer| printer.dev_id);
+                let connected = (picked.as_deref())
+                    .is_some_and(|id| self.bambu.client.remote(id).session == Link::Connected);
+                let models = self.bambu_models();
+                let all = lock(&self.state).store.data.ams_seen.clone();
+                match pick(&all, picked.as_deref(), model, &models).filter(|_| !connected) {
+                    Some((dev_id, seen)) => (dev_id, seen.name, seen.slots, Some(seen.at)),
+                    None => return Ok(json!({ "problem": problem })),
+                }
+            }
         };
-        let slots = slots(&machine);
         if slots.is_empty() {
             return Ok(json!({ "problem": tr(NO_LIST) }));
         }
@@ -213,13 +358,13 @@ impl Session {
                 .map(|one| one.kind.as_str())
         };
         let before = (lock(&self.state).store.data.ams_filaments)
-            .get(&printer.dev_id)
+            .get(&dev_id)
             .cloned();
         let before = before.as_deref().map(read_ids);
         let mut taken: Vec<Value> = Vec::new();
         let mut left: Vec<Value> = Vec::new();
         for slot in &slots {
-            let tray = slot.tray;
+            let tray = &slot.tray;
             let kind = tray.filament_type();
             let mut leave = |why: &str| {
                 left.push(json!({
@@ -267,8 +412,9 @@ impl Session {
             return Ok(json!({ "problem": tr(NOTHING_FITS), "left": left }));
         }
         Ok(json!({
-            "printer": printer.name,
-            "dev_id": printer.dev_id,
+            "printer": name,
+            "dev_id": dev_id,
+            "seen": seen,
             "again": before.is_some(),
             "unknowns": taken.iter().filter(|one| one["generic"] == true || one["stays"] == true).count(),
             "slots": taken,
