@@ -4437,10 +4437,12 @@ where 0), and what the reference gives a printer of one nozzle:
 `initial_filament_id`, `initial_no_support_filament_id`, the nozzle ids
 0 and hotend ids -1, `is_all_bbl_filament`, the auxiliary fan ramp off,
 and fixed values the reference gives where Bambu Studio works them out
-(`has_tpu_in_first_layer`, `cooling_filter_enabled`,
+(`has_tpu_in_first_layer`,
 `hold_chamber_temp_for_flat_print` false, `max_print_z` 0, so the
 check for obstacles under the bed is never written), listed in a note
-where the start G-code uses them. The spot Bambu Studio's picker chooses
+where the start G-code uses them. `cooling_filter_enabled` is the
+printer's setting (until 2026-12-30 it was always off here, whatever was
+set, in an H2D's start G-code too). The spot Bambu Studio's picker chooses
 for a timelapse (`has_timelapse_safe_pos`, `timelapse_pos_x`/`_y`) is
 not given on one nozzle, where no Bambu template reads it, nor
 `clear_to_x0` printing object by object, so a template that needs them
