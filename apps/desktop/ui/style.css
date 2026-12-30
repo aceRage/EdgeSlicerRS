@@ -1545,6 +1545,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #hub-new-link { margin: var(--space-2) 0; }
 #hub-code { background: #fff; border-radius: var(--radius-l); margin: var(--space-3) auto; padding: var(--space-2); width: 13rem; }
 #hub-code svg { display: block; width: 100%; }
+#hub-pair .row { margin-top: var(--space-2); }
 #hub-link { flex: 1; min-width: 0; }
 #hub-phones { list-style: none; padding: 0; }
 #hub-phones li { align-items: center; display: flex; gap: var(--space-2); justify-content: space-between; }

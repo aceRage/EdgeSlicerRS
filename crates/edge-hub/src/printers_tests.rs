@@ -365,12 +365,29 @@ fn an_endless_text_of_a_printer_is_cut() {
     .shown();
     let reading = listed.told_reading(Reading {
         file: endless.clone(),
-        message: endless,
+        message: endless.clone(),
         ..Reading::default()
     });
+    let heater = |id: &str| device::HeaterCap {
+        id: id.into(),
+        label: endless.clone(),
+        max: 100.0,
+        settable: true,
+    };
+    let fan = |id: &str| device::FanCap {
+        id: id.into(),
+        label: endless.clone(),
+        settable: true,
+    };
+    let caps = listed.told_caps(Caps {
+        heaters: vec![heater("heater_bed"), heater(&endless)],
+        fans: (0..99).map(|n| fan(&format!("fan{n}"))).collect(),
+        ..Caps::default()
+    });
+    assert_eq!((caps.heaters.len(), caps.fans.len()), (1, PARTS));
     let known = Known {
         listed,
-        caps: None,
+        caps: Some(caps),
         reading: Some(reading),
         online: true,
         error: String::new(),
@@ -378,7 +395,7 @@ fn an_endless_text_of_a_printer_is_cut() {
         asked: None,
         next: Instant::now(),
     };
-    assert!(row(&known, "/r/t").to_string().len() < 2500);
+    assert!(row(&known, "/r/t").to_string().len() < 8000);
 }
 
 #[test]

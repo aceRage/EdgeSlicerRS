@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use edge_devices::test_mode;
@@ -47,6 +47,8 @@ const FROM_ONE: usize = 32;
 /// A connection's thread does little that is deep; memory is only taken as
 /// it is touched.
 const STACK: usize = 256 * 1024;
+/// A refused request that still comes is read for no longer than this.
+const DRAIN: Duration = Duration::from_secs(1);
 
 /// What a request comes to.
 pub enum Reply {
@@ -279,11 +281,15 @@ fn talk(mut stream: TcpStream, serve: &dyn Serve, own: &Done) {
         // What is still coming is taken for a moment, or the connection
         // would be cut with the answer unread.
         let _ = stream.shutdown(Shutdown::Write);
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-        let _ = std::io::copy(
-            &mut std::io::Read::take(&mut *stream, 256 * 1024),
-            &mut std::io::sink(),
-        );
+        let until = Instant::now() + DRAIN;
+        let (mut part, mut left) = ([0; 4096], 256 * 1024_usize);
+        while left > 0 {
+            let pause = Instant::now() + Duration::from_millis(200);
+            match http::read_by(stream, &mut part, until.min(pause)) {
+                Ok(count) => left = left.saturating_sub(count),
+                Err(_) => return,
+            }
+        }
     };
     let mut request = match http::read(&mut stream) {
         Ok(request) => request,
@@ -521,5 +527,25 @@ mod tests {
         write!(known, "cd").unwrap();
         assert!(read(&mut known).ends_with("POST /known 4"));
         drop(silent);
+    }
+
+    #[test]
+    fn a_refused_request_that_trickles_on_is_let_go() {
+        let up = start(Ports::Any, Reach::Here, None, Arc::new(Echo)).unwrap();
+        let mut slow = TcpStream::connect((Ipv4Addr::LOCALHOST, up.port)).unwrap();
+        write!(
+            slow,
+            "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 999999\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = [0; 12];
+        std::io::Read::read_exact(&mut slow, &mut answer).unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 413");
+        let since = Instant::now();
+        while up.connections() > 0 {
+            assert!(since.elapsed() < Duration::from_secs(8), "it is still held");
+            let _ = slow.write_all(b"x");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
