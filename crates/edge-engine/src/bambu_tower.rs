@@ -187,9 +187,6 @@ pub(crate) fn plan(
         return Ok(Laid { tower, visits });
     }
     let mut t1 = type1::Settings::from_settings(settings, plate)?;
-    // The tower interface options are left out, said in a note by
-    // `TowerSettings::from_settings`.
-    t1.edge_interface = false;
     t1.slabs = slabs;
     // Its loops for the time they take, where one filament prints.
     t1.time_loops = tower_settings.time_loops;
@@ -296,8 +293,8 @@ pub(crate) fn plan(
             .map(|(x, y)| Point2::from_mm(*x, *y))
             .collect(),
     });
-    // The brim as laid: whole loops and half a spacing
-    // (`m_wipe_tower_brim_width_real`).
+    // The brim as laid, whole loops and half a spacing, or the room of the
+    // run-ins from outside, if more (`get_brim_width`).
     let brim = f64::from(planned.laid_brim());
     let wipe_avoid_x = {
         let (width, _) = planned.footprint();
@@ -432,6 +429,11 @@ pub(crate) fn plan(
                 is_contact: visit.is_contact,
                 wipe_avoid_x,
                 scrape,
+                run_in: visit.run_in.map(|run_in| edge_gcode::TowerRunIn {
+                    start: bed(run_in.start),
+                    end: [f64::from(run_in.end.0), f64::from(run_in.end.1)],
+                    filament: f64::from(run_in.e),
+                }),
                 nozzle_change: visit.nozzle_change.as_ref().map(|ramming| {
                     edge_gcode::TowerRamming {
                         gcode: ramming.gcode.clone(),
@@ -465,7 +467,9 @@ pub(crate) fn plan(
         })
         .map(|[a, b, c, d]| [a - half, b - half, c + half, d + half]);
     // Where the nozzle goes down beside it further out than its brim is.
+    let brim = f64::from(planned.brim_loops_width());
     let reach = (t1.side_scrape).map_or(0.0, |scrape| f64::from(scrape.reach()));
+    let reach = reach.max(f64::from(planned.run_in_room));
     if reach > brim
         && planned.layers.iter().any(|layer| !layer.changes.is_empty())
         && let Some([a, b, c, d]) = tower.footprint

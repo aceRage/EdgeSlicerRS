@@ -25,6 +25,7 @@ use super::plan::{
 use super::scrape::{self, Walls};
 use super::settings::{Settings, WIDTH_TO_NOZZLE};
 use super::writer::{V2, Writer, fixed, scaled};
+use crate::interface;
 use edge_extrusion::tower_marks::{
     LAST_LOOP, PACE_END, PACE_START, SCRAPE_LOW, SCRAPE_TOP, SCRAPED,
 };
@@ -69,6 +70,18 @@ pub struct Visit {
     /// [`SCRAPE_TOP`] in its lines. The filament is pushed on again after it,
     /// at [`SCRAPED`].
     pub scrape: Option<super::ScrapeHeight>,
+    /// The nozzle comes down outside the wall and lays a thin line in to
+    /// where the purge starts (`entry_run_in`).
+    pub run_in: Option<RunIn>,
+}
+
+/// The way in from outside the tower after a change of nozzle, in the
+/// tower's frame, and the filament laid on it, in mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunIn {
+    pub start: V2,
+    pub end: V2,
+    pub e: f32,
 }
 
 /// The ramming of the filament put away before a change onto another
@@ -584,6 +597,15 @@ impl Layer<'_> {
         })
     }
 
+    fn gaps(&self, points: &[V2]) -> Vec<GapPoint> {
+        (points.iter())
+            .map(|p| GapPoint {
+                pos: *p,
+                is_left: p.0 < self.width() / 2.0,
+            })
+            .collect()
+    }
+
     /// `print_outer_wall`: the wall, left open where purges come in.
     fn print_outer_wall(
         &self,
@@ -596,13 +618,16 @@ impl Layer<'_> {
         if !extrude {
             return Ok(wall);
         }
-        let gaps: Vec<GapPoint> = self.plan.skip_points[self.index]
-            .iter()
-            .map(|p| GapPoint {
-                pos: *p,
-                is_left: p.0 < self.width() / 2.0,
-            })
-            .collect();
+        let mut gaps = self.gaps(&self.plan.skip_points[self.index]);
+        for gap in self.gaps(&self.plan.run_in_gaps[self.index]) {
+            let near = |own: &GapPoint| {
+                let (x, y) = (own.pos.0 - gap.pos.0, own.pos.1 - gap.pos.1);
+                x * x + y * y < 1e-6
+            };
+            if !gaps.iter().any(near) {
+                gaps.push(gap);
+            }
+        }
         let ribbed = self.plan.ribs.is_some();
         if gaps.is_empty() {
             if ribbed {
@@ -776,6 +801,10 @@ impl Layer<'_> {
         let nearer = narrow.map_or(0.0, |(width, _)| 0.5 * (pw - width));
         let spacings = |nth: i32| if nth == 0 { whole - nearer } else { whole };
         let loops = self.plan.brim_loops(self.index);
+        // The loops above the first layer are open where a run-in crosses
+        // them (`print_loop`).
+        let run_ins = self.gaps(&self.plan.run_in_gaps[self.index]);
+        let open = 2.5 * self.pw();
         if loops > 0 && self.plan.ribs.is_some() {
             for spacing in (0..loops).map(spacings) {
                 // Grown as ClipperLib grows it for the reference
@@ -801,7 +830,11 @@ impl Layer<'_> {
                     }
                 };
                 outer = next;
-                writer.polygon(&outer, feedrate, true);
+                if run_ins.is_empty() {
+                    writer.polygon(&outer, feedrate, true);
+                } else {
+                    writer.wall_pieces(&cut_wall_gaps(&outer, &run_ins, open), feedrate);
+                }
                 self.walls.record(self.z, self.y_shift, &outer);
             }
         } else if loops > 0 {
@@ -812,12 +845,17 @@ impl Layer<'_> {
                     right: area.right + spacing,
                     top: area.top + spacing,
                 };
-                writer.rectangle(
-                    (area.left, area.bottom),
-                    area.right - area.left,
-                    area.top - area.bottom,
-                    feedrate,
-                );
+                if run_ins.is_empty() {
+                    writer.rectangle(
+                        (area.left, area.bottom),
+                        area.right - area.left,
+                        area.top - area.bottom,
+                        feedrate,
+                    );
+                } else {
+                    let pieces = cut_wall_gaps(&box_polygon(&area), &run_ins, open);
+                    writer.wall_pieces(&pieces, feedrate);
+                }
                 self.walls.record(self.z, self.y_shift, &box_polygon(&area));
             }
         }
@@ -926,19 +964,7 @@ impl Layer<'_> {
         if self.is_first_layer() {
             return None;
         }
-        let (floor, above_base) = self.plan.scrape_floor();
-        let tower = scrape::Tower {
-            width: self.width(),
-            depth: self.depth(),
-            line: self.pw(),
-            z: self.z,
-            height: self.height,
-            y_shift: self.y_shift,
-            floor,
-            above_base,
-            slabs: self.plan.merged.active,
-            planned: self.plan.merged.active || self.settings.stagger,
-        };
+        let tower = self.scrape_tower();
         let way = self.walls.scrape(settings, &tower, purge)?;
         let f = settings.speed;
         writer.append(";--------------------\n; CP TOOLCHANGE SIDE SCRAPE\n");
@@ -952,6 +978,23 @@ impl Layer<'_> {
         writer.append(";--------------------\n");
         writer.append(SCRAPED);
         Some(way)
+    }
+
+    /// The tower as laid so far, for what goes on beside its wall.
+    fn scrape_tower(&self) -> scrape::Tower {
+        let (floor, above_base) = self.plan.scrape_floor();
+        scrape::Tower {
+            width: self.width(),
+            depth: self.depth(),
+            line: self.pw(),
+            z: self.z,
+            height: self.height,
+            y_shift: self.y_shift,
+            floor,
+            above_base,
+            slabs: self.plan.merged.active,
+            planned: self.plan.merged.active || self.settings.stagger,
+        }
     }
 
     /// `only_generate_out_wall`: a smooth timelapse's wall, the tower
@@ -1124,6 +1167,7 @@ impl Layer<'_> {
             is_finish_first: is_finish,
             nozzle_change: None,
             scrape: None,
+            run_in: None,
             gcode: writer.gcode,
         }
     }
@@ -1530,13 +1574,22 @@ impl Layer<'_> {
     /// away from its middle along x, no further than the bed both nozzles
     /// reach (`TowerInterface::clamp_to_bed`).
     fn contact_run_in_start(&self, start: V2, tool: usize) -> V2 {
-        let left = start.0 < self.width() / 2.0;
-        let dir = if left { -1.0f32 } else { 1.0 };
         let distance = self
             .settings
             .filaments
             .get(tool)
             .map_or(0.0, |f| f.run_in_distance);
+        let left = start.0 < self.width() / 2.0;
+        let dir = if left { -1.0f32 } else { 1.0 };
+        (
+            start.0 + dir * self.out_on_bed(start, dir, distance),
+            start.1,
+        )
+    }
+
+    /// How much of `distance` out from `start` along x stays on the bed
+    /// every nozzle reaches (`TowerInterface::clamp_to_bed`).
+    fn out_on_bed(&self, start: V2, dir: f32, distance: f32) -> f32 {
         let shift = (
             self.plan.rib_offset.0,
             self.y_shift + self.plan.rib_offset.1,
@@ -1548,7 +1601,7 @@ impl Layer<'_> {
                 f64::from(p.1 + shift.1 + origin.1),
             )
         };
-        let along = match self.settings.shared_bed {
+        match self.settings.shared_bed {
             Some(bed) if distance > 0.0 => {
                 let b0 = to_bed(start);
                 let next = to_bed((start.0 + dir, start.1));
@@ -1572,8 +1625,131 @@ impl Layer<'_> {
                 if outside { 0.0 } else { t.max(0.0) as f32 }
             }
             _ => distance.max(0.0),
+        }
+    }
+
+    /// `entry_run_in_start`: the filament's whole run-in away from the
+    /// purge's start, out through the wall's gap; where that does not clear
+    /// the wall, as far out of it as nothing else stands. None on a bed with
+    /// no room.
+    fn entry_run_in_start(&self, start: V2, tool: usize) -> Option<V2> {
+        const LEAST: f32 = 0.3;
+        let length = self.settings.filaments.get(tool)?.run_in_distance;
+        if length < LEAST {
+            return None;
+        }
+        let left = start.0 < self.width() / 2.0;
+        let dir = if left { -1.0f32 } else { 1.0 };
+        let side = if left { 0.0 } else { self.width() };
+        let along = start.1 + self.y_shift;
+        let wall = (self.walls)
+            .reach(&self.scrape_tower(), true, !left, along)
+            .unwrap_or(side);
+        let wall = match left {
+            true if wall > start.0 => start.0.min(0.0),
+            false if wall < start.0 => start.0.max(self.width()),
+            _ => wall,
         };
-        (start.0 + dir * along, start.1)
+        let to_wall = (start.0 - wall).abs();
+        let distance = if length >= to_wall + self.pw() {
+            length
+        } else {
+            let scrape = self.settings.side_scrape.as_ref();
+            to_wall
+                + 2.0 * self.settings.nozzle_diameter
+                + scrape.map_or(0.0, scrape::SideScrape::reach)
+                + self.plan.brim_width.max(0.0)
+        };
+        let out = self.out_on_bed(start, dir, distance);
+        (out >= LEAST).then_some((start.0 + dir * out, start.1))
+    }
+
+    /// The nozzle heated for the interface, and pushed out more, outside the
+    /// tower where it runs in (`interface_before_wipe`).
+    fn interface_before_wipe(&self, writer: &mut Writer, planned: &Change) {
+        let own = &self.settings.interfaces;
+        writer.append("; tower interface\n");
+        if let Some((to, usual)) = self.interface_heat(planned.new) {
+            self.set_heat(writer, planned.new, to, true, "tower interface temperature");
+            if own.cooldown {
+                let why = "tower interface cool down during tower";
+                self.set_heat(writer, planned.new, usual, false, why);
+            }
+        }
+        let Some(filament) = self.settings.filaments.get(planned.new) else {
+            return;
+        };
+        let prime = |writer: &mut Writer| {
+            if own.extra_prime {
+                let length = filament.extra_prime_length + interface::EXTRA_PRIME as f32;
+                writer.prime(length, interface::PRIME_SPEED as f32 * 60.0);
+            }
+        };
+        let start = writer.pos();
+        let cross = planned.start_point;
+        let left = cross.0 < self.width() / 2.0;
+        let dir = if left { -1.0f32 } else { 1.0 };
+        let out = match planned.run_in {
+            true => self.out_on_bed(cross, dir, filament.run_in_distance),
+            false => 0.0,
+        };
+        if out <= EPSILON {
+            return prime(writer);
+        }
+        // Out through the gap at the purge's start and back in the same way:
+        // nothing is dragged over the wall.
+        let pw = self.pw();
+        let inside = (if left { pw } else { self.width() - pw }, cross.1);
+        writer.append("; tower interface run-in\n");
+        writer.travel(inside, self.settings.travel_speed * 60.0);
+        writer.travel((cross.0 + dir * out, cross.1), 0.0);
+        prime(writer);
+        let speed = 0.33 * self.settings.max_speed;
+        writer.extrude(inside, speed).extrude(start, speed);
+    }
+
+    /// Back to the usual temperature after the purge, waited for where that
+    /// is the hotter (`interface_after_wipe`): also where it was asked for
+    /// before the purge, which the reference trusts to have been long enough.
+    fn interface_after_wipe(&self, writer: &mut Writer, tool: usize) {
+        if let Some((from, usual)) = self.interface_heat(tool)
+            && (usual > from || !self.settings.interfaces.cooldown)
+        {
+            let why = "tower interface done, normal temperature";
+            self.set_heat(writer, tool, usual, usual > from, why);
+        }
+    }
+
+    /// What the interface is laid at and the usual temperature, where they
+    /// differ.
+    fn interface_heat(&self, tool: usize) -> Option<(i32, i32)> {
+        let own = self.settings.filaments.get(tool)?;
+        let (to, usual) = (own.interface_temperature, own.temperature);
+        (self.settings.interfaces.heat && to != usual).then_some((to, usual))
+    }
+
+    /// A line that sets the temperature of `tool`'s nozzle: named by the
+    /// filament where rack hotends count as extruders, else as the
+    /// printer's other lines do (`GCodeWriter::set_temperature`).
+    fn set_heat(&self, writer: &mut Writer, tool: usize, to: i32, wait: bool, why: &str) {
+        let own = self.settings;
+        let word = if wait { "M109" } else { "M104" };
+        if own.hotend_as_extruder {
+            // A heater cooling down waits for the moves before it.
+            let cools = (own.filaments.get(tool)).is_some_and(|f| f.interface_temperature > to);
+            let (before, after) = match (wait, cools) {
+                (true, _) => ("", ""),
+                (false, true) => ("M400\n", " C"),
+                (false, false) => ("", " W"),
+            };
+            writer.append(&format!("{before}{word} I{tool} S{to} N0{after} ;{why}\n"));
+        } else {
+            let named = match own.nozzles > 1 {
+                true => format!(" {}", self.heated(tool)),
+                false => String::new(),
+            };
+            writer.append(&format!("{word} S{to}{named} ; {why}\n"));
+        }
     }
 
     /// `tool_change_new`: onto another nozzle the outgoing filament's
@@ -1673,8 +1849,22 @@ impl Layer<'_> {
         writer.append("[filament_start_gcode]\n");
         writer.append("G4 S0\n");
         self.current_tool = new_tool;
-        let scraped = self.side_scrape(&mut writer, initial);
-        let reheats = !first_layer && !solid;
+        // From outside onto another nozzle's purge, not at an interface nor
+        // a contact, which come in their own ways. After a scrape, which
+        // then ends there.
+        let run_in = (self.settings.entry_run_in
+            && !first_layer
+            && !solid
+            && !planned.is_interface
+            && self.settings.changes_nozzle(&planned))
+        .then(|| self.entry_run_in_start(initial, new_tool))
+        .flatten();
+        let scraped = self.side_scrape(&mut writer, run_in.unwrap_or(initial));
+        writer.stand_at(initial);
+        let reheats = !first_layer && !planned.is_interface && !solid;
+        if planned.is_interface {
+            self.interface_before_wipe(&mut writer, &planned);
+        }
         let fed_before = writer.fed;
         let after_nozzle_change = nozzle_change
             .as_ref()
@@ -1696,6 +1886,9 @@ impl Layer<'_> {
                 planned.tower_flush,
                 (writer.fed - fed_before) * area,
             );
+        if planned.is_interface {
+            self.interface_after_wipe(&mut writer, new_tool);
+        }
         writer.append("; WIPE_TOWER_END\n");
         if self.settings.speed_backup {
             writer.append("M220 R\n");
@@ -1708,12 +1901,19 @@ impl Layer<'_> {
         // The nozzle is taken to where the scrape starts, which ends where
         // the purge does.
         let scrape_start = scraped.as_ref().map(|way| writer.rotate(way.start));
+        // A thin line: half what the purge itself lays.
+        let run_in = run_in.map(|from| RunIn {
+            start: writer.rotate(from),
+            end: writer.rotate(initial),
+            e: 0.5 * (initial.0 - from.0).hypot(initial.1 - from.1) * self.flow,
+        });
         let mut visit = self.visit(writer, old_tool, false, true, purge_volume, solid);
         if let (Some(way), Some(start)) = (scraped, scrape_start) {
             visit.start_pos = start;
             visit.tool_change_start_pos = start;
             visit.scrape = Some(way.height);
         }
+        visit.run_in = run_in;
         visit.reheats_after_cooling = reheats;
         visit.nozzle_change = nozzle_change;
         visit.layer_height = slab;
@@ -2275,6 +2475,7 @@ impl Layer<'_> {
         out.new_tool = second.new_tool;
         out.is_contact = first.is_contact || second.is_contact;
         out.scrape = first.scrape.or(second.scrape);
+        out.run_in = first.run_in.or(second.run_in);
         // The nozzle change travels with whichever part carries one.
         out.nozzle_change = first
             .nozzle_change
@@ -3406,6 +3607,203 @@ mod tests {
                 "layer {below}"
             );
         }
+    }
+
+    /// Two kinds of filament in turn, layer by layer, on one nozzle.
+    fn between_kinds(more: &str) -> (Settings, Plan, Vec<Vec<Visit>>) {
+        let s = settings(&format!(
+            r#", "filament_type": ["PLA", "PETG"], "wipe_tower_wall_type": "rectangle",
+                "prime_tower_brim_width": "3",
+                "filament_tower_interface_print_temp": ["-1", "260"],
+                "nozzle_temperature_range_high": ["240", "270"],
+                "filament_tower_interface_pre_extrusion_length": ["0", "4"]{more}"#
+        ));
+        let planned = plan(&s, &layers(12), 0).unwrap();
+        let visits = lay(&planned, &s).unwrap();
+        (s, planned, visits)
+    }
+
+    const INTERFACES: &str = r#", "wipe_tower_interface_temp": "1",
+        "wipe_tower_interface_run_in": "1", "wipe_tower_interface_extra_prime": "1""#;
+
+    #[test]
+    fn an_interface_is_heated_primed_and_run_into_from_outside() {
+        let (s, planned, visits) = between_kinds(INTERFACES);
+        let change = |layer: usize| visits[layer].iter().find(|v| v.is_tool_change).unwrap();
+        // Not on the tower's first layer.
+        assert!(!change(0).gcode.contains("tower interface"));
+        let of = change(4);
+        let order: Vec<usize> = [
+            "; tower interface\n",
+            "M109 S260 ; tower interface temperature\n",
+            "; tower interface run-in\n",
+            "G1 E6.0000 F100\n",
+            "TOOLCHANGE WIPE",
+            "M104 S220 ; tower interface done, normal temperature\n",
+        ]
+        .map(|what| {
+            of.gcode
+                .find(what)
+                .unwrap_or_else(|| panic!("{what}: {}", of.gcode))
+        })
+        .to_vec();
+        assert!(order.is_sorted(), "{order:?}");
+        assert!(!of.reheats_after_cooling);
+        // The hotter of the two is waited for after the purge as well.
+        let (_, _, cooler) = between_kinds(&format!(
+            r#"{INTERFACES}, "nozzle_temperature": ["250", "250"]"#
+        ));
+        let onto_pla = (cooler[5].iter()).find(|v| v.is_tool_change).unwrap();
+        assert!(
+            onto_pla
+                .gcode
+                .contains("M109 S240 ; tower interface temperature\n")
+        );
+        assert!(onto_pla.gcode.contains("M109 S250 ; tower interface done"));
+        // The filament pushed out stands 10 mm out from the wall, and the
+        // room is kept round the tower.
+        let run_in = of.gcode.split("; tower interface run-in\n").nth(1).unwrap();
+        let x = |line: &str| -> f32 {
+            let word = line.split_whitespace().find_map(|w| w.strip_prefix('X'));
+            word.unwrap().parse().unwrap()
+        };
+        let outside = x(run_in.lines().nth(1).unwrap());
+        let cross = planned.layers[4].changes[0].start_point.0;
+        assert!(
+            ((outside - cross).abs() - 10.0).abs() < 0.01,
+            "{outside} {cross}"
+        );
+        assert!(outside < 0.0 || outside > s.width);
+        assert_eq!(planned.laid_brim(), 10.25);
+        assert!(planned.brim_loops_width() < 4.0);
+        // Its way crosses the wall of its layer and three below, and no line
+        // of theirs, the brim's loops with them.
+        for layer in 1..12 {
+            assert!(!planned.run_in_gaps[layer].is_empty());
+        }
+        assert!((1..4).any(|layer| planned.brim_loops(layer) > 0));
+        let (y, side) = (planned.layers[4].changes[0].start_point.1, cross);
+        for layer in 1..=4 {
+            let wall = visits[layer].iter().find(|v| v.is_finish_first).unwrap();
+            let mut at = (f32::MAX, f32::MAX);
+            for line in wall.gcode.lines().filter(|line| line.starts_with("G1 ")) {
+                let word = |letter: char| {
+                    (line.split_whitespace())
+                        .find_map(|w| w.strip_prefix(letter))
+                        .and_then(|v| v.parse::<f32>().ok())
+                };
+                let to = (word('X').unwrap_or(at.0), word('Y').unwrap_or(at.1));
+                let beside = (to.0 - side).abs() < 4.0 && (to.0 - at.0).abs() < 0.01;
+                if word('E').is_some() && beside {
+                    let (low, high) = (at.1.min(to.1), at.1.max(to.1));
+                    let shift = planned.y_shifts[layer] - planned.y_shifts[4];
+                    let y = y - shift + planned.y_shifts[layer] + planned.rib_offset.1;
+                    assert!(y <= low || y >= high, "layer {layer}: {line}");
+                }
+                at = to;
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_an_interface_option_asks_for_is_done() {
+        let (_, _, plain) = between_kinds("");
+        let gcode = |visits: &[Vec<Visit>]| -> String {
+            visits.iter().flatten().map(|v| v.gcode.as_str()).collect()
+        };
+        assert!(!gcode(&plain).contains("tower interface"));
+        // Bambu's own switch comes first where it acts, on two nozzles only.
+        let (s, ..) = between_kinds(&format!(
+            r#"{INTERFACES}, "enable_tower_interface_features": "1""#
+        ));
+        assert!(s.interfaces.any() && !s.interface_features);
+        // Primed on the spot without the run-in, and nothing else changed.
+        let (_, planned, primed) = between_kinds(r#", "wipe_tower_interface_extra_prime": "1""#);
+        assert!(planned.run_in_gaps.iter().all(Vec::is_empty) && planned.run_in_room == 0.0);
+        let text = gcode(&primed);
+        assert!(text.contains("G1 E6.0000 F100\n") && text.contains("G1 E2.0000 F100\n"));
+        assert!(!text.contains("M109") && !text.contains("run-in"));
+        // Cooled down while the tower is laid.
+        let (_, _, cooled) = between_kinds(
+            r#", "wipe_tower_interface_temp": "1",
+                "enable_tower_interface_cooldown_during_tower": "1""#,
+        );
+        let change = cooled[4].iter().find(|v| v.is_tool_change).unwrap();
+        assert!(change.gcode.contains(
+            "M109 S260 ; tower interface temperature\n\
+             M104 S220 ; tower interface cool down during tower\n"
+        ));
+        assert!(!change.gcode.contains("tower interface done"));
+        // By the nozzle: no interface runs in.
+        let (s, planned, _) = between_kinds(
+            r#", "wipe_tower_interface_run_in": "1",
+                "wipe_tower_run_in_trigger": "nozzle_change""#,
+        );
+        assert!(s.entry_run_in && !s.interfaces.any() && planned.run_in_room == 0.0);
+    }
+
+    #[test]
+    fn a_change_of_nozzle_runs_in_from_outside_the_wall() {
+        let read = |more: &str| {
+            let json = super::super::plan::tests::H2D_TWO.replace(
+                r#""nozzle_temperature""#,
+                &format!(r#"{more} "nozzle_temperature""#),
+            );
+            let s = Settings::from_settings(&Config::from_json(&json).unwrap(), 0).unwrap();
+            let planned = plan(&s, &super::super::plan::tests::across(layers(12)), 0).unwrap();
+            let visits = lay(&planned, &s).unwrap();
+            (planned, visits)
+        };
+        const ON: &str = r#""wipe_tower_interface_run_in": "1",
+            "wipe_tower_run_in_trigger": "nozzle_change","#;
+        let (plain, without) = read("");
+        let (planned, visits) = read(ON);
+        assert_eq!(planned.laid_brim(), 10.25);
+        assert_eq!(plain.skip_points, planned.skip_points);
+        let change = |visits: &[Vec<Visit>], layer: usize| {
+            visits[layer]
+                .iter()
+                .find(|v| v.is_tool_change)
+                .unwrap()
+                .clone()
+        };
+        assert!(change(&visits, 0).run_in.is_none());
+        for layer in 1..12 {
+            let (with, without) = (change(&visits, layer), change(&without, layer));
+            let run_in = with.run_in.unwrap();
+            // The purge itself is the same.
+            assert_eq!(with.gcode, without.gcode);
+            assert_eq!(run_in.end, with.tool_change_start_pos);
+            assert_eq!(run_in.start.1, run_in.end.1);
+            assert!(((run_in.start.0 - run_in.end.0).abs() - 10.0).abs() < 1e-3);
+            assert!(run_in.start.0 < 0.0 || run_in.start.0 > planned.width);
+            assert!((run_in.e - 5.0 * with.flow).abs() < 1e-3);
+        }
+        // Too short to clear the wall, it starts as far out of it as is kept
+        // free: the brim, and two nozzles' width.
+        let short =
+            format!(r#"{ON} "filament_tower_interface_pre_extrusion_dist": ["0.4", "0.4"],"#);
+        let (planned, visits) = read(&short);
+        let run_in = change(&visits, 6).run_in.unwrap();
+        let out = (run_in.start.0 - run_in.end.0).abs();
+        assert!(
+            out > planned.brim_width + 0.8 && out < planned.brim_width + 6.0,
+            "{out}"
+        );
+        // After a scrape it starts where that ends.
+        let (_, visits) = read(&format!(r#"{ON} "prime_tower_side_scrape": "1","#));
+        let scraped = change(&visits, 11);
+        let run_in = scraped.run_in.unwrap();
+        assert!(scraped.scrape.is_some() && scraped.tool_change_start_pos != run_in.start);
+        let before = scraped.gcode.split(SCRAPED).next().unwrap();
+        let last = before
+            .lines()
+            .rfind(|line| line.starts_with("G1 X"))
+            .unwrap();
+        assert!(
+            last.contains(&format!("X{}", fixed(f64::from(run_in.start.0), 3))),
+            "{last}"
+        );
     }
 
     #[test]

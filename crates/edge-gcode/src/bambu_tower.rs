@@ -61,12 +61,27 @@ pub struct TowerVisit {
     /// comes up to, in mm above the bed. `change_start` is then where the
     /// scrape starts.
     pub scrape: Option<[f64; 2]>,
+    /// After a change of nozzle the head comes down outside the wall and
+    /// lays a thin line in to where the purge starts (`entry_run_in`).
+    pub run_in: Option<TowerRunIn>,
     /// Where the change G-code takes the head beside the tower on its way
     /// back, in mm on the bed (`wipe_avoid_pos_x`: 3 mm right of the
     /// tower's first layer, else left of it, within X 100 to 250, else
     /// 110).
     pub wipe_avoid_x: f64,
 }
+
+/// A way in from outside the tower: where it starts on the bed, where it
+/// ends in the frame of the tower's own lines, and the filament on it, in mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TowerRunIn {
+    pub start: Point2,
+    pub end: [f64; 2],
+    pub filament: f64,
+}
+
+/// How fast that is laid, in mm/min (GCode.cpp `WT_RUN_IN_SPEED`).
+const RUN_IN_SPEED: f64 = 600.0;
 
 /// How a hotend put away with nothing to ram cools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +190,7 @@ impl Writer<'_> {
                 _ if line == SCRAPED.trim_end() => {
                     if changes {
                         self.push_on(visit, to)?;
+                        self.run_in(visit)?;
                     }
                 }
                 _ => match visit.scrape {
@@ -190,6 +206,7 @@ impl Writer<'_> {
             }
         }
         self.state.last_loop = None;
+        self.state.tower_owes = 0.0;
         self.state.position = Some(visit.end);
         self.state.wipe_path = visit.wipe_path.clone();
         Ok(())
@@ -475,7 +492,9 @@ impl Writer<'_> {
         // To where the purge starts, and the filament pushed back
         // ("Move to start pos", `unretract`).
         self.settings = &self.all[to];
-        self.travel(visit.change_start, false, None)?;
+        let outside = visit.run_in.filter(|_| visit.scrape.is_none());
+        let start = outside.map_or(visit.change_start, |run_in| run_in.start);
+        self.travel(start, false, None)?;
         if visit.scrape.is_some() {
             // Down only: the filament stays back until it has scraped, and
             // is then the new one's to push on (`append_tcr`).
@@ -483,6 +502,14 @@ impl Writer<'_> {
             self.state.pending_lift = None;
         } else {
             self.push_on(visit, to)?;
+            if outside.is_some() {
+                // Down to a lower tower outside its wall too, so that the
+                // line is laid on it.
+                if let Some(tower) = low {
+                    self.lower_to_tower(tower)?;
+                }
+                self.run_in(visit)?;
+            }
         }
         // Where the change G-code does not tell the printer how far the
         // incoming filament is pulled back, the travel and the push back are
@@ -511,6 +538,20 @@ impl Writer<'_> {
             self.state.retracted_length += interface.pre_extrusion_length;
         }
         self.prime()
+    }
+
+    /// The thin line from outside the tower to where the purge starts, the
+    /// filament pushed on (`run_in_line`).
+    fn run_in(&mut self, visit: &TowerVisit) -> io::Result<()> {
+        let Some(run_in) = visit.run_in else {
+            return Ok(());
+        };
+        let [x, y] = run_in.end;
+        let line = format!(
+            "G1 X{x:.3} Y{y:.3} E{:.4} F{RUN_IN_SPEED:.0} ; tower entry run-in",
+            run_in.filament
+        );
+        self.tower_text(&line, visit.origin)
     }
 
     /// The tower's own acceleration, where one is set
@@ -650,6 +691,17 @@ impl Writer<'_> {
             _ => {
                 if length > 0.0 {
                     self.state.summary.travel_mm += length;
+                }
+                let owed = self.state.tower_owes - e.unwrap_or(0.0);
+                self.state.tower_owes = owed.max(0.0);
+                if owed < -1e-6 {
+                    let volume = -owed * self.filament_area;
+                    self.state.summary.filament_mm -= owed;
+                    self.state.summary.filament_mm3 += volume;
+                    if let Some(used) = self.state.used.get_mut(self.state.tool) {
+                        used.0 -= owed;
+                        used.1 += volume;
+                    }
                 }
                 self.spend(seconds);
             }

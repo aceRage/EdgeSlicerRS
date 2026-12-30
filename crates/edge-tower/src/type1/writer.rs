@@ -563,6 +563,48 @@ impl Writer {
         self
     }
 
+    /// `wall_pieces`: a loop left open, piece by piece from the one that
+    /// starts nearest the nozzle, going over each gap.
+    pub fn wall_pieces(&mut self, pieces: &[Vec<Point2>], f: f32) -> &mut Self {
+        let pieces: Vec<Vec<V2>> = (pieces.iter())
+            .map(|piece| edge_gcode::arc::douglas_peucker(piece, tolerance(RESOLUTION)))
+            .filter(|piece| piece.len() > 1)
+            .map(|piece| piece.into_iter().map(unscaled).collect())
+            .collect();
+        let far = |piece: &Vec<V2>| {
+            let d = sub(piece[0], self.pos);
+            d.0 * d.0 + d.1 * d.1
+        };
+        let Some(first) =
+            (0..pieces.len()).min_by(|a, b| far(&pieces[*a]).total_cmp(&far(&pieces[*b])))
+        else {
+            return self;
+        };
+        for piece in pieces[first..].iter().chain(&pieces[..first]) {
+            self.travel(piece[0], 0.0);
+            for to in &piece[1..] {
+                self.extrude(*to, f);
+            }
+        }
+        self
+    }
+
+    /// `set_position_silently`: the nozzle is taken there by lines that are
+    /// not the tower's own.
+    pub fn stand_at(&mut self, pos: V2) -> &mut Self {
+        self.pos = pos;
+        self
+    }
+
+    /// `prime`: `e` mm pushed out standing still.
+    pub fn prime(&mut self, e: f32, f: f32) -> &mut Self {
+        if e <= 0.0 {
+            return self;
+        }
+        self.fed += e;
+        self.load(e, f)
+    }
+
     /// `load`, and `retract` as its negative.
     pub fn load(&mut self, e: f32, f: f32) -> &mut Self {
         if e == 0.0 && (f == 0.0 || f == self.feed) {

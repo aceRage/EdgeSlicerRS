@@ -361,7 +361,10 @@ fn footprint(
         }
     }
     // A run-in starts outside the tower: its room is the brim's.
-    let run_in = tower.interfaces.reserve(&ground.filaments, f64::from(pw)) as f32;
+    let run_in = match type1 {
+        true => crate::type1::run_in_room(settings, &ground.filaments, f64::from(pw))?,
+        false => tower.interfaces.reserve(&ground.filaments, f64::from(pw)),
+    } as f32;
     Ok(Some((w, depth, brim.max(run_in))))
 }
 
@@ -1334,9 +1337,14 @@ mod tests {
         let run_in = r#", "wipe_tower_interface_run_in": "1""#;
         assert!(brim("") < 4.0);
         assert_eq!(brim(run_in), 12.25);
-        // Not where it cannot be: the wall closed, or on Bambu's tower.
+        // Not where it cannot be: the wall closed.
         assert!(brim(&format!(r#"{run_in}, "wipe_tower_wall_gap": "0""#)) < 4.0);
-        assert!(brim(&format!(r#"{run_in}, "wipe_tower_type": "type1""#)) < 4.0);
+        // On Bambu's tower too, by the material; and by the nozzle on a
+        // printer with several, with its own interface switch on or not.
+        let bambus = format!(r#"{run_in}, "wipe_tower_type": "type1""#);
+        assert_eq!(brim(&bambus), 12.25);
+        let by_nozzle = format!(r#"{bambus}, "wipe_tower_run_in_trigger": "nozzle_change""#);
+        assert!(brim(&by_nozzle) < 4.0);
     }
 
     #[test]

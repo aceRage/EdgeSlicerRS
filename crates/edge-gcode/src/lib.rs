@@ -94,7 +94,7 @@ use rayon::prelude::*;
 use timing::{Timed, Timing};
 
 pub use adaptive::{AdaptiveAdvance, AdvanceModel};
-pub use bambu_tower::{Cools, TowerRamming, TowerVisit};
+pub use bambu_tower::{Cools, TowerRamming, TowerRunIn, TowerVisit};
 pub use calib::{
     AdvanceFirmware, Calibration, CalibrationKind, Corner, JerkForm, ShaperFirmware, StringingGrid,
 };
@@ -3087,6 +3087,9 @@ struct State {
     /// The speed of the loop the tower's visit ends with, in mm/s, while that
     /// is laid ([`Layer::time_tower`]).
     last_loop: Option<f64>,
+    /// What the tower's own lines have pulled back and not pushed on again,
+    /// in mm: more than it pushed out standing still is a prime.
+    tower_owes: f64,
     /// What was just printed, in the order the wipe retraces it.
     wipe_path: Vec<Point2>,
     /// Speed of the line just printed, before any slowdown, in mm/s.
