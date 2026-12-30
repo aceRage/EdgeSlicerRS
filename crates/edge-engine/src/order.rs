@@ -130,6 +130,13 @@ pub(crate) fn handed(
 /// the order of a layer (from 0) whose order is set ([`Fixed::order`]).
 /// The layers `kept` keep theirs as listed, before anything set
 /// ([`outermost_first`]), but for what [`from_hand`] turns.
+///
+/// Of several orders that cost the same on a layer the reference takes the one
+/// its solver meets first, whatever comes above; here that is taken unless the
+/// layers above cost more from the tool it ends with than from another's
+/// ([`Ahead`]). No layer costs more by it. On a plate of the U1 with a mix
+/// beside two parts in a third filament one such tie, low down and met again
+/// from there on, was 414 changes for 331.
 pub(crate) fn layers(
     first: Vec<usize>,
     later: &[Vec<usize>],
@@ -143,6 +150,7 @@ pub(crate) fn layers(
         false => fixed(layer, tools),
     };
     let first = set(0, &first).unwrap_or(first);
+    let ahead = Ahead::new(&first, later, kept, set, &cost);
     // Then the solver, layer by layer from the tool in hand; a set of
     // tools met again from the same tool gets the answer it got before
     // (`reorder_extruders_for_minimum_flush_volume`).
@@ -164,6 +172,10 @@ pub(crate) fn layers(
             .entry((tools.clone(), in_hand))
             .or_insert_with(|| solve(&cost, &list, in_hand))
             .clone();
+        let order = match (&ahead, in_hand) {
+            (Some(ahead), Some(held)) => ahead.choose(index, tools, held, order, &cost),
+            _ => order,
+        };
         in_hand = order.last().copied().or(in_hand);
         orders.push(order);
     }
@@ -171,6 +183,97 @@ pub(crate) fn layers(
         |layer: usize| (layer.checked_sub(1)).is_none_or(|at| fixed(layer, &later[at]).is_some());
     from_hand(&mut orders, kept, set);
     orders
+}
+
+/// The most tools on a layer for which the layers above are looked at: the
+/// work doubles with each.
+const MOST_AHEAD: usize = 10;
+
+/// What the layers above cost from each tool, each going through its tools as
+/// cheaply as it can by itself.
+struct Ahead {
+    /// By layer above the first and tool in hand as it begins, with one entry
+    /// more for the end.
+    rest: Vec<Vec<f64>>,
+}
+
+impl Ahead {
+    /// None where a layer keeps its order, as that is turned to the tool in
+    /// hand afterwards ([`from_hand`]), or has more than [`MOST_AHEAD`].
+    fn new(
+        first: &[usize],
+        later: &[Vec<usize>],
+        kept: &BTreeSet<usize>,
+        set: impl Fn(usize, &[usize]) -> Option<Vec<usize>>,
+        cost: impl Fn(usize, usize) -> f32,
+    ) -> Option<Self> {
+        if !kept.is_empty() || later.iter().any(|tools| tools.len() > MOST_AHEAD) {
+            return None;
+        }
+        let used: BTreeSet<usize> = first
+            .iter()
+            .chain(later.iter().flatten())
+            .copied()
+            .collect();
+        let mut rest = vec![vec![0.0; used.last()? + 1]; later.len() + 1];
+        // For each set of tools and the one in hand, the cost and the ends.
+        let mut known: HashMap<_, (f64, Vec<usize>)> = HashMap::new();
+        for (index, tools) in later.iter().enumerate().rev() {
+            let order = set(index + 1, tools);
+            let (below, above) = rest.split_at_mut(index + 1);
+            let (own, above) = (&mut below[index], &above[0]);
+            for &held in &used {
+                own[held] = if tools.is_empty() {
+                    above[held]
+                } else if let Some(order) = &order {
+                    let (last, spent) = order.iter().fold((held, 0.0), |(at, spent), next| {
+                        let more = if at == *next { 0.0 } else { cost(at, *next) };
+                        (*next, spent + f64::from(more))
+                    });
+                    spent + above[last]
+                } else {
+                    let (spent, ends) = known.entry((tools, held)).or_insert_with(|| {
+                        let (orders, spent) = edge_group::cheapest_ends(&cost, tools, held);
+                        let ends = orders.iter().filter_map(|order| order.last().copied());
+                        (f64::from(spent), ends.collect())
+                    });
+                    *spent + (ends.iter().map(|end| above[*end])).fold(f64::INFINITY, f64::min)
+                };
+            }
+        }
+        Some(Self { rest })
+    }
+
+    /// `order` of layer `index` above the first, begun with `held`, or another
+    /// as cheap from which the layers above cost less.
+    fn choose(
+        &self,
+        index: usize,
+        tools: &[usize],
+        held: usize,
+        order: Vec<usize>,
+        cost: impl Fn(usize, usize) -> f32,
+    ) -> Vec<usize> {
+        let above = &self.rest[index + 1];
+        let from = |order: &[usize]| order.last().map_or(f64::INFINITY, |end| above[*end]);
+        let (own, least) = (
+            from(&order),
+            above.iter().copied().fold(f64::INFINITY, f64::min),
+        );
+        if own <= least {
+            return order;
+        }
+        let (others, _) = edge_group::cheapest_ends(cost, tools, held);
+        let best = others.into_iter().reduce(|best, other| {
+            if from(&other) < from(&best) {
+                other
+            } else {
+                best
+            }
+        });
+        // By more than rounding.
+        best.filter(|best| from(best) < own - 1e-3).unwrap_or(order)
+    }
 }
 
 /// Turns each layer round to start with the tool in hand where it has it, as
@@ -690,6 +793,45 @@ mod tests {
     }
 
     #[test]
+    fn a_tie_falls_so_that_the_layers_above_change_least() {
+        let none = BTreeSet::new();
+        let changes = |orders: &[Vec<usize>]| {
+            let all: Vec<usize> = orders.iter().flatten().copied().collect();
+            all.windows(2).filter(|pair| pair[0] != pair[1]).count()
+        };
+        let same = |_: usize, _: usize| 100.0;
+        let of = |later: &[Vec<usize>]| layers(vec![1], later, &none, |_, _| None, same);
+        // Either way round costs the same: the solver's own way.
+        let alone = of(&[vec![0, 2]]);
+        assert_eq!(alone[1], solve(same, &[0, 2], Some(1)));
+        // One more layer in either of the two begins with it in hand.
+        for next in [0, 2] {
+            assert_eq!(changes(&of(&[vec![0, 2], vec![next]])), 2);
+        }
+        // Also over layers that cost the same whichever is in hand: there and
+        // back, and there again.
+        for next in [0, 2] {
+            for between in 1..6 {
+                let mut later = vec![vec![0, 2]; between + 1];
+                later.push(vec![next]);
+                assert_eq!(changes(&of(&later)), between + 2);
+            }
+        }
+        // A layer never costs more than its cheapest order for it: ending
+        // with 0 is dearer by one, and stays undone.
+        let dear = |from: usize, to: usize| match (from, to) {
+            (2, 0) => 101.0,
+            _ => 100.0,
+        };
+        let orders = layers(vec![1], &[vec![0, 2], vec![0]], &none, |_, _| None, dear);
+        assert_eq!(orders, [vec![1], vec![0, 2], vec![0]]);
+        // An order set for a layer above counts as it is set.
+        let set = |layer: usize, _: &[usize]| (layer == 2).then(|| vec![2, 0]);
+        let orders = layers(vec![1], &[vec![0, 2], vec![0, 2]], &none, set, same);
+        assert_eq!(orders, [vec![1], vec![0, 2], vec![2, 0]]);
+    }
+
+    #[test]
     fn a_mix_with_turns_for_each_wall_has_its_outermost_first() {
         let of = |tool, object, laid| Piece { tool, object, laid };
         let own = |tool, depth| of(tool, 0, Laid::Region(0, Part::OwnTurns(depth)));
@@ -754,7 +896,7 @@ mod tests {
     fn layers_come_out_as_in_the_reference_s_files() {
         // `mcbrim_test.3mf` plate 2: five tools up to layer 5, a sixth
         // from layer 6, one alone at the top. Tools are numbered as in
-        // the G-code, from 0.
+        // the G-code, from 0. All but one are as in the file.
         let five = vec![1, 2, 3, 4, 5];
         let six = vec![1, 2, 3, 4, 5, 6];
         let mut later = vec![five; 5];
@@ -772,7 +914,9 @@ mod tests {
             &[5, 6, 4, 3, 2, 1],
             &[1, 6, 4, 3, 2, 5],
             &[5, 6, 4, 3, 2, 1],
-            &[1, 6, 4, 3, 2, 5],
+            // With 2 last, for the layer over it: 5 is, in the file, one
+            // change more.
+            &[1, 6, 5, 4, 3, 2],
             &[2],
         ];
         assert_eq!(orders, wanted);
