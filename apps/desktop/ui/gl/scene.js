@@ -587,7 +587,7 @@
       return r.seenByLight(matrix, () => {
         for (const placing of casting) {
           for (const piece of this.pieces(placing, true)) {
-            if (piece.kind && piece.kind !== 'part') continue;
+            if ((piece.kind && piece.kind !== 'part') || piece.view === 'hidden') continue;
             r.drawFlat(this.meshOf(placing.object), M.multiply(matrix, piece.matrix), [0, 0, 0, 1], undefined, piece.range);
           }
         }

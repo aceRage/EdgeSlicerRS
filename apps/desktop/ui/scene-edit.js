@@ -879,9 +879,10 @@
     // `append_menu_items_flush_options`): off with the prime tower off.
     async flushOptions(object) {
       const project = this.host.project().id;
-      const { values, own, off } = await this.host.call('item_settings', { project, object: object.id });
+      // `set`: the object's own; `values`: the project's.
+      const { values, set, off } = await this.host.call('item_settings', { project, object: object.id });
       const item = (label, key) => {
-        const on = (own[key] ?? values[key]) === '1';
+        const on = (set[key] ?? values[key]) === '1';
         return [label, () => this.commit({ op: 'item_set', object: object.id, key, value: on ? '0' : '1' }), { checked: on, disabled: off.includes(key) }];
       };
       return [t('Flush Options'), null, { items: [
