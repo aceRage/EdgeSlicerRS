@@ -131,6 +131,8 @@ button.u1-head-edit[hidden] { display: none; }
 
 /* multiACE: the heads in a row, and its units as an AMS's. */
 #u1-multiace { grid-column: 1 / -1; }
+/* It answers for itself, whether the rest of the printer does or not. */
+#device-native.offline #u1-multiace > :not(.u1-bar) { opacity: 1; }
 #u1-multiace[hidden], #u1-ace-body[hidden] { display: none; }
 #u1-ace-preflight { align-self: center; margin-inline: auto var(--space-2); }
 .u1-ace { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); }

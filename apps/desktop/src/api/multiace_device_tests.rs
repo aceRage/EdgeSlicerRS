@@ -152,13 +152,13 @@ fn trouble_is_said_and_no_card_is_made_up() {
         (&told["unreachable"], &told["units"]),
         (&json!(false), &Value::Null)
     );
-    let address = none.address();
-    drop(none);
+    // No mock can be on port 1, as one can on a port that was let go.
+    let address = "127.0.0.1:1";
 
     let multiace = session("Snapmaker U1 (0.4 nozzle) multiACE");
     let ask =
         |address: &str| (multiace.call("multiace_device", &json!({ "address": address }))).unwrap();
-    assert_eq!(ask(&address)["unreachable"], true);
+    assert_eq!(ask(address)["unreachable"], true);
     // A cloud's address is refused unasked.
     let cloud = ask("x.iot.us-west-2.amazonaws.com");
     assert!(cloud["problem"].as_str().unwrap().contains("cloud address"));

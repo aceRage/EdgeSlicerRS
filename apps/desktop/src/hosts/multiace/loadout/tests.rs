@@ -599,12 +599,9 @@ fn normal_mode_and_failures_on_device() {
     assert!(!seen.unreachable && seen.loadout.unwrap_err().contains("too old"));
     assert_eq!(seen.inbox, Inbox::Missing);
 
-    // Nobody there: the inbox is not asked for.
-    let address = {
-        let gone = printer(&[]);
-        gone.address()
-    };
-    let seen = look(&address, "", Timeouts::default()).unwrap();
+    // Nobody there: the inbox is not asked for. (No mock can be on port 1, as
+    // one can on a port that was let go.)
+    let seen = look("127.0.0.1:1", "", Timeouts::default()).unwrap();
     assert!(seen.unreachable && seen.loadout.is_err());
     assert_eq!(seen.inbox, Inbox::Unknown);
 }
