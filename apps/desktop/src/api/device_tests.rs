@@ -2007,6 +2007,7 @@ fn centauri_socket(shared: Arc<Mutex<Centauri>>) -> hosts_mock::Socket {
                 cc.machine = 0;
                 0
             }
+            401 | 402 if cc.machine == 0 => 0,
             403 => {
                 if let Some(fans) = data["Data"]["TargetFanSpeed"].as_object() {
                     for (key, v) in fans {
@@ -2100,7 +2101,11 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
             caps["jog"].clone(),
             caps["speed"].clone()
         ),
-        (json!(true), Value::Null, Value::Null)
+        (
+            json!(true),
+            json!({ "z_label": "Bed", "extrude": false }),
+            Value::Null
+        )
     );
     let r = &read["reading"];
     assert_eq!(
@@ -2181,10 +2186,14 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
         ),
         "This printer cannot do that from here."
     );
-    assert_eq!(
-        probe.refused("device_command", json!({ "action": "home" })),
-        "This printer cannot do that from here."
-    );
+    // The axes stay where they are while it prints, and while it is paused.
+    let jog = |axis: &str, mm: f64| json!({ "action": "jog", "axis": axis, "mm": mm });
+    for order in [json!({ "action": "home" }), jog("x", 10.0)] {
+        assert_eq!(
+            probe.refused("device_command", order),
+            crate::device::MOVING
+        );
+    }
     let asked = probe.ask("device_command", json!({ "action": "pause" }));
     assert!(asked["confirm"].is_object());
     assert!(
@@ -2193,6 +2202,12 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
     );
     probe.confirmed(json!({ "action": "pause" }));
     assert_eq!(probe.read()["reading"]["state"], "paused");
+    for order in [json!({ "action": "home" }), jog("z", -1.0)] {
+        assert_eq!(
+            probe.refused("device_command", order),
+            crate::device::AT_WORK
+        );
+    }
     probe.confirmed(json!({ "action": "resume" }));
     probe.confirmed(json!({ "action": "fan", "fan": "chamber", "percent": 70 }));
     probe.at_once(json!({ "action": "light", "on": true }));
@@ -2206,6 +2221,19 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
     }
     probe.confirmed(json!({ "action": "stop" }));
     assert_eq!(probe.read()["reading"]["state"], "cancelled");
+    let asked = probe.ask("device_command", jog("y", -10.0));
+    assert!(
+        asked["confirm"]
+            .to_string()
+            .contains(crate::device::NOT_TOLD)
+    );
+    probe.confirmed(json!({ "action": "home" }));
+    probe.confirmed(jog("y", -10.0));
+    probe.confirmed(jog("z", 1.0));
+    assert_eq!(
+        probe.refused("device_command", jog("x", 0.1)),
+        "This printer cannot do that from here."
+    );
     let sent: Vec<(i64, Value)> = shared
         .lock()
         .unwrap()
@@ -2226,6 +2254,9 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
             (403, json!({ "TempTargetNozzle": 215 })),
             (403, json!({ "TempTargetHotbed": 0 })),
             (130, json!({})),
+            (402, json!({ "Axis": "XYZ" })),
+            (401, json!({ "Axis": "Y", "Step": -10 })),
+            (401, json!({ "Axis": "Z", "Step": 1 })),
         ]
     );
     // A refused command says the printer's answer.

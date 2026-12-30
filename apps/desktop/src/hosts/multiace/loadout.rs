@@ -10,6 +10,13 @@
 //! - `GET /multiace/api/state`: the dashboard, `aces[].slots[]` with how each
 //!   spool is known; "derived" is a label kept from an earlier print, a hint.
 //!
+//! The Device page's card ([`look`]) shows the units and the heads of the same
+//! answers too, and asks for the inbox after them (Utils/MultiAceDevice.cpp).
+//!
+//! Which heads a unit feeds in head mode is `ace_heads`. `head_ace` says to
+//! which unit, but always of all four heads: one on its side feeder is there
+//! too, under the number of its own that it starts with.
+//!
 //! T0 to T3 are the heads, T4 + 4 × unit + slot a changer's slot. Numbers in
 //! the answers are from 0; `display_index_base` is added for the person.
 //!
@@ -18,7 +25,7 @@
 
 use serde_json::Value;
 
-use super::{Connection, Http, MultiAce, Timeouts, detail, origin_of};
+use super::{Connection, Http, Inbox, MultiAce, Timeouts, detail, origin_of};
 use crate::api::i18n::tr;
 
 pub const HEADS: usize = 4;
@@ -61,6 +68,8 @@ pub struct Tool {
     pub colour: String,
     pub brand: String,
     pub subtype: String,
+    /// The printer's own word for the slot's state ("ready", ..), lower case.
+    pub status: String,
 }
 
 impl Tool {
@@ -74,6 +83,52 @@ impl Tool {
     }
 }
 
+/// A filament changer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unit {
+    /// Among the printer's units, or the connected ones.
+    pub listed: bool,
+    /// None: not said.
+    pub connected: Option<bool>,
+    /// In percent; only an ACE 2 measures it.
+    pub humidity: Option<f64>,
+    /// In °C.
+    pub temperature: Option<f64>,
+    /// As the printer words it; empty when it is off.
+    pub dryer: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Head {
+    /// Fed by hand.
+    pub manual: bool,
+    /// Fed by its side feeder.
+    pub feeder: bool,
+    /// The unit `head_ace` has for it, whether that feeds it or not.
+    pub unit: Option<usize>,
+    /// In mm.
+    pub nozzle: Option<f64>,
+    /// The unit and slot its filament is from.
+    pub loaded: Option<(usize, usize)>,
+    /// That filament did not get through.
+    pub failed: bool,
+}
+
+/// What feeds a head (`HeadRow::Feed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+    Unknown,
+    /// Multi mode: the slot of its number, of any unit.
+    AnyUnit,
+    /// Head mode: the slots of one unit.
+    Unit(usize),
+    SideFeeder,
+    HandFed,
+    /// Normal mode: multiACE feeds nothing.
+    Stock,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Loadout {
     /// "multi", "head", "normal", or empty: not said.
@@ -85,8 +140,48 @@ pub struct Loadout {
     pub state_read: bool,
     /// [`TOOLS`] of them, T0 first.
     pub tools: Vec<Tool>,
+    /// All four places, whether there is a unit or not.
+    pub units: Vec<Unit>,
+    /// [`HEADS`] of them.
+    pub heads: Vec<Head>,
+    /// The heads fed by a unit in head mode; none: not said.
+    wired: Option<Vec<i64>>,
     /// Where the answers say something that is not understood.
     pub odd: Vec<String>,
+}
+
+impl Loadout {
+    /// The tools of a unit's slots.
+    pub fn slots(&self, unit: usize) -> &[Tool] {
+        &self.tools[HEADS + unit * SLOTS..][..SLOTS]
+    }
+
+    /// The units worth a card (`make_view`): those the printer lists, and any
+    /// it says something of a slot of.
+    pub fn cards(&self) -> impl Iterator<Item = usize> {
+        (0..UNITS).filter(|unit| {
+            let said = |tool: &Tool| tool.source.is_some() || tool.empty || !tool.status.is_empty();
+            self.units[*unit].listed || self.slots(*unit).iter().any(said)
+        })
+    }
+
+    pub fn feed(&self, head: usize) -> Feed {
+        let row = &self.heads[head];
+        match self.mode.as_str() {
+            "normal" => Feed::Stock,
+            "multi" if row.manual || row.feeder => Feed::HandFed,
+            "multi" => Feed::AnyUnit,
+            _ if row.manual => Feed::HandFed,
+            _ if row.feeder => Feed::SideFeeder,
+            "head" => match &self.wired {
+                // With none of them named, no head's feed is known.
+                Some(wired) if wired.is_empty() => Feed::Unknown,
+                Some(wired) if !wired.contains(&(head as i64)) => Feed::SideFeeder,
+                _ => row.unit.map_or(Feed::Unknown, Feed::Unit),
+            },
+            _ => Feed::Unknown,
+        }
+    }
 }
 
 /// The tool of a changer's slot.
@@ -222,17 +317,22 @@ fn fill(into: &mut String, from: impl FnOnce() -> String) {
     }
 }
 
+fn head_of(at: Option<i64>) -> Option<usize> {
+    usize::try_from(at?).ok().filter(|head| *head < HEADS)
+}
+
 /// A head with a spool of its own (`take_head`), from its number or
 /// `{ head, material, color }`.
-fn take_head(out: &mut Loadout, entry: &Value, at: Option<i64>, name: &str) {
+fn take_head(out: &mut Loadout, entry: &Value, at: Option<i64>, by_hand: bool, name: &str) {
     let head = whole(entry).or_else(|| number(entry, &["head", "idx", "index"]).or(at));
-    let Some(head) = head
-        .and_then(|head| usize::try_from(head).ok())
-        .filter(|head| *head < HEADS)
-    else {
+    let Some(head) = head_of(head) else {
         out.odd.push(name.to_owned());
         return;
     };
+    match by_hand {
+        true => out.heads[head].manual = true,
+        false => out.heads[head].feeder = true,
+    }
     let (material, colour) = (material(entry), colour(entry, name, &mut out.odd));
     let row = &mut out.tools[head];
     row.own = true;
@@ -243,6 +343,67 @@ fn take_head(out: &mut Loadout, entry: &Value, at: Option<i64>, name: &str) {
     fill(&mut row.material, || material);
     fill(&mut row.colour, || colour);
     fill(&mut row.brand, || text(entry, &["brand"]));
+}
+
+/// The unit and slot a head's filament is from (`take_head_source`), of an
+/// entry that names them; one of no unit there is, is odd.
+fn take_loaded(out: &mut Loadout, head: Option<usize>, entry: &Value, name: &str) {
+    let unit = number(entry, &["ace_index", "ace"]);
+    let slot = number(entry, &["slot", "slot_index"]);
+    if unit.is_none() && slot.is_none() {
+        return;
+    }
+    match (head, tool_of(unit, slot).and_then(slot_of)) {
+        (Some(head), Some(from)) => {
+            out.heads[head].loaded = Some(from);
+            out.heads[head].failed |= entry["load_failed"] == true;
+        }
+        _ => out.odd.push(format!("{name}: ace, slot")),
+    }
+}
+
+/// A unit's dryer as the printer words it (`dryer_of`): a text, a switch, or
+/// `{ status, .. }`; empty when it is off.
+fn dryer_of(unit: &Value, name: &str, odd: &mut Vec<String>) -> String {
+    let dryer = match &unit["dryer"] {
+        Value::Null => &unit["dryer_status"],
+        dryer => dryer,
+    };
+    let running = match dryer {
+        Value::Object(_) => ["active", "running"]
+            .iter()
+            .find_map(|key| dryer[*key].as_bool()),
+        other => other.as_bool(),
+    };
+    let mut said = match dryer {
+        Value::String(_) => text(unit, &["dryer", "dryer_status"]),
+        dryer => text(dryer, &["state", "status"]),
+    };
+    let nothing = match dryer {
+        Value::Null => true,
+        Value::String(said) => said.trim().is_empty(),
+        Value::Object(of) => of.is_empty(),
+        _ => false,
+    };
+    if said.is_empty() && running.is_none() && !nothing {
+        odd.push(format!("{name}: dryer {}", short(&dryer.to_string())));
+    }
+    if said.is_empty() && running == Some(true) {
+        said = "on".into();
+    }
+    if ["off", "idle", "stop", "stopped"].contains(&said.to_lowercase().as_str()) {
+        return String::new();
+    }
+    said
+}
+
+/// A measured value; anything but a number, or nothing, is odd.
+fn measured(of: &Value, key: &str, name: &str, odd: &mut Vec<String>) -> Option<f64> {
+    let value = of[key].as_f64().filter(|value| *value >= 0.0);
+    if value.is_none() && !of[key].is_null() {
+        odd.push(format!("{name}: {key} {}", short(&of[key].to_string())));
+    }
+    value
 }
 
 /// One slot of `/api/state`: how a known spool is known, or a hint.
@@ -260,6 +421,7 @@ fn take_slot(out: &mut Loadout, tool: usize, slot: &Value, off: bool, name: &str
     let status = text(slot, &["state", "status"]).to_lowercase();
     let empty = ["empty", "no_spool", "none"].contains(&status.as_str());
     let row = &mut out.tools[tool];
+    row.status.clone_from(&status);
     if row.source.is_some() {
         if empty {
             // `live_slots` names only what is there, so it stands.
@@ -309,6 +471,8 @@ pub fn parse(live: &str, state: Option<&str>) -> Option<Loadout> {
         base: 1,
         state_read: state.is_some(),
         tools: vec![Tool::default(); TOOLS],
+        units: vec![Unit::default(); UNITS],
+        heads: vec![Head::default(); HEADS],
         ..Loadout::default()
     };
     let state = state.unwrap_or_default();
@@ -342,6 +506,13 @@ pub fn parse(live: &str, state: Option<&str>) -> Option<Loadout> {
         }
     };
 
+    if let Some(connected) = &connected {
+        for (at, unit) in (0..).zip(&mut out.units) {
+            unit.connected = Some(connected.contains(&at));
+            unit.listed = connected.contains(&at);
+        }
+    }
+
     if !live["live_slots"].is_array() {
         out.odd.push("live_slots".into());
     }
@@ -362,10 +533,37 @@ pub fn parse(live: &str, state: Option<&str>) -> Option<Loadout> {
             ..Tool::default()
         };
     }
-    for key in ["manual_heads", "feeders"] {
+    for (key, by_hand) in [("manual_heads", true), ("feeders", false)] {
         let by_number = context[key].is_object();
         for (at, name, entry) in entries(&context[key], key, &mut out.odd) {
-            take_head(&mut out, entry, by_number.then_some(at), &name);
+            take_head(&mut out, entry, by_number.then_some(at), by_hand, &name);
+        }
+    }
+    for (at, name, unit) in entries(&context["head_ace"], "head_ace", &mut out.odd) {
+        // The head's number first, as the unit's, not the other way about.
+        match (
+            head_of(Some(at)),
+            tool_of(whole(unit), Some(0)).and_then(slot_of),
+        ) {
+            (Some(head), Some((unit, _))) => out.heads[head].unit = Some(unit),
+            _ => out.odd.push(name),
+        }
+    }
+    out.wired = match &context["ace_heads"] {
+        Value::Null => None,
+        Value::Array(list) if list.iter().all(|head| head_of(whole(head)).is_some()) => {
+            Some(list.iter().filter_map(whole).collect())
+        }
+        _ => {
+            out.odd.push("ace_heads".into());
+            None
+        }
+    };
+    for (at, name, nozzle) in entries(&context["head_nozzles"], "head_nozzles", &mut out.odd) {
+        match (head_of(Some(at)), nozzle.as_f64()) {
+            (Some(head), Some(nozzle)) if nozzle > 0.0 => out.heads[head].nozzle = Some(nozzle),
+            _ if nozzle.is_null() => {}
+            _ => out.odd.push(name),
         }
     }
 
@@ -378,10 +576,20 @@ pub fn parse(live: &str, state: Option<&str>) -> Option<Loadout> {
     }
     for (at, name, unit) in entries(&state["aces"], "aces", &mut out.odd) {
         let at = number(unit, &["idx", "index"]).unwrap_or(at);
-        if tool_of(Some(at), Some(0)).is_none() {
+        let Some((place, _)) = tool_of(Some(at), Some(0)).and_then(slot_of) else {
             out.odd.push(name);
             continue;
-        }
+        };
+        // The unit's own word is newer than the list of those connected.
+        let said = Unit {
+            listed: true,
+            connected: (unit["connected"].as_bool()).or(out.units[place].connected),
+            humidity: measured(unit, "humidity", &name, &mut out.odd),
+            temperature: measured(unit, "temp", &name, &mut out.odd),
+            dryer: dryer_of(unit, &name, &mut out.odd),
+            name: text(unit, &["unit_name"]),
+        };
+        out.units[place] = said;
         let off = unit["connected"] == false
             || (connected.as_ref()).is_some_and(|connected| !connected.contains(&at));
         let slots = entries(&unit["slots"], &format!("{name}.slots"), &mut out.odd);
@@ -393,10 +601,18 @@ pub fn parse(live: &str, state: Option<&str>) -> Option<Loadout> {
             }
         }
     }
+    for (at, name, from) in entries(&state["head_source"], "head_source", &mut out.odd) {
+        take_loaded(&mut out, head_of(Some(at)), from, &name);
+    }
     for (at, name, head) in entries(&state["toolheads"], "toolheads", &mut out.odd) {
-        if head["feeder"] == true || head["manual"] == true {
-            take_head(&mut out, head, Some(at), &name);
+        for (key, by_hand) in [("manual", true), ("feeder", false)] {
+            if head[key] == true {
+                take_head(&mut out, head, Some(at), by_hand, &name);
+            }
         }
+        let at = head_of(number(head, &["idx", "index", "head"]).or(Some(at)));
+        take_loaded(&mut out, at, head, &name);
+        take_loaded(&mut out, at, &head["source"], &name);
     }
     Some(out)
 }
@@ -437,9 +653,25 @@ pub fn is_cloud(origin: &str) -> bool {
         || host.contains(".iot.")
 }
 
-/// Reads the loadout (`read_loadout`), or says why not in the words of the
-/// reference's dialog (MultiAceSyncDialog.cpp `read`).
-pub fn read(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<Loadout, String> {
+/// Why there is no loadout.
+struct Refusal {
+    said: String,
+    /// Nobody answered; what was read before may still be so.
+    unreachable: bool,
+}
+
+impl From<String> for Refusal {
+    fn from(said: String) -> Self {
+        Self {
+            said,
+            unreachable: false,
+        }
+    }
+}
+
+/// The printer's multiACE at an address typed, or why it cannot be one, in
+/// the words of the reference's dialog (MultiAceSyncDialog.cpp `read`).
+fn reach(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<(String, Http), String> {
     if typed.trim().is_empty() {
         return Err(tr("Enter the printer's IP address or host name."));
     }
@@ -459,7 +691,17 @@ pub fn read(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<Loadout, St
         ..Connection::default()
     };
     let http = Http::new(&connection, timeouts)?;
-    let get = |path: &str| (http.get(path)).map_err(|why| MultiAce::unreachable_at(&origin, &why));
+    Ok((origin, http))
+}
+
+/// The loadout (`read_loadout`), of any mode.
+fn ask(origin: &str, http: &Http) -> Result<Loadout, Refusal> {
+    let get = |path: &str| {
+        (http.get(path)).map_err(|why| Refusal {
+            said: MultiAce::unreachable_at(origin, &why),
+            unreachable: true,
+        })
+    };
 
     // One that does not answer this at all is not there.
     let version = get(VERSION)?;
@@ -474,7 +716,7 @@ pub fn read(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<Loadout, St
         } else {
             tr("There is no multiACE at %s. Check the address, or install multiACE on the printer.")
         };
-        return Err(says(said.replace("%s", &origin)));
+        return Err(says(said.replace("%s", origin)).into());
     }
     if !live.ok() {
         let said = tr("multiACE did not report its spools (HTTP %u).")
@@ -486,23 +728,61 @@ pub fn read(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<Loadout, St
                 tr("It answers so while a head is set to manual.")
             ),
             _ => said,
-        }));
+        })
+        .into());
     }
     // Without the state there are the known spools, and no hints.
     let state = http.get(STATE).ok().filter(super::Answer::ok);
     let state = state.as_ref().map(|state| state.body.as_str());
     let mut loadout = parse(&live.body, state).ok_or_else(|| {
-        tr("multiACE at %s sent an answer EdgeSlicer cannot read.").replace("%s", &origin)
+        tr("multiACE at %s sent an answer EdgeSlicer cannot read.").replace("%s", origin)
     })?;
+    if version.ok() {
+        loadout.version = version_of(&version.body);
+    }
+    Ok(loadout)
+}
+
+/// Reads the loadout for the project's filaments, or says why not.
+pub fn read(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<Loadout, String> {
+    let (origin, http) = reach(typed, cafile, timeouts)?;
+    let loadout = ask(&origin, &http).map_err(|refusal| refusal.said)?;
     if loadout.mode == "normal" {
         return Err(tr(
             "multiACE is in normal mode, so it feeds no head. Switch it to multi or head mode in its web page, then read again.",
         ));
     }
-    if version.ok() {
-        loadout.version = version_of(&version.body);
-    }
     Ok(loadout)
+}
+
+/// What the Device page shows (`DeviceRead`).
+pub struct Look {
+    pub origin: String,
+    /// In any mode, or why there is none.
+    pub loadout: Result<Loadout, String>,
+    /// Nobody answered.
+    pub unreachable: bool,
+    pub inbox: Inbox,
+}
+
+/// Reads it (`read_device`): the loadout, then the inbox, which is not asked
+/// for where nobody answers.
+pub fn look(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<Look, String> {
+    let (origin, http) = reach(typed, cafile, timeouts)?;
+    let (loadout, unreachable) = match ask(&origin, &http) {
+        Ok(loadout) => (Ok(loadout), false),
+        Err(refusal) => (Err(refusal.said), refusal.unreachable),
+    };
+    let inbox = match unreachable {
+        true => Inbox::Unknown,
+        false => super::inbox(&http),
+    };
+    Ok(Look {
+        origin,
+        loadout,
+        unreachable,
+        inbox,
+    })
 }
 
 #[cfg(test)]

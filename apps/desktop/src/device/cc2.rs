@@ -3,7 +3,7 @@
 //! `prepare_cc2`): over the connection of `cc2_link`.
 //!
 //! It is told to pause, stop and resume, and, **differing** from there, what
-//! its nozzle, bed and light are to be: elegoo-link names the methods and
+//! its nozzle, bed and light are to be, and to move and home its axes: elegoo-link names the methods and
 //! leaves them commented out, and the reference with it. What they take was
 //! seen between the printer and Elegoo's own programs by others
 //! (xz0609/ECC2-MQTT-API, TigerTag-Studio-Manager's PROTOCOL.md). The fans
@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 
 pub use super::cc2_link::Links;
 use super::{
-    Caps, Command, Device, FanCap, Heater, HeaterCap, Reading,
+    Caps, Command, Device, FanCap, Heater, HeaterCap, JogCap, Reading,
     cc2_link::{self, FIND_PORT, Link, Reach, Seen},
     elegoo_camera::{Failed, Relays, Source, Target},
     elegoo_filament::{self, Spool},
@@ -59,6 +59,8 @@ const VIDEO: i64 = 1042;
 /// `{"power": 1}`.
 const HEAT: i64 = 1028;
 const LIGHT: i64 = 1029;
+const HOME: i64 = 1026;
+const MOVE: i64 = 1027;
 
 /// How long the printer takes to say itself what a slot was set to.
 const SETTLED: Duration = Duration::from_secs(1);
@@ -192,6 +194,10 @@ pub fn caps_of(status: &Value) -> Caps {
         // Said to be there or not (elegoo-link's `cameraConnected`).
         camera_frames: status["external_device"]["camera"].as_bool() != Some(false),
         slots: Some("canvas"),
+        jog: Some(JogCap {
+            z_label: tr("Bed"),
+            extrude: false,
+        }),
         ..Caps::default()
     }
 }
@@ -270,6 +276,8 @@ pub fn reading_of(mut seen: Seen, caps: &Caps) -> Reading {
             })
             .collect(),
         light: number(&s["led"]["status"]).map(|on| on > 0.0),
+        // "", "x", "xyz".
+        homed: s["tool_head"]["homed_axes"].as_str().map(str::to_owned),
         slots: seen.units,
         ..Reading::default()
     }
@@ -435,6 +443,11 @@ impl Device for Cc2 {
                 let _ = self.link.ask(&self.reach, ask, json!({}));
                 return Ok(());
             }
+            Command::Jog { axis, mm } => (
+                MOVE,
+                json!({ "axes": axis.to_string(), "distance": *mm as i64 }),
+            ),
+            Command::Home { .. } => (HOME, json!({ "homed_axes": "xyz" })),
             Command::Light(on) => (LIGHT, json!({ "power": u8::from(*on) })),
             _ => return Err(tr(super::NOT_HERE)),
         };
