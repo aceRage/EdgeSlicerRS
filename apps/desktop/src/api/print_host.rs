@@ -186,7 +186,7 @@ fn send_problem(
 
 /// The file's filaments, each with its colour and type and whether the
 /// print uses it (RemoteSend.cpp `file_filaments_of`).
-fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
+pub(super) fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
     let used = printed_in(sliced);
     let texts = |key: &str| sliced.settings.texts(key).unwrap_or_default();
     let (colours, types) = (texts("filament_colour"), texts("filament_type"));

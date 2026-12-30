@@ -11,6 +11,7 @@
 //! No key is sent: the inbox wants none.
 
 pub mod loadout;
+pub mod preflight;
 
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;

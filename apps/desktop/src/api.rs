@@ -49,6 +49,7 @@ mod menu;
 mod mesh;
 mod mixed;
 mod multiace_device;
+mod multiace_preflight;
 mod multiace_sync;
 mod nozzles;
 mod older_projects;
@@ -176,6 +177,8 @@ struct Hosts {
     kept: Mutex<crate::hosts::kept::Kept>,
     queue: crate::hosts::queue::Queue,
     timeouts: crate::hosts::Timeouts,
+    /// The multiACE print being checked, and the last one started.
+    preflights: multiace_preflight::Preflights,
 }
 
 struct State {
@@ -1398,6 +1401,7 @@ impl Session {
                 kept: Mutex::new(kept),
                 queue: crate::hosts::queue::Queue::default(),
                 timeouts: crate::hosts::Timeouts::default(),
+                preflights: multiace_preflight::Preflights::default(),
             },
             bambu,
             snapmaker,
@@ -1816,6 +1820,9 @@ impl Session {
             name if ticks::JSON.contains(&name) => self.ticks_json(name, args),
             name if filaments::JSON.contains(&name) => self.filaments_json(name, args),
             name if print_host::JSON.contains(&name) => self.print_host_json(name, args),
+            name if multiace_preflight::JSON.contains(&name) => {
+                self.multiace_preflight_json(name, args)
+            }
             name if print_history::JSON.contains(&name) => self.print_history_json(name, args),
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if bambu_account::JSON.contains(&name) => self.bambu_account_json(name, args),
