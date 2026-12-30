@@ -5042,6 +5042,13 @@ and lays branches to them. The outline of an object in several regions
 (a modifier, a height range, paint) lies ten nanometres outside its
 walls' own, as `Layer::make_slices` leaves it: small, but trees stand by
 it, and a plate of one with a modifier went from 1.2 % off to 0.03 %.
+Paint is cut from the layers' own outline, simplified by 2.5 micrometres,
+and not from the one before that (2026-12-30): where two colours met it
+left steps of up to two micrometres, and each held a branch. Nor does the
+outline keep the corners two regions have where they meet on a straight
+edge. mm of support, ref / before / now: a 3DBenchy at 0.8 painted in
+three on the CC2 980 / 888 / 988, on the H2D (hybrid) 838 / 922 / 834, in
+four from the U1's 0.6 mm nozzle (hybrid) 1083 / 1054 / 1083.
 The organic ones are the reference's to the unit through the tips, the
 way down, the branches' tubes and their slices (in the reference's
 single precision, where it has that): over 63 prints of 21 kinds the
