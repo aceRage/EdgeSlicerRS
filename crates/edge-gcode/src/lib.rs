@@ -94,7 +94,7 @@ use rayon::prelude::*;
 use timing::{Timed, Timing};
 
 pub use adaptive::{AdaptiveAdvance, AdvanceModel};
-pub use bambu_tower::{Cools, TowerRamming, TowerVisit};
+pub use bambu_tower::{Cools, TowerRamming, TowerRunIn, TowerVisit};
 pub use calib::{
     AdvanceFirmware, Calibration, CalibrationKind, Corner, JerkForm, ShaperFirmware, StringingGrid,
 };

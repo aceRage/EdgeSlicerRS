@@ -207,3 +207,67 @@ fn the_bed_is_levelled_as_far_out_as_the_tower_s_brim_goes() {
         assert!((left - wanted).abs() < 0.002, "{wall}: {left}");
     }
 }
+
+/// Edge's own tower interface options act on this tower where Bambu Studio's
+/// are off, and give way to them where they are on, as on an H2D.
+#[test]
+fn the_tower_interface_options_act_on_bambus_tower() {
+    let on = r#", "wipe_tower_interface_temp": "1", "wipe_tower_interface_run_in": "1",
+        "wipe_tower_interface_extra_prime": "1", "wipe_tower_interface_trigger": "every_toolchange",
+        "filament_tower_interface_print_temp": ["240", "240", "240"]"#;
+    let off = on.replace(r#""1""#, r#""0""#);
+    let count = |text: &str, what: &str| text.lines().filter(|line| line.contains(what)).count();
+    let what = ["tower interface temperature", "tower interface run-in"];
+
+    let (text, notes) = slice(&x1c(), on);
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.contains("wipe_tower_interface"))
+    );
+    // Two changes, and what the first filament begins on is none.
+    assert_eq!(what.map(|what| count(&text, what)), [2, 2]);
+    let (without, _) = slice(&x1c(), &off);
+    assert_eq!(what.map(|what| count(&without, what)), [0, 0]);
+    // 2 mm more for each.
+    assert!(on_the_tower(&text) > on_the_tower(&without));
+
+    let after = r#", "wipe_tower_interface_run_in": "1",
+        "wipe_tower_run_in_trigger": "nozzle_change""#;
+    let (text, notes) = slice(&x1c(), after);
+    assert!(!notes.iter().any(|note| note.contains("run_in")));
+    // One nozzle: it is never changed.
+    assert_eq!(count(&text, "run-in"), 0);
+}
+
+/// What Edge's extra prime pushes out standing still is in the filament the
+/// file says it takes.
+#[test]
+fn the_extra_prime_counts_as_used() {
+    // What the header says, less what the moves lay; and the pushes of 2 mm
+    // at the primes' own speed.
+    let apart = |more: &str| {
+        let (text, _) = slice(&x1c(), more);
+        let used: f64 = text
+            .lines()
+            .find_map(|line| line.strip_prefix("; filament used [mm] = "))
+            .unwrap()
+            .split(", ")
+            .map(|used| used.parse::<f64>().unwrap())
+            .sum();
+        let laid: f64 = text
+            .lines()
+            .filter(|line| line.starts_with("G1 X") || line.starts_with("G1 Y"))
+            .filter_map(|line| line.split(" E").nth(1)?.split(' ').next()?.parse().ok())
+            .filter(|e: &f64| *e > 0.0)
+            .sum();
+        (used - laid, text.matches("\nG1 E2.0000 F100\n").count())
+    };
+    let off = r#", "wipe_tower_interface_extra_prime": "0",
+        "wipe_tower_interface_trigger": "every_toolchange""#;
+    let (plain, pushes) = apart(off);
+    assert_eq!(pushes, 0);
+    let (edges, pushes) = apart(&off.replace(r#"extra_prime": "0""#, r#"extra_prime": "1""#));
+    assert_eq!(pushes, 2);
+    assert!((edges - plain - 4.0).abs() < 0.1, "{edges} {plain}");
+}
