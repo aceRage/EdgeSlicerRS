@@ -12,6 +12,10 @@ its source writes them (its message ids); the C++ shows them through its
 catalog of the language chosen, English included, and so does this app
 (section 16).
 
+This app's `src/device`, `src/hosts`, `src/snapmaker`, `src/ultranet` and
+`src/secrets.rs`, as the rows below name them, are in `crates/edge-devices`
+since they became a library of their own.
+
 The last column reads:
 
 - **had** — the app did this before the pass.

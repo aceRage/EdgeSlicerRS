@@ -25,7 +25,7 @@ use std::{
 use edge_engine::{PrintAction, sliced_file::PrintedNozzle};
 use serde_json::{Value, json};
 
-use super::{Session, lock, needed, print_history::Way};
+use super::{Session, lock, needed, print_history::Way, rack_request};
 use crate::api::i18n::tr;
 use crate::ultranet::{
     client::{Client, Launcher, Remote, Session as Link, State, Timeouts, sequence},
@@ -33,7 +33,6 @@ use crate::ultranet::{
     mapping::{self, Filament, Mapped, Sides},
     nearby::{Listener, Place},
     printers::{self, Kept, Model, Options, Printer},
-    rack_request,
     send::{self, Plan, Progress},
 };
 

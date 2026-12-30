@@ -27,12 +27,7 @@ fn the_search_fields_read_search_for_setting_in_english_and_the_catalogs_words_e
     assert_eq!(search_words(german), "In Profilen suchen");
     let japanese = catalog(find("ja_JP").unwrap());
     assert_eq!(search_words(japanese), "検索");
-    let without = Arc::new(Catalog {
-        code: "xx_XX",
-        messages: HashMap::new(),
-        plurals: HashMap::new(),
-        forms: Vec::new(),
-    });
+    let without = Arc::new(Catalog::read("xx_XX", "{}"));
     assert_eq!(search_words(without), "Search for setting");
     for language in &LANGUAGES {
         assert!(!search_words(catalog(language)).is_empty());
@@ -402,6 +397,8 @@ fn every_word_shown_is_a_message_id_or_listed() {
     assert!(ids.contains("Advanced") && ids.contains("Lay on face"));
     let (newer, own) = listed();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // What the printers' code says, a crate of its own.
+    let devices = root.join("../../crates/edge-devices");
     let mut sources: Vec<(String, String)> = Vec::new();
     let mut read_dir = |dir: &std::path::Path, extension: &str| {
         let mut stack = vec![dir.to_path_buf()];
@@ -413,6 +410,7 @@ fn every_word_shown_is_a_message_id_or_listed() {
                 } else if path.extension().is_some_and(|e| e == extension) {
                     let name = path
                         .strip_prefix(root)
+                        .or_else(|_| path.strip_prefix(&devices))
                         .unwrap()
                         .to_string_lossy()
                         .replace('\\', "/");
@@ -424,6 +422,7 @@ fn every_word_shown_is_a_message_id_or_listed() {
     read_dir(&root.join("ui"), "js");
     read_dir(&root.join("ui"), "html");
     read_dir(&root.join("src"), "rs");
+    read_dir(&devices.join("src"), "rs");
     let mut shown: Vec<(String, usize, String)> = Vec::new();
     for (name, source) in &sources {
         if name.ends_with(".js") {
