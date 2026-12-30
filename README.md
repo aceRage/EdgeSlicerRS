@@ -4293,9 +4293,10 @@ the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
 dense layers of normal and organic supports too. Where no width is set, a
 support's line is as wide as its nozzle, as in the reference (Flow.cpp
-`auto_extrusion_width`; an eighth wider before 2026-12-29), and the tips of
-organic trees then stand along the lines of the nozzle that lays their
-roofs, not of the bodies'. Where such a nozzle begins
+`auto_extrusion_width`; an eighth wider before 2026-12-29). The tips of
+organic trees stand along the lines of the nozzle that lays their roofs, not
+of the bodies', where the width is not set or in percent. Where such a nozzle
+begins
 the supports with a slab on the bed, what it prints of the part higher up is
 laid on the layers that follow from it too (2026-12-27; before, it came round
 twice as often on some plates). What hangs over, and how
