@@ -106,10 +106,13 @@ mod reloaded;
 mod repainted;
 pub use repainted::mix_step;
 use repainted::{EXACT, MadeOf, repainted};
+#[path = "align.rs"]
+mod align;
 #[path = "fit_volume.rs"]
 mod fit_volume;
 #[path = "sunk.rs"]
 mod sunk;
+pub use align::{AlignTo, Aligned, Side};
 pub use fit_volume::{BuildVolume, FitVolume, GAP_MOST};
 
 #[path = "edited.rs"]

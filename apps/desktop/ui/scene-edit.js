@@ -2229,7 +2229,7 @@
           ...row(t('Position'), object ? [0, 0, 0] : m.position, { unit: 'mm', key: object ? 'along' : 'position', tips: [null, null, drops ? DROP_WORDS.typed : null] }), el('span'));
         const drop = el('button', { type: 'button', className: 'small', textContent: t('Drop'), title: DROP_WORDS.drop, disabled: this.busy || !this.canDrop(chosen) });
         drop.addEventListener('click', () => this.dropDown(chosen));
-        foot = [el('div', { className: 'edit-drop' }, drop, ...(whole ? [el('label', { className: 'edit-check', title: DROP_WORDS.auto }, auto, ` ${t('Auto-Drop')}`)] : []))];
+        foot = [el('div', { className: 'edit-drop' }, drop, ...(whole ? [el('label', { className: 'edit-check', title: DROP_WORDS.auto }, auto, ` ${t('Auto-Drop')}`)] : [])), GL.align.rows(this, chosen)];
       } else if (this.tool === 'rotate') {
         grid.append(el('span', { className: 'edit-label', textContent: t('World'), title: t('Coordinate system used for transform actions.') }), ...head.slice(1), el('span'),
           ...row(t('Relative'), this.fields.relative, { unit: '°', key: 'relative' }),

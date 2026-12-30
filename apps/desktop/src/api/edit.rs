@@ -34,6 +34,7 @@ use super::{
     text, whole,
 };
 
+mod align;
 pub(super) mod ears;
 mod fill_bed;
 mod fit_volume;
@@ -2290,6 +2291,8 @@ impl Session {
                 unchanged: !changed,
                 ..Outcome::default()
             }
+        } else if align::OPS.contains(&op) {
+            align::apply(&mut model, &stage, args)?
         } else if color_pattern::OPS.contains(&op) {
             let (global, filaments) = items::global(self, stage.id)?;
             let (name, note) =

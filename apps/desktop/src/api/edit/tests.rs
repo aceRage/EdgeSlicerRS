@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::*;
 
+mod align;
 mod plate_towers;
 
 const SMALL: &str = "tests/data/support_corpus/twopart_groups.3mf";
