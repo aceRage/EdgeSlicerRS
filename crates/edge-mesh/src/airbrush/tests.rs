@@ -472,3 +472,147 @@ fn a_cell_is_shown_as_the_filament_that_covers_most_of_it() {
     assert_eq!((squares[1].1, squares[1].2), (0, 0));
     assert_eq!(block_of(key_at([-1, 0, 33], 3)), key_at([-1, 0, 1], 3));
 }
+
+/// A round bar standing up, of `sides` flat faces.
+fn bar(radius: f32, height: f32, sides: u32) -> Arc<Mesh> {
+    let mut mesh = Mesh::default();
+    for i in 0..sides {
+        let (sin, cos) = (std::f32::consts::TAU * i as f32 / sides as f32).sin_cos();
+        for z in [0.0, height] {
+            mesh.vertices.push([radius * cos, radius * sin, z]);
+        }
+    }
+    mesh.vertices.extend([[0.0; 3], [0.0, 0.0, height]]);
+    let ends = 2 * sides;
+    for i in 0..sides {
+        let (a, b) = (2 * i, 2 * ((i + 1) % sides));
+        mesh.triangles.extend([
+            [a, b, b + 1],
+            [a, b + 1, a + 1],
+            [ends, b, a],
+            [ends + 1, a + 1, b + 1],
+        ]);
+    }
+    Arc::new(mesh)
+}
+
+/// All of a mesh covered with a filament.
+fn coated(mesh: &Mesh, filament: u8) -> Field {
+    let mut field = Field::default();
+    let slot = field.slot(filament).unwrap();
+    let mut full = [0; MAX_SLOTS];
+    full[usize::from(slot)] = 255;
+    for at in 0..mesh.triangles.len() {
+        let corners = mesh.triangle(at);
+        let normal = face_normal(corners);
+        let facing = facing_of(normal).unwrap();
+        let flat = Flat::of(corners, normal, 0.5 * CELL).unwrap();
+        let (low, high) = flat.bounds();
+        let mut keys = Vec::new();
+        flat.each(low, high, |_, p| {
+            keys.push(field.key_of(p.map(f64::from), facing))
+        });
+        keys.into_iter().for_each(|key| field.set(key, full));
+    }
+    field
+}
+
+fn placed(mesh: &Mesh, to: &crate::Transform) -> Mesh {
+    let mut out = Mesh::default();
+    out.append(mesh, to);
+    out
+}
+
+#[test]
+fn a_field_is_carried_with_its_mesh_however_that_is_turned() {
+    let mesh = bar(10.0, 20.0, 64);
+    let field = coated(&mesh, 2);
+    let params = Params {
+        base: 1,
+        ..Params::default()
+    };
+    let baked = bake(&mesh, &field, &[], &params, None, true, false).unwrap();
+    let mut held = field.clone();
+    keep(&mut held, &baked, &params);
+    let full = areas(&mesh, &baked.paint)[&2];
+    let turn = |degrees: f64, size: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        crate::Transform {
+            rows: [
+                [size * cos, size * sin, 0.0],
+                [-size * sin, size * cos, 0.0],
+                [0.0, 0.0, size],
+                [3.0, 4.0, 5.0],
+            ],
+        }
+    };
+    let mut mirror = turn(20.0, 1.0);
+    mirror.rows[2][2] = -1.0;
+    for (to, size) in [
+        (turn(30.0, 1.0), 1.0_f32),
+        (turn(45.0, 1.7), 1.7),
+        (turn(0.0, 0.5), 0.5),
+        (mirror, 1.0),
+    ] {
+        let new = placed(&mesh, &to);
+        let none = Laid {
+            under: &[],
+            touched: None,
+        };
+        let (paint, there) = carry(&held, &mesh, &new, &to, &none, None).unwrap();
+        let now = areas(&new, &paint)[&2];
+        assert!(
+            (now / (full * size * size) - 1.0).abs() < 0.01,
+            "{size}: {now} of {full}"
+        );
+        assert_eq!(there.record.facets as usize, new.triangles.len());
+        assert!(!touched_up(&there, &new, &paint));
+        // The grain is as printed.
+        assert!((there.params().unwrap().scale * size - 1.0).abs() < 1e-4);
+    }
+    // Moved alone it is the same to the last speck.
+    let to = crate::Transform::translation([1.0, -2.0, 0.5]);
+    let new = placed(&mesh, &to);
+    let there = held.moved(&mesh, &to);
+    assert_eq!(there.cells, held.cells);
+    let small = placed(&new, &turn(0.0, 0.01));
+    let same = crate::Transform::IDENTITY;
+    assert!(there.meets(&same, &new) && !there.meets(&same, &small));
+    assert!(held.meets(&to, &new) && held.meets(&turn(0.0, 0.01), &small));
+    // Off the new mesh altogether, there is nothing to carry.
+    let away = placed(&mesh, &crate::Transform::translation([50.0, 0.0, 0.0]));
+    let none = Laid {
+        under: &[],
+        touched: None,
+    };
+    assert!(carry(&held, &mesh, &away, &same, &none, None).is_none());
+}
+
+#[test]
+fn a_field_follows_the_corners_of_its_mesh() {
+    let mesh = block(20.0, 10.0, 20.0);
+    let mut field = Field::default();
+    spray(&mut field, &mesh, Some(2), [10.0, 0.0, 10.0], 4);
+    let mut pulled = (*mesh).clone();
+    for p in pulled.vertices.iter_mut().filter(|p| p[1] == 0.0) {
+        p[1] = -3.0;
+    }
+    let there = field.followed(&mesh, &pulled);
+    let at = |field: &Field, y: f64| field.sample([10.0, y, 10.0], 3);
+    assert_eq!(at(&there, -3.0), at(&field, 0.0));
+    assert!(at(&there, -3.0).is_some() && at(&there, 0.0).is_none());
+}
+
+#[test]
+fn a_wall_behind_the_sprayed_one_gets_no_specks() {
+    let front = block(20.0, 4.0, 20.0);
+    let mut two = (*front).clone();
+    two.append(&front, &crate::Transform::translation([0.0, 10.0, 0.0]));
+    let two = Arc::new(two);
+    let mut field = Field::default();
+    spray(&mut field, &two, Some(2), [10.0, 0.0, 10.0], 5);
+    let baked = bake(&two, &field, &[], &Params::default(), None, true, false).unwrap();
+    let first = front.triangles.len() as u32;
+    assert!(baked.paint.iter().any(|(t, _)| *t < first));
+    assert!(baked.paint.iter().all(|(t, _)| *t < first));
+}
