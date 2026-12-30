@@ -96,15 +96,6 @@ const LEFT_OUT: &[(&str, &[&str])] = &[
             "temperature_vitrification",
         ],
     ),
-    (
-        "Bambu Studio's, which the reference reads nowhere",
-        &[
-            "filament_scarf_gap",
-            "filament_scarf_height",
-            "filament_scarf_length",
-            "filament_scarf_seam_type",
-        ],
-    ),
 ];
 
 fn reference(path: &str) -> PathBuf {
@@ -224,6 +215,9 @@ fn sliced(
 /// What a setting needs on to do anything, for both filaments.
 fn on(key: &str) -> &'static str {
     match key {
+        "filament_scarf_gap" | "filament_scarf_height" | "filament_scarf_length" => {
+            r#"{"filament_scarf_seam_type": ["all", "all"]}"#
+        }
         "pressure_advance" => r#"{"enable_pressure_advance": ["1", "1"]}"#,
         "adaptive_pressure_advance"
         | "adaptive_pressure_advance_model"
