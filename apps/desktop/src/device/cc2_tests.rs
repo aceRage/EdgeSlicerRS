@@ -129,9 +129,17 @@ fn what_can_be_done_goes_by_the_step() {
                 target: 50.0,
             },
             Command::Speed(100),
-            Command::Home { xy: false },
+            Command::Home { xy: true },
         ] {
             assert!(gate(&mut command, &caps, &r, "Left").is_err());
+        }
+        // The axes only with nothing going on.
+        let still = matches!(state, "idle" | "finished" | "cancelled" | "error");
+        for mut command in [
+            Command::Home { xy: false },
+            Command::Jog { axis: 'x', mm: 1.0 },
+        ] {
+            assert_eq!(gate(&mut command, &caps, &r, "Left").is_ok(), still);
         }
     }
     let mut s = printing();
