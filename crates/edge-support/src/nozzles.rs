@@ -140,17 +140,27 @@ impl Nozzles {
         }
     }
 
-    /// `settings` with the widths of the nozzle chosen for the bodies, by
-    /// which the areas are made; none where none is.
+    /// `settings` with the widths of the nozzle chosen for the bodies and the
+    /// size of the one for the dense layers, by which the areas are made;
+    /// those of `settings` for what none is chosen for, and nothing where
+    /// none is for either.
     pub(crate) fn widened(&self, settings: &SupportSettings) -> Option<SupportSettings> {
-        let nozzle = self.all.get(self.body?)?;
-        Some(SupportSettings {
-            support_line_width: nozzle.support_line_width,
-            line_width: nozzle.line_width,
-            initial_layer_line_width: nozzle.initial_layer_line_width,
-            nozzle_diameter: nozzle.diameter,
+        let of = |at: Option<usize>| at.and_then(|at| self.all.get(at));
+        let (body, dense) = (of(self.body), of(self.dense));
+        if body.is_none() && dense.is_none() {
+            return None;
+        }
+        let mut widened = SupportSettings {
+            dense_nozzle: Some(dense.map_or(settings.nozzle_diameter, |nozzle| nozzle.diameter)),
             ..settings.clone()
-        })
+        };
+        if let Some(nozzle) = body {
+            widened.support_line_width = nozzle.support_line_width;
+            widened.line_width = nozzle.line_width;
+            widened.initial_layer_line_width = nozzle.initial_layer_line_width;
+            widened.nozzle_diameter = nozzle.diameter;
+        }
+        Some(widened)
     }
 
     /// Which lays a line `height` mm high that nothing was planned for, on
@@ -204,7 +214,7 @@ impl Nozzles {
                 nozzle_diameter: nozzle.diameter,
             },
             nozzle.support_line_width,
-            Flow::auto_width(nozzle.diameter),
+            Flow::auto_support_width(nozzle.diameter),
             height,
             first_layer,
         )?;

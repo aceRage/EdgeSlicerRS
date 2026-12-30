@@ -658,7 +658,11 @@ fn fill_lines(
     layer: usize,
     distance: Coord,
 ) -> Vec<Vec<Point2>> {
-    let line = c.spacing_mm;
+    let line = if roof {
+        c.roof_spacing_mm
+    } else {
+        c.spacing_mm
+    };
     // Every sum in floats, as there.
     let radians = |degrees: f32| PI * degrees / 180.0;
     let (density, angle) = if roof {

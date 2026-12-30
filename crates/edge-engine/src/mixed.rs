@@ -348,33 +348,107 @@ impl<'a> Turns<'a> {
     }
 }
 
+/// The layer each patch of paint in a mixed filament begins on, by layer and
+/// colour: the first that holds none of the same colour under it
+/// (PrintObjectSlice.cpp, `mixed_zone_component_local_layer_index`).
+pub(crate) struct Begins(Vec<BTreeMap<u8, Vec<(ExPolygon, usize)>>>);
+
+impl Begins {
+    /// Of `layers` as they are painted: before what is too narrow to be laid
+    /// in the colour goes to those beside it ([`edge_paint::refit`]), so that a
+    /// patch whose first layer is a narrow one, or that has one halfway, keeps
+    /// its turns.
+    pub(crate) fn new(
+        mixed: &Mixed,
+        together: &Together,
+        layers: &[Vec<Share>],
+    ) -> Result<Self, ClipError> {
+        let mut all: Vec<BTreeMap<u8, Vec<(ExPolygon, usize)>>> = Vec::with_capacity(layers.len());
+        for (layer, shares) in layers.iter().enumerate() {
+            let below = all.last();
+            let mut here: BTreeMap<u8, Vec<(ExPolygon, usize)>> = BTreeMap::new();
+            for (colour, area) in shares {
+                let number = usize::from(*colour);
+                if mixed.row(number).is_none() {
+                    continue;
+                }
+                let own = turn_of(together, number, layer);
+                // What rounding leaves of paint that ends at a layer lays
+                // nothing, and is not where the patch begins.
+                for patch in area.iter().filter(|patch| !is_sliver(patch)) {
+                    let under = below.and_then(|below| below.get(colour));
+                    let start = earliest(under, patch, own)?;
+                    here.entry(*colour)
+                        .or_default()
+                        .push((patch.clone(), start));
+                }
+            }
+            all.push(here);
+        }
+        Ok(Self(all))
+    }
+
+    /// Where `patch` of `colour` on `layer`, whose own turn is `own`, begins.
+    fn of(
+        &self,
+        layer: usize,
+        colour: u8,
+        patch: &ExPolygon,
+        own: usize,
+    ) -> Result<usize, ClipError> {
+        earliest(
+            self.0.get(layer).and_then(|here| here.get(&colour)),
+            patch,
+            own,
+        )
+    }
+}
+
+/// The turn `layer` is for mix `number`, of paint.
+fn turn_of(together: &Together, number: usize, layer: usize) -> usize {
+    (together.place(number, None, layer)).map_or(layer, |place| place.layer)
+}
+
+/// The earliest beginning of those `patch` lies on, `own` where that is none.
+fn earliest(
+    those: Option<&Vec<(ExPolygon, usize)>>,
+    patch: &ExPolygon,
+    own: usize,
+) -> Result<usize, ClipError> {
+    let mut start = own;
+    for (other, began) in those.into_iter().flatten() {
+        if *began < start && overlap(other, patch)? {
+            start = *began;
+        }
+    }
+    Ok(start)
+}
+
 /// Gives what is painted in a mixed filament over to the loaded filament of
-/// each layer. A patch counts its layers from where it begins: the first layer
-/// that holds none of the same colour under it. A pattern with a group for each
-/// wall and a gradient are left for [`Turns`], which know the walls and the
-/// object's height, and what is laid in `thinner` layers for
+/// each layer. A patch counts its layers from where it `begins`. A pattern
+/// with a group for each wall and a gradient are left for [`Turns`], which know
+/// the walls and the object's height, and what is laid in `thinner` layers for
 /// [`crate::sublayers`]. Layers laid `together` (of no object here) count as
 /// one. The patches of each layer whose surface `insets` move in are given back.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn give_over(
     mixed: &Mixed,
     together: &Together,
     thinner: &crate::sublayers::Asked,
     insets: &crate::mix_bias::Insets,
+    begins: &Begins,
     layers: &mut [Vec<Share>],
     tops: &[f64],
     heights: &[f64],
 ) -> Result<Vec<Vec<crate::mix_bias::Moved>>, ClipError> {
     let mut moved = vec![Vec::new(); layers.len()];
-    let mut below: BTreeMap<u8, Vec<(ExPolygon, usize)>> = BTreeMap::new();
     for (layer, shares) in layers.iter_mut().enumerate() {
         if !shares
             .iter()
             .any(|(colour, _)| mixed.row(usize::from(*colour)).is_some())
         {
-            below.clear();
             continue;
         }
-        let mut next: BTreeMap<u8, Vec<(ExPolygon, usize)>> = BTreeMap::new();
         let mut given: BTreeMap<u8, Vec<ExPolygon>> = BTreeMap::new();
         let mut order: Vec<u8> = Vec::new();
         for (colour, area) in std::mem::take(shares) {
@@ -392,21 +466,11 @@ pub(crate) fn give_over(
                         print_z: tops[layer],
                         height: heights[layer],
                     });
-                    let mut start = place.layer;
-                    for (other, began) in below.get(&colour).into_iter().flatten() {
-                        if *began < start && overlap(other, &patch)? {
-                            start = *began;
-                        }
-                    }
+                    let start = begins.of(layer, colour, &patch, place.layer)?;
                     let place = Place {
                         layer: place.layer - start,
                         ..place
                     };
-                    // What rounding leaves of paint that ends at a layer lays
-                    // nothing, and is not where the patch begins.
-                    if !is_sliver(&patch) {
-                        next.entry(colour).or_default().push((patch.clone(), start));
-                    }
                     let filament = mixed.at(number, place);
                     if let Some(by) = insets.by(number, filament) {
                         moved[layer].push((patch.clone(), by));
@@ -423,7 +487,6 @@ pub(crate) fn give_over(
             let area = given.remove(&colour).unwrap_or_default();
             shares.push((colour, edge_clip::union_ex(&area)?));
         }
-        below = next;
     }
     Ok(moved)
 }
@@ -842,11 +905,13 @@ mod tests {
             let thinner = crate::sublayers::Asked::default();
             let together = Together::default();
             let insets = crate::mix_bias::Insets::default();
+            let begins = Begins::new(&mixed, &together, &layers).unwrap();
             give_over(
                 &mixed,
                 &together,
                 &thinner,
                 &insets,
+                &begins,
                 &mut layers,
                 &tops,
                 &heights,
@@ -857,5 +922,38 @@ mod tests {
         assert_eq!(laid(None), [1, 2, 1]);
         assert_eq!(laid(Some(0.000_004)), [1, 2, 1]);
         assert_eq!(laid(Some(0.8)), [2, 1, 2]);
+    }
+
+    /// A layer whose paint is too narrow for its nozzle, and laid in the
+    /// filament beside it, is still one of the patch's: its first here, which
+    /// is counted, or one halfway up, after which the turns go on.
+    #[test]
+    fn a_patch_begins_where_it_is_painted_whether_or_not_it_is_laid() {
+        let mixed = Mixed::parse("1,2,1,1,50,0", 2);
+        let laid = |without: usize| -> Vec<Option<u8>> {
+            let painted: Vec<Vec<Share>> = (0..5)
+                .map(|layer| vec![(3, vec![patch(if layer == without { 0.3 } else { 2.0 })])])
+                .collect();
+            let (together, thinner) = (Together::default(), crate::sublayers::Asked::default());
+            let begins = Begins::new(&mixed, &together, &painted).unwrap();
+            let mut layers = painted;
+            layers[without].clear();
+            give_over(
+                &mixed,
+                &together,
+                &thinner,
+                &crate::mix_bias::Insets::default(),
+                &begins,
+                &mut layers,
+                &[0.2, 0.4, 0.6, 0.8, 1.0],
+                &[0.2; 5],
+            )
+            .unwrap();
+            (layers.iter())
+                .map(|shares| shares.first().map(|(filament, _)| *filament))
+                .collect()
+        };
+        assert_eq!(laid(0), [None, Some(2), Some(1), Some(2), Some(1)]);
+        assert_eq!(laid(2), [Some(1), Some(2), None, Some(2), Some(1)]);
     }
 }

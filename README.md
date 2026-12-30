@@ -1419,7 +1419,9 @@ Working:
   thinner than the wider one can lay are taken together. (0.2 and 0.4 mm are
   split from layers of 0.08 mm on, 0.4 and 0.8 mm from 0.16 mm.) A mix laid
   otherwise takes its turns layer by layer wherever its nozzle can lay one
-  alone, as in the reference; where it can't, what the nozzle lays as one is
+  alone, as in the reference, painted patches counting from the first layer
+  they are painted on, also where that is too narrow to be laid and goes to
+  what is beside it; where it can't, what the nozzle lays as one is
   one turn, also with `dithering_local_z_mode`, and that is said. The reference
   counts the layers there, so that an even mix painted on may show one filament
   only, and lays a part in a mix, and what is split in turns, thinner than the
@@ -4304,7 +4306,12 @@ two sizes, and so does this. Supports and rafts on such a plate
 `slabs.rs`; SupportMergePlan.cpp) are laid by the object's own nozzle, or by
 the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
-dense layers of normal and organic supports too. Where such a nozzle begins
+dense layers of normal and organic supports too. Where no width is set, a
+support's line is as wide as its nozzle, as in the reference (Flow.cpp
+`auto_extrusion_width`; an eighth wider before 2026-12-29). The tips of
+organic trees stand along the lines of the nozzle that lays their roofs, not
+of the bodies', where the width is not set or in percent. Where such a nozzle
+begins
 the supports with a slab on the bed, what it prints of the part higher up is
 laid on the layers that follow from it too (2026-12-27; before, it came round
 twice as often on some plates). What hangs over, and how

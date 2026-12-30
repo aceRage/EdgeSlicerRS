@@ -73,6 +73,12 @@ impl Flow {
         1.125 * nozzle_diameter
     }
 
+    /// The same of a support line, which is as wide as the nozzle and no
+    /// wider (Flow.cpp `auto_extrusion_width`).
+    pub fn auto_support_width(nozzle_diameter: f64) -> f64 {
+        nozzle_diameter
+    }
+
     /// Builds a flow from line width settings, in the reference's order of
     /// precedence (`PrintRegion::flow`, then `Flow::new_from_config_width`):
     /// the first layer's own width, the role's width, the general line
@@ -698,6 +704,7 @@ mod tests {
             (449_999, 407_079)
         );
         assert_eq!(Flow::auto_width(0.4), 0.45);
+        assert_eq!(Flow::auto_support_width(0.4), 0.4);
     }
 
     /// Flow.cpp `with_flow_ratio`, OrcaSlicer #17643.
