@@ -226,6 +226,15 @@ const Filaments = (() => {
   // the project's filaments. Shown before it is done: each slot and the
   // preset it comes to, and the slots left out.
 
+  // "12:30" today, "2026-12-30 12:30" of another day
+  // (BambuConnectStatus.cpp `time_label`).
+  function seenAt(seconds, now = new Date()) {
+    const at = new Date(seconds * 1000);
+    const two = (value) => String(value).padStart(2, '0');
+    const time = `${two(at.getHours())}:${two(at.getMinutes())}`;
+    return at.toDateString() === now.toDateString() ? time : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${time}`;
+  }
+
   function amsDraw(answer) {
     const again = answer.again;
     $('ams-title').textContent = t('Sync filaments with AMS');
@@ -271,6 +280,13 @@ const Filaments = (() => {
       await inform(t('Sync filaments with AMS'), answer.problem);
       return;
     }
+    // None connected: what the slots held when the printer was last seen.
+    const seen = typeof answer.seen === 'number';
+    if (seen) {
+      answer.printer = fmt(t('%s as of %s'), answer.printer, seenAt(answer.seen));
+      if (!(await confirmBox(t('Sync filaments with AMS'), fmt(t('No printer is connected. Use the AMS of %s? It may have changed since; you can change any filament in the list afterwards.'), answer.printer), t('Yes'), t('No')))) return;
+      if (!state.project || state.project.id !== project.id) return;
+    }
     amsDraw(answer);
     const dialog = $('ams-sync-dialog');
     let all = !answer.again;
@@ -288,7 +304,7 @@ const Filaments = (() => {
       filaments: answer.slots.map((slot) => ({ preset: (!all && slot.kept) || slot.preset, colour: slot.colour, colours: slot.colours })),
       ams: { dev_id: answer.dev_id, slots: answer.slots.map(({ name, id }) => ({ name, id })) },
     });
-    say(fmt(t('Filaments synced from the AMS of %s.'), answer.printer));
+    say(fmt(seen ? t('Filaments synced from the AMS of %s. Change any filament in the list if the AMS has changed since.') : t('Filaments synced from the AMS of %s.'), answer.printer));
   }
 
   // ---- "Read from multiACE" (GUI/MultiAceSyncDialog.cpp) ----
