@@ -41,7 +41,7 @@ pub struct Tool {
 
 pub struct Catalogue {
     tools: Vec<Tool>,
-    /// The reference's tools this build has not.
+    /// The reference's tools this app has nothing for.
     later: Vec<String>,
 }
 
@@ -90,7 +90,9 @@ impl Catalogue {
 
     pub fn unknown(&self, name: &str) -> String {
         if self.later.iter().any(|one| one == name) {
-            return format!("Unknown tool: {name}; the reference has it, this build has not yet");
+            return format!(
+                "Unknown tool: {name}; the reference has it; this app has nothing for it to work on"
+            );
         }
         format!("Unknown tool: {name}")
     }
@@ -464,5 +466,18 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(source, listed);
+    }
+
+    /// Every other tool of the reference is here.
+    #[test]
+    fn what_is_left_out_has_nothing_to_work_on() {
+        // No phone hub, no "Skip objects" window.
+        let left = [
+            "skip_objects_sample",
+            "private_hub_state",
+            "private_hub_printers",
+            "private_hub_request",
+        ];
+        assert_eq!(Catalogue::new(super::super::tools::ALL).later(), left);
     }
 }

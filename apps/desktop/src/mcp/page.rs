@@ -22,8 +22,9 @@ pub const SCRIPT: &str = concat!(
     include_str!("agent_view.js")
 );
 
-/// How long a question the page answers by itself may take.
-pub const QUICK: Duration = Duration::from_secs(5);
+/// How long a question the page answers by itself may take: on a computer
+/// busy with other work it can be some seconds until the page gets to it.
+pub const QUICK: Duration = Duration::from_secs(20);
 
 /// The page of the copy, wherever it is shown.
 pub trait Page: Send + Sync {

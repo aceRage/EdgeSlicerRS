@@ -20,6 +20,7 @@ mod http;
 mod jobs;
 pub mod log;
 pub mod page;
+pub mod pretend;
 mod protocol;
 mod tools;
 
