@@ -75,7 +75,8 @@ window.EdgeAgent = (() => {
     const heading = (by && document.getElementById(by)) || dialog.querySelector('h1, h2, h3, legend, .title');
     return words(heading) || dialog.getAttribute('aria-label') || words(dialog.querySelector('label, p')).slice(0, 80) || dialog.id;
   }
-  const labelOf = (button) => words(button) || button.value || button.getAttribute('aria-label') || button.title || button.id;
+  const spelled = (text) => (/[\p{L}\p{N}?]/u.test(text) ? text : '');
+  const labelOf = (button) => spelled(words(button)) || button.value || button.getAttribute('aria-label') || button.title || words(button) || button.id;
   const buttonsOf = (dialog) => [...dialog.querySelectorAll('button, input[type="submit"], input[type="button"]')].filter(seen);
   // The dialogs open, outermost first: in the order they were opened, which
   // is that of the top layer.
@@ -104,10 +105,21 @@ window.EdgeAgent = (() => {
 
   const loaded = () => { try { return Boolean(state); } catch { return false; } };
 
+  // The status line, and what is said on the stage until it is seen to.
   function notifications() {
     const status = document.getElementById('status');
-    const text = words(status);
-    return text ? [{ type: 'status', level: status.className === 'error' ? 'error' : 'info', text: text.slice(0, 1000), buttons: [] }] : [];
+    const said = [];
+    const add = (type, level, text, buttons) => { if (text) said.push({ type, level, text: text.slice(0, 1000), buttons }); };
+    add('status', status.classList.contains('error') ? 'error' : 'info', words(status), []);
+    const notices = [...document.querySelectorAll('#stage-notices > :not(.stage-notices-part, .object-facts), #stage-notices > .stage-notices-part > *')];
+    for (const notice of notices) {
+      if (notice.closest('[hidden]')) continue;
+      const shown = [...notice.querySelectorAll('button')].filter((button) => !button.closest('[hidden]'));
+      const bare = notice.cloneNode(true);
+      for (const button of bare.querySelectorAll('button')) button.remove();
+      add('notice', 'info', words(bare), shown.map(labelOf));
+    }
+    return said;
   }
 
   function stateNow() {
@@ -125,7 +137,30 @@ window.EdgeAgent = (() => {
     dialogs,
     state: stateNow,
     said: () => noted.splice(0),
+    refresh,
+    question: ({ title, text, yes, no }) => (no ? confirmBox(title || '', text || '', yes || t('Yes'), no) : inform(title || '', text || '')),
+    selected: () => [...window.EdgeGL.stage.selection()],
+    async select({ copies }) {
+      if (state.tab !== 'prepare') await selectTab('prepare');
+      window.EdgeGL.stage.select(copies);
+    },
   };
+
+  // Puts a change made past the page on it: every project's pictures and
+  // results are fetched anew, and the one shown is shown again.
+  async function refresh({ tab }) {
+    if (!loaded()) return;
+    for (const mine of state.kept.values()) {
+      mine.plateViews.clear();
+      Object.assign(mine, { summary: null, shown: null });
+    }
+    if (tab && !['prepare', 'preview'].includes(state.tab)) await selectTab(tab);
+    state.project = null;
+    await applyListing(await call('projects'));
+    if (tab && tab !== state.tab && !(tab === 'prepare' && state.project.preview_only)) await selectTab(tab);
+    await refreshHeld();
+    if (window.EdgeGL.objects) window.EdgeGL.objects.render();
+  }
 
   // ---- questions ----
 

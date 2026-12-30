@@ -121,8 +121,12 @@ would leave it: no printer, network discovery, cloud, sign-in, update, web
 page, browser or other program, and no system keychain. It refuses to start
 without `--datadir`, or on a real profile folder of this app, EdgeSlicer or
 Bambu Studio. Without `--mcp` none of it is there. The reference's client
-works on it: `edge_mcp.py call --datadir <folder> app_state`. So far there
-are `app_state`, `app_wait`, `app_log`, `app_quit` and `job_cancel`.
+works on it: `edge_mcp.py call --datadir <folder> app_state`. The tools
+have its names, arguments and answers: the copy's state, log and jobs;
+projects, undo and redo, printers and presets, settings of the presets, the
+project, a plate, an object, a part or a height range, what stands on the
+plates, layer heights, painting, slicing, layer commands, G-code and its
+layers, and export, into `<folder>/mcp/out` only.
 
 On a Mac, `tools/make_app.sh` builds the release app and wraps it in
 `target/EdgeSlicerRS.app` (or the path given), which opens as a window with

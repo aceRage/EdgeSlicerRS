@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use super::{Mcp, guard::Launch};
 use crate::api::Session;
 
+mod tools;
+
 pub struct Copy {
     pub mcp: Arc<Mcp>,
     pub dir: tempfile::TempDir,
@@ -34,6 +36,20 @@ pub fn copy() -> Copy {
 }
 
 impl Copy {
+    /// The tool's answer, which must be one.
+    pub fn done(&self, tool: &str, args: Value) -> Value {
+        let given = args.to_string();
+        self.call(tool, args)
+            .unwrap_or_else(|refused| panic!("{tool} {given}: {refused}"))
+    }
+
+    /// The code the tool refuses with.
+    pub fn code(&self, tool: &str, args: Value) -> String {
+        let given = args.to_string();
+        let refused = self.call(tool, args).expect_err(&format!("{tool} {given}"));
+        refused["code"].as_str().unwrap_or("none").to_owned()
+    }
+
     pub fn post(&self, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)

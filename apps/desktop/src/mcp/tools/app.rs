@@ -24,7 +24,7 @@ pub const TOOLS: &[Entry] = &[
         guard: Guard::Look,
         run: app_state,
         here: "Snapshot of EdgeSlicerRS, as below. Different here: `tab.id` is prepare, preview, device or printers; \
-               `notifications` holds the page's status line; `memory` has each open project's objects and sliced plates.",
+               `notifications` holds the sidebar's status line and the notices on the 3D view; `memory` has each open project's objects and sliced plates.",
     },
     Entry {
         name: "app_wait",
