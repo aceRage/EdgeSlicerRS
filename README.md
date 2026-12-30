@@ -1328,6 +1328,7 @@ Working:
     Threshold angle, style and a gap other than 0 stay the object's, as
     there, with a note.
   - An object's own seams (`seam_position`, `seam_prefer_part_joints`,
+    Bambu Studio's `seam_placement_away_from_overhangs`,
     `staggered_inner_seams`; SeamPlacer.cpp `init`).
   - `edge_engine::settable(key)` says whether the reference reads a
     setting on an object, a part or modifier, a height range, and
@@ -2144,6 +2145,16 @@ Known gap: typed settings (values are text until a stage needs them).
     other objects out when it prints object by object, which is not
     done here, and asks that two objects it takes for the same
     have the same settings, which are not read here.
+  - Seams kept off overhangs (`seam_placement_away_from_overhangs`), a
+    setting only Bambu Studio has and the reference does not follow: on
+    purpose this goes beyond it. Where a project, an object or a preset
+    of Bambu Studio's turns it on, a seam placed over a stretch of wall
+    that hangs out goes along the wall to the nearest place that rests on
+    the layer beneath, whatever `seam_position` is; one that is painted
+    on stays, and so does one on a wall that rests nowhere. How far off
+    Bambu Studio keeps it is not published, so the place need not be the
+    same. Off, which is usual, nothing changes. The desktop app has no
+    control for it.
   - Seams painted on or off (`paint_seam` on a project's triangles,
     read as colour paint is read, from any part of the object): at every
     position, a point of an outer wall with a triangle painted to keep
@@ -2163,6 +2174,14 @@ Known gap: typed settings (values are text until a stage needs them).
     `is_enforced`, `is_blocked`, the end of
     `process_perimeter_polygon`, and the paint's place in the
     comparators and in `align_seam_points`.
+  - A filament's own scarf seam, as Bambu Studio has it
+    (`filament_scarf_seam_type`, `filament_scarf_height`,
+    `filament_scarf_length`; the reference reads none of them, and this
+    goes beyond it on purpose): one that asks for a scarf has it in place
+    of the process's `seam_slope_type`, `seam_slope_start_height` and
+    `seam_slope_min_length`, unless the process overrides it
+    (`override_filament_scarf_seam_setting`). One that asks for none
+    leaves the process its own. `filament_scarf_gap` is only noted.
   - Scarf seams (`seam_slope_type`): a loop joined this way is laid
     whole, with no gap at its seam. Its first 20 mm
     (`seam_slope_min_length`, or all of it with
@@ -2947,7 +2966,9 @@ Known gap: typed settings (values are text until a stage needs them).
     both. "nil", which Bambu Studio writes for a nozzle a setting does not
     apply to, takes a value of the same list or, on an object, the
     project's. A value or a setting Bambu Studio alone has is named in a
-    note, and goes back into the file "Export Bambu 3MF" writes. On the
+    note, unless it asks for what is done here anyway or is followed here
+    beyond the reference (`crates/edge-config/src/bambu/missing.rs`
+    lists both), and goes back into the file "Export Bambu 3MF" writes. On the
     reference's own Bambu projects (A1, H2D, A1 mini) no setting differs
     any more for its name or its value's spelling, but `thumbnails`, listed
     without the picture's format. Not as the reference: it falls back to

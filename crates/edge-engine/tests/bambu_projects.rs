@@ -148,6 +148,8 @@ fn a_project_exported_again_keeps_what_only_bambu_studio_has() {
             ("infill_rotate_step", r#""30""#),
             ("top_one_wall_type", r#""topmost""#),
             ("sparse_infill_pattern", r#""2dlattice""#),
+            ("seam_placement_away_from_overhangs", r#""1""#),
+            ("filament_scarf_length", r#"["14"]"#),
         ],
     );
     let model = Model::open(&path).unwrap();
@@ -171,6 +173,8 @@ fn a_project_exported_again_keeps_what_only_bambu_studio_has() {
             .unwrap();
         for holds in [
             r#""infill_rotate_step": "30""#,
+            r#""seam_placement_away_from_overhangs": "1""#,
+            r#""filament_scarf_length""#,
             r#""top_one_wall_type": "topmost""#,
             r#""sparse_infill_pattern": "2dlattice""#,
             r#""sparse_infill_anchor": "400%""#,
@@ -180,4 +184,62 @@ fn a_project_exported_again_keeps_what_only_bambu_studio_has() {
         let walls = matches!(saving, Saving::Settings { .. });
         assert_eq!(text.contains(r#""wall_loops": "5""#), walls);
     }
+}
+
+/// Settings of Bambu Studio's own that are followed: nothing is said of
+/// them, and a filament's scarf seam is ours of the same terms.
+#[test]
+fn what_only_bambu_studio_has_is_followed_where_it_can_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let printed = |name: &str, set: &[(&str, &str)], over: &[(&str, &str)]| {
+        let path = dir.path().join(name);
+        changed(&path, set, over);
+        let notes = said(&path);
+        assert!(
+            !notes.iter().any(|note| note.contains("scarf")
+                || note.contains("seam_placement")
+                || note.contains("bed_temperature_formula")),
+            "{notes:?}"
+        );
+        let sliced = sliced(&path);
+        let gcode = sliced.gcode("1970-01-01 at 00:00:01 UTC").unwrap();
+        // The settings listed at the end differ, the print is compared.
+        let moves: Vec<String> = (String::from_utf8(gcode.text).unwrap().lines())
+            .filter(|line| !line.starts_with(';'))
+            .map(str::to_owned)
+            .collect();
+        (format!("{:?}", sliced.print.scarf), moves)
+    };
+    let plain = printed("plain.3mf", &[], &[]);
+    let off = [("seam_placement_away_from_overhangs", "0")];
+    assert!(printed("off.3mf", &off, &[]) == plain);
+    printed(
+        "on.3mf",
+        &[("seam_placement_away_from_overhangs", "1")],
+        &[],
+    );
+    let theirs = printed(
+        "theirs.3mf",
+        &[],
+        &[
+            ("filament_scarf_seam_type", r#"["all"]"#),
+            ("filament_scarf_height", r#"["10%"]"#),
+            ("filament_scarf_length", r#"["10"]"#),
+            ("override_filament_scarf_seam_setting", r#""0""#),
+            ("bed_temperature_formula", r#""by_highest_temp""#),
+        ],
+    );
+    let ours = printed(
+        "ours.3mf",
+        &[],
+        &[
+            ("filament_scarf_seam_type", r#"["none"]"#),
+            ("seam_slope_type", r#""all""#),
+            ("seam_slope_start_height", r#""10%""#),
+            ("seam_slope_min_length", r#""10""#),
+        ],
+    );
+    assert!(theirs == ours, "{} {}", theirs.0, ours.0);
+    // Nothing on this plate is a loop to join so, but it is asked for.
+    assert_ne!(theirs.0, plain.0);
 }
