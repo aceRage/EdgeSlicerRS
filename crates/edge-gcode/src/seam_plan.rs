@@ -138,6 +138,9 @@ pub struct SeamObject<'a> {
     /// config: SeamPlacer.cpp `init`, `init_object`); none for the plate's.
     pub seam: Option<Seam>,
     pub part_joints: Option<bool>,
+    /// Whether its seams are kept off overhangs
+    /// ([`PrintSettings::seam_off_overhangs`]), where it says so itself.
+    pub off_overhangs: Option<bool>,
 }
 
 /// One part of an object, where it stands on the bed.
@@ -179,6 +182,8 @@ struct Frame {
     /// Where its seams go, and whether to where its parts meet.
     seam: Seam,
     part_joints: bool,
+    /// Whether they are kept off overhangs.
+    off_overhangs: bool,
 }
 
 /// One place an outer wall's seam might go (SeamPlacer.hpp
@@ -249,6 +254,81 @@ pub(crate) struct Perimeter {
     /// The candidate a part pins the seam to, whatever the setup
     /// (`precise_seam_index`).
     pub(crate) pinned: Option<usize>,
+    /// Places close along the wall and whether each rests, where its
+    /// object's seams are kept off overhangs.
+    pub(crate) spots: Vec<Spot>,
+}
+
+/// A place along an outer wall, for seams kept off overhangs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Spot {
+    pub(crate) position: [f32; 3],
+    /// The candidate it is at or after.
+    pub(crate) after: usize,
+    /// Whether the wall lies on the layer beneath here, by the measure
+    /// candidates go by ([`Candidate::overhang`]), and no paint keeps
+    /// seams off.
+    pub(crate) rests: bool,
+}
+
+/// How far apart, in mm, the places of a wall are looked at where seams are
+/// kept off overhangs.
+const SPOTS: f32 = 0.5;
+
+impl Perimeter {
+    /// Where the seam goes instead of `position`, where that is on an
+    /// overhang and the wall has a place that is not: the nearest such, and
+    /// the candidate it is at or after. A seam painted there stays.
+    fn off_overhang(&self, points: &[Candidate], position: [f32; 3]) -> Option<Spot> {
+        let own = &points[self.seam];
+        if self.pinned.is_some() || own.paint == Paint::Enforced {
+            return None;
+        }
+        // A seam lined up is off the wall, which is opened at the place of
+        // it nearest that. The place lies between two of those looked at
+        // and rests where both do.
+        let count = self.spots.len();
+        let across = |spot: &Spot| {
+            let (dx, dy) = (
+                spot.position[0] - position[0],
+                spot.position[1] - position[1],
+            );
+            dx * dx + dy * dy
+        };
+        let mut on: Option<(f32, bool)> = None;
+        for (at, spot) in self.spots.iter().enumerate() {
+            let next = &self.spots[(at + 1) % count];
+            let (dx, dy) = (
+                next.position[0] - spot.position[0],
+                next.position[1] - spot.position[1],
+            );
+            let long = dx * dx + dy * dy;
+            let along = if long > 0.0 {
+                (((position[0] - spot.position[0]) * dx + (position[1] - spot.position[1]) * dy)
+                    / long)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (x, y) = (
+                spot.position[0] + along * dx - position[0],
+                spot.position[1] + along * dy - position[1],
+            );
+            let away = x * x + y * y;
+            // At an end it is that end alone that counts.
+            let (from, left) = (along * long.sqrt(), (1.0 - along) * long.sqrt());
+            let rests = (left < 1e-3 || spot.rests) && (from < 1e-3 || next.rests);
+            if on.is_none_or(|(least, _)| away < least) {
+                on = Some((away, rests));
+            }
+        }
+        if on.is_none_or(|(_, rests)| rests) {
+            return None;
+        }
+        (self.spots.iter().filter(|spot| spot.rests))
+            .min_by(|a, b| across(a).total_cmp(&across(b)))
+            .copied()
+    }
 }
 
 /// Where an outer wall has its seam (SeamPlacer.hpp `PlannedSeam`).
@@ -666,11 +746,13 @@ impl Plan {
         settings: &[PrintSettings],
         scene: &SeamScene<'_>,
     ) -> Result<(Self, (Duration, Duration)), GcodeError> {
-        let setup = layers
+        let (setup, off_overhangs) = layers
             .first()
             .and_then(|layer| settings.get(layer.filament))
-            .map_or(Seam::Aligned, |settings| settings.seam);
-        let frames = frames_of(scene, setup);
+            .map_or((Seam::Aligned, false), |settings| {
+                (settings.seam, settings.seam_off_overhangs)
+            });
+        let frames = frames_of(scene, setup, off_overhangs);
         let outlines = outlines_of(layers, groups, scene.outlines);
         // What of each object is painted to have seams or to keep them
         // off, at every position (`gather_enforcers_blockers`).
@@ -784,6 +866,26 @@ impl Plan {
                 seam_align::align(&mut object.layers, &comparator);
             }
         }
+        // Seams kept off overhangs. The choice above leaves them where it
+        // can already; but a seam lined up goes to a curve that may lie
+        // over one, and one put anywhere along a stretch from a point that
+        // rests may be past where the wall does.
+        for (object, frame) in plan.objects.iter_mut().zip(&frames) {
+            if !frame.off_overhangs || frame.seam == Seam::Nearest {
+                continue;
+            }
+            object.layers.par_iter_mut().for_each(|layer| {
+                for perimeter in &mut layer.perimeters {
+                    let position = perimeter
+                        .finalized
+                        .unwrap_or(layer.points[perimeter.seam].position);
+                    if let Some(spot) = perimeter.off_overhang(&layer.points, position) {
+                        perimeter.seam = spot.after;
+                        perimeter.finalized = Some(spot.position);
+                    }
+                }
+            });
+        }
         // A seam a part pins stays where it is, whatever the setup and
         // wherever lining up would have it (`restore_precise_seam_positions`).
         for layer in plan.objects.iter_mut().flat_map(|own| &mut own.layers) {
@@ -884,7 +986,13 @@ impl Plan {
                 } else {
                     perimeter.seam
                 };
-                (index, seams.points[index].position)
+                let position = seams.points[index].position;
+                // (Nothing is looked at along a wall whose seams are not
+                // kept off overhangs.)
+                match perimeter.off_overhang(&seams.points, position) {
+                    Some(spot) => (spot.after, spot.position),
+                    None => (index, position),
+                }
             }
         };
         let by_nozzle = perimeter.finalized.is_none() && self.frames[object].seam == Seam::Nearest;
@@ -1152,8 +1260,9 @@ pub(crate) fn find_next_seam_in_layer(
 
 /// The objects as seams are reckoned by: each one's bounds and middle;
 /// with none, everything is one object measured from the bed's corner.
-/// `setup` is where seams go on an object that does not say.
-fn frames_of(scene: &SeamScene<'_>, setup: Seam) -> Vec<Frame> {
+/// `setup` is where seams go on an object that does not say, and
+/// `off_overhangs` whether they are kept off overhangs there.
+fn frames_of(scene: &SeamScene<'_>, setup: Seam, off_overhangs: bool) -> Vec<Frame> {
     let mut frames: Vec<Frame> = (scene.objects.iter())
         .map(|object| Frame {
             min: object.min,
@@ -1161,6 +1270,7 @@ fn frames_of(scene: &SeamScene<'_>, setup: Seam) -> Vec<Frame> {
             centre: object.centre,
             seam: object.seam.unwrap_or(setup),
             part_joints: object.part_joints.unwrap_or(scene.part_joints),
+            off_overhangs: object.off_overhangs.unwrap_or(off_overhangs),
         })
         .collect();
     if frames.is_empty() {
@@ -1171,6 +1281,7 @@ fn frames_of(scene: &SeamScene<'_>, setup: Seam) -> Vec<Frame> {
             centre: corner,
             seam: setup,
             part_joints: scene.part_joints,
+            off_overhangs,
         });
     }
     frames
@@ -1194,7 +1305,7 @@ impl SeamMeasures {
     /// Whether these were measured for `scene` (as far as can be told:
     /// its objects are taken to be those measured) with `setup`.
     fn fits(&self, scene: &SeamScene<'_>, setup: Seam) -> bool {
-        self.setups == setups_of(&frames_of(scene, setup))
+        self.setups == setups_of(&frames_of(scene, setup, false))
     }
 }
 
@@ -1244,7 +1355,7 @@ fn once<T: Send + Sync>(
 /// out side by side, and each object beside the others; copies of one, which
 /// the reference measures in the object's own frame and so all alike, once.
 pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
-    let frames = frames_of(scene, setup);
+    let frames = frames_of(scene, setup, false);
     let ((seen, visibility_time), (joints, joints_time)) = rayon::join(
         || {
             let started = Instant::now();
@@ -1954,10 +2065,7 @@ fn gather(
                     // `calculate_overhangs_and_layer_embedding`, in the
                     // precision it is worked out in there.
                     let distance = below.distance(on_bed.0, on_bed.1);
-                    overhang = ((distance + f64::from(0.65 * flow_width)
-                        - f64::from(OVERHANG_ANGLE.tan()) * height)
-                        as f32)
-                        .max(0.0);
+                    overhang = hangs_out(distance, flow_width, height).max(0.0);
                     unsupported = (distance + f64::from(0.4 * flow_width)) as f32;
                 }
                 if let Some(own) = own.as_ref().filter(|_| materials[object] > 1) {
@@ -2049,6 +2157,18 @@ fn gather(
             if joints.is_some() {
                 mark_part_joint_centres(&mut seams.points[start..]);
             }
+            let spots = match objects[object].off_overhangs {
+                true => spots(&seams.points[start..], start, |[x, y, _]| {
+                    below.as_ref().is_none_or(|below| {
+                        let distance = below.distance(
+                            f64::from(x) + centre.x as f64 * 1e-6,
+                            f64::from(y) + centre.y as f64 * 1e-6,
+                        );
+                        hangs_out(distance, flow_width, height) <= 0.0
+                    })
+                }),
+                false => Vec::new(),
+            };
             seams.perimeters.push(Perimeter {
                 start,
                 end: seams.points.len(),
@@ -2056,6 +2176,7 @@ fn gather(
                 flow_width,
                 finalized: None,
                 pinned,
+                spots,
             });
             // Nothing asks where a line starts: it is laid from an end.
             addresses.push(if open { 0 } else { address(wall) });
@@ -2065,6 +2186,36 @@ fn gather(
         seams.tree = Tree::new(&seams.points);
     }
     Ok(found)
+}
+
+/// How far a line hangs out over the layer beneath, in mm, beyond what a
+/// wall of the slope still taken to rest would; its middle is `distance`
+/// from the outline beneath, less than nothing inside it
+/// (`calculate_overhangs_and_layer_embedding`).
+fn hangs_out(distance: f64, flow_width: f32, height: f64) -> f32 {
+    (distance + f64::from(0.65 * flow_width) - f64::from(OVERHANG_ANGLE.tan()) * height) as f32
+}
+
+/// Places along a wall of these candidates, of which the first is its
+/// layer's `start`th: each of them and, between those further apart, one
+/// every [`SPOTS`], with whether `rests` says the wall does there.
+fn spots(laid: &[Candidate], start: usize, rests: impl Fn([f32; 3]) -> bool) -> Vec<Spot> {
+    let mut spots = Vec::new();
+    for (at, point) in laid.iter().enumerate() {
+        let next = &laid[(at + 1) % laid.len()];
+        let to_next = sub3(next.position, point.position);
+        let steps = (length3(to_next) / SPOTS).ceil().max(1.0) as usize;
+        let blocked = point.paint == Paint::Blocked;
+        for step in 0..steps {
+            let position = add3(point.position, scale3(to_next, step as f32 / steps as f32));
+            spots.push(Spot {
+                position,
+                after: start + at,
+                rests: !blocked && (step == 0 || next.paint != Paint::Blocked) && rests(position),
+            });
+        }
+    }
+    spots
 }
 
 #[cfg(test)]

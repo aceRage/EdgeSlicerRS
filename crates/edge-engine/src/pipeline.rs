@@ -60,9 +60,9 @@ struct Settled {
 struct Seams {
     frames: Vec<(Point2, Point2, Point2)>,
     parts: Vec<edge_3mf::InstanceParts>,
-    /// Where each object's seams go and whether to where its parts meet,
-    /// where it sets that for itself.
-    own: Vec<(Option<edge_gcode::Seam>, Option<bool>)>,
+    /// Where each object's seams go, whether to where its parts meet and
+    /// whether off overhangs, where it sets that for itself.
+    own: Vec<(Option<edge_gcode::Seam>, Option<bool>, Option<bool>)>,
     bare: Option<edge_3mf::Surface>,
     /// How far each object's raft lifts it, in mm.
     lifts: Vec<f64>,
@@ -151,6 +151,7 @@ impl Seams {
                 helpers: &helpers[object],
                 seam: self.own.get(object).and_then(|own| own.0),
                 part_joints: self.own.get(object).and_then(|own| own.1),
+                off_overhangs: self.own.get(object).and_then(|own| own.2),
             })
             .collect();
         then(&edge_gcode::SeamScene {
@@ -1850,13 +1851,14 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
     });
     // An object's own seams (SeamPlacer.cpp `init` reads both from the
     // object's config).
-    let mut own_seams = vec![(None, None); objects.len()];
+    let mut own_seams = vec![(None, None, None); objects.len()];
     for object in &own {
         let set = |key: &str| {
             (object.settings.iter().rev())
                 .find(|(own, _)| own == key)
                 .map(|(_, value)| value.trim())
         };
+        let flag = |key: &str| set(key).map(|value| matches!(value, "1" | "true"));
         if let Some(theirs) = own_seams.get_mut(object.object) {
             *theirs = (
                 match set("seam_position") {
@@ -1868,7 +1870,8 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     })?),
                     None => None,
                 },
-                set("seam_prefer_part_joints").map(|value| matches!(value, "1" | "true")),
+                flag("seam_prefer_part_joints"),
+                flag("seam_placement_away_from_overhangs"),
             );
         }
     }

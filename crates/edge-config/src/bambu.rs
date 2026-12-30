@@ -1047,7 +1047,7 @@ pub fn carry(opened: &Settings, saved: &mut Settings) {
         let ours = crate::legacy::stands_for(key);
         let still = match crate::legacy::unread(key) {
             Some(_) => saved.get(ours) == opened.get(ours),
-            None => missing::is_missing(key),
+            None => missing::is_bambus(key),
         };
         if still && saved.get(key).is_none() {
             saved.insert(key, value.clone());
