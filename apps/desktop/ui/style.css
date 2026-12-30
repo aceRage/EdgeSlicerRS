@@ -1198,9 +1198,15 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #saved-process { padding: 5px var(--space-2); border: 1px solid var(--line-1); border-radius: var(--radius-m); }
 .fold-body > p.quiet { font-size: var(--size-small); color: var(--text-3); }
 
-#status { flex: none; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--line-1); font-size: var(--size-label); white-space: pre-line; }
-#status:empty { display: none; }
-#status.error { color: var(--danger); background: var(--danger-soft); box-shadow: inset 2px 0 0 var(--danger); }
+#status-line { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--line-1); font-size: var(--size-label); }
+#status-line:has(#status:empty) { display: none; }
+#status-line:has(#status.error) { background: var(--danger-soft); box-shadow: inset 2px 0 0 var(--danger); }
+#status { flex: 1 1 auto; }
+#status.error { color: var(--danger); }
+/* Words held to two lines until "More" is pressed (app.js `foldable`). */
+.fold-words { min-width: 0; margin: 0; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.fold-words.open { display: block; max-height: 30vh; overflow-y: auto; }
+.fold-words ~ button { flex: none; }
 
 #side > footer {
   flex: none;

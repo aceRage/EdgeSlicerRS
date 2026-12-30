@@ -55,9 +55,9 @@ dialog.rack-dialog .card-row > label { flex: 1; color: var(--text-2); font-size:
 dialog.rack-dialog .card-row > .lb { flex: 0 0 116px; }
 .nozzle-tile {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: fit-content(calc(100% - 24px)) minmax(0, 1fr);
   align-items: center;
-  column-gap: 6px;
+  column-gap: 4px;
   min-width: 0;
   padding: 3px 7px 4px;
   border: 1px solid var(--line-2);
@@ -81,6 +81,8 @@ dialog.rack-dialog .card-row > .lb { flex: 0 0 116px; }
 #nozzle-settings:hover { text-decoration: underline; }
 /* The filaments that print from it. */
 .nozzle-tile .dots { display: flex; justify-content: flex-end; gap: 3px; overflow: hidden; padding: 1px; }
+.nozzle-tile .dots:empty { display: none; }
+.nozzle-tile i:has(+ .dots:empty) { grid-column: 1 / -1; }
 .nozzle-tile .dots span { flex: none; width: 5px; height: 5px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line-2); }
 
 /* ---- Printer Selection ---- */

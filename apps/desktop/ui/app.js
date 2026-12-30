@@ -74,11 +74,71 @@ const remembered = {
   },
 };
 
+// Words held to two lines, with "More" after them where there are more
+// lines, and a cross (NotificationManager.cpp `render_text`,
+// `render_close_button`): `box` holds `words`, `close` puts them away.
+// What it gives folds them again, for other words.
+function foldable(box, words, close) {
+  words.classList.add('fold-words');
+  const more = el('button', { type: 'button', className: 'link', hidden: true });
+  const shut = el('button', { type: 'button', className: 'icon tool', textContent: '✕', title: t('Close') });
+  shut.setAttribute('aria-label', t('Close'));
+  const fit = () => {
+    const open = words.classList.contains('open');
+    more.hidden = !open && words.scrollHeight <= words.clientHeight + 1;
+    more.textContent = open ? t('Less') : t('More');
+    more.setAttribute('aria-expanded', String(open));
+  };
+  more.addEventListener('click', () => { words.classList.toggle('open'); fit(); });
+  shut.addEventListener('click', close);
+  new ResizeObserver(fit).observe(words);
+  box.append(more, shut);
+  return () => { words.classList.remove('open'); fit(); };
+}
+
+let foldStatus = null;
+
 function say(text, isError = false) {
   const status = $('status');
+  foldStatus = foldStatus || foldable($('status-line'), status, () => say(''));
   status.textContent = text;
-  status.className = isError ? 'error' : 'quiet';
+  status.classList.toggle('error', isError);
+  status.classList.toggle('quiet', !isError);
+  foldStatus();
 }
+
+// What a change of printer or preset carried over or put another in place
+// of, said on the stage of the project it is of until it is closed or holds
+// no more (Tab.cpp `show_carry_notification`, which lets it fade instead).
+const carried = {
+  said: new Map(),
+  node: null,
+  words: null,
+  fold: null,
+  // `text` as it holds now; put up only by the change itself (`anew`).
+  hold(project, text, anew) {
+    if (anew && text) this.said.set(project, text);
+    else if (!text) this.said.delete(project);
+    else if (this.said.has(project)) this.said.set(project, text);
+    this.show(state.listing);
+  },
+  show(listing) {
+    for (const id of [...this.said.keys()]) if (!listing.projects.some((project) => project.id === id)) this.said.delete(id);
+    const text = this.said.get(listing.active) || '';
+    if (!this.node) {
+      if (!text) return;
+      this.words = el('div');
+      this.words.setAttribute('role', 'status');
+      this.node = el('div', { className: 'simplify-notice carried-notice overlay' }, this.words);
+      $('stage-notices').append(this.node);
+      this.fold = foldable(this.node, this.words, () => { this.said.delete(state.listing.active); this.show(state.listing); });
+    }
+    this.node.hidden = !text;
+    if (this.words.textContent === text) return;
+    this.words.textContent = text;
+    this.fold();
+  },
+};
 
 // Runs something the person asked for; what goes wrong is said.
 async function attempt(work) {
@@ -1528,6 +1588,7 @@ function renderStrip(force = false) {
   if (!force && seen === stripSeen) return;
   stripSeen = seen;
   window.OlderProjects.show(listing);
+  carried.show(listing);
   $('projects').replaceChildren(...listing.projects.map((tile) => {
     const active = tile.id === listing.active;
     const sliced = tile.plates_with_objects > 0 && tile.plates_sliced >= tile.plates_with_objects;

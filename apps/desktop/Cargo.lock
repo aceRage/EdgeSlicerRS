@@ -1258,11 +1258,9 @@ dependencies = [
 name = "edge-desktop"
 version = "0.0.0"
 dependencies = [
- "aes",
- "apple-native-keyring-store",
- "cbc",
  "chrono",
  "edge-config",
+ "edge-devices",
  "edge-engine",
  "edge-extrusion",
  "edge-gcode",
@@ -1272,15 +1270,32 @@ dependencies = [
  "keyring-core",
  "md-5",
  "rayon",
+ "ring",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tempfile",
+ "tiny_http",
+ "ureq",
+ "url",
+ "zip",
+]
+
+[[package]]
+name = "edge-devices"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "apple-native-keyring-store",
+ "cbc",
+ "keyring-core",
+ "md-5",
  "rcgen",
  "ring",
  "rustls",
  "serde_json",
  "socket2",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tempfile",
  "tiny_http",
  "tungstenite",
  "ureq",
@@ -1288,7 +1303,6 @@ dependencies = [
  "webpki-roots",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
- "zip",
 ]
 
 [[package]]
