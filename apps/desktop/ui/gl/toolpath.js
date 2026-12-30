@@ -498,6 +498,59 @@
       }
       set.ranges.forEach((colour, at) => data.set([...colour, 255], (512 + at) * 4));
       this.renderer.setPalette(this.palette, data);
+      this.paletteData = data;
+    }
+
+    // The colour of a line, as the shader works it out (`get_vertex_color`);
+    // where it changes along the line, that of the speed it gets to.
+    lineColour(at, view, range) {
+      const move = this.move(at);
+      const own = (row, index) => [...this.paletteData.subarray((256 * row + index) * 4, (256 * row + index) * 4 + 3)];
+      if (view === 0) return own(0, move.feature);
+      if (view === 1) return own(1, move.filament);
+      const section = move.height * (move.width - move.height) + 0.7853982 * move.height * move.height;
+      const values = {
+        2: () => move.feedrate,
+        3: () => move.height,
+        4: () => move.width,
+        5: () => move.flow,
+        6: () => move.fan,
+        7: () => move.temperature,
+        8: () => this.acceleration(at),
+        9: () => this.layerSeconds(move.layer),
+        10: () => this.layerSeconds(move.layer),
+        11: () => this.pace(at).cruise,
+        12: () => this.pace(at).jerk,
+        13: () => this.pace(at).cruise * section,
+        14: () => this.pace(at).advance,
+      };
+      return Toolpath.rangeColour(values[view](), range, view === 10);
+    }
+
+    // The lines among the moves from `from` up to but not `to`, as
+    // `export_toolpaths` takes them: runs of so many moves of one colour of
+    // the list, -1 for those that are no line or not shown.
+    lines(from, to, show) {
+      const view = show.view > 10 && !this.paced ? 0 : show.view;
+      const first = Math.max(from, 1);
+      const [colours, places, runs] = [[], new Map(), []];
+      const hidden = new Set(show.hiddenFilaments);
+      for (let at = first; at < to; at += 1) {
+        const [kind, feature, filament] = this.records.subarray(at * MOVE + 28, at * MOVE + 31);
+        let place = -1;
+        if (kind === KIND.line && !show.hiddenFeatures.has(feature) && !hidden.has(filament)) {
+          const colour = this.lineColour(at, view, show.range);
+          const key = colour.join();
+          if (!places.has(key)) {
+            places.set(key, colours.length);
+            colours.push(colour);
+          }
+          place = places.get(key);
+        }
+        if (runs.length && runs[runs.length - 1] === place) runs[runs.length - 2] += 1;
+        else runs.push(1, place);
+      }
+      return { first, runs, colours };
     }
 
     // Draws the moves from `from` up to but not `to`. `origin` is where

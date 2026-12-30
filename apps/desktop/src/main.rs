@@ -207,6 +207,12 @@ fn pick(
             }
             dialog.blocking_save_file()
         }
+        // "Export Toolpaths as OBJ..." (Plater.cpp `get_export_file`, FT_OBJ).
+        "obj" => dialog
+            .set_title("Export OBJ file:")
+            .add_filter("OBJ files", &["obj"])
+            .set_file_name(suggested.unwrap_or_else(|| "print.obj".into()))
+            .blocking_save_file(),
         // "Export all objects as one STL..." (Plater.cpp `get_export_file`,
         // FT_STL); the system's dialog asks before a file is replaced.
         "stl" => {

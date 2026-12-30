@@ -112,6 +112,7 @@ const asking = {
   csv_save: 'Export the points as (a full path)',
   cafile: 'Path of the CA certificate file (crt or pem)',
   stl: 'Export the STL as (a full path)',
+  obj: 'Export the OBJ as (a full path)',
   stl_folder: 'Path of the folder to export the STL files to',
   presets: 'Path of the configs to import',
   preset_folder: 'Path of the folder to export the presets to',

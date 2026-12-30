@@ -768,3 +768,74 @@ fn a_print_says_how_its_moves_are_really_made() {
         assert!(fed[1].as_f64().unwrap() > 0.0, "{at}");
     }
 }
+
+#[test]
+fn the_lines_shown_are_written_as_a_model() {
+    let session = Arc::new(Session::new(None));
+    let id = open(&session, SMALL);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lines");
+    let mut args = json!({
+        "path": path, "first": 1, "runs": [10, -1, 1_000_000_000, 0], "colours": [[255, 128, 0]],
+    });
+    let early = session.call("export_toolpaths", &args).unwrap_err();
+    assert!(early.contains("nothing has been sliced"), "{early}");
+    sliced(&session, id);
+
+    let made = ask(&session, "export_toolpaths", args.clone());
+    let model = std::fs::read_to_string(made["path"].as_str().unwrap()).unwrap();
+    assert!(made["path"].as_str().unwrap().ends_with("lines.obj"));
+    assert_eq!(made["bytes"].as_u64().unwrap() as usize, model.len());
+    assert!(model.contains("\nmtllib ./lines.mtl\n") && model.contains("\nusemtl material_1\n"));
+    let faces = model.lines().filter(|line| line.starts_with("f ")).count();
+    assert_eq!(made["triangles"].as_u64().unwrap() as usize, faces);
+    assert!(faces > 1000, "{faces}");
+    let materials = std::fs::read_to_string(made["materials"].as_str().unwrap()).unwrap();
+    assert!(
+        materials.contains("newmtl material_1\nKa 1 1 1\nKd 1 0.502 0\n"),
+        "{materials}"
+    );
+    // Within the bed, and as high as the print.
+    let index = ask(&session, "toolpath", Value::Null);
+    let top = numbers(&index["layers"]["z"])
+        .into_iter()
+        .fold(0.0, f64::max);
+    let high = (model.lines())
+        .filter_map(|line| {
+            line.strip_prefix("v ")?
+                .split(' ')
+                .nth(2)?
+                .parse::<f64>()
+                .ok()
+        })
+        .fold(0.0, f64::max);
+    assert!((high - top).abs() < 2e-3, "{high} {top}");
+
+    // Neither of the two files is written over unasked.
+    assert_eq!(
+        ask(&session, "export_toolpaths", args.clone())["exists"],
+        true
+    );
+    std::fs::remove_file(made["path"].as_str().unwrap()).unwrap();
+    let there = ask(&session, "export_toolpaths", args.clone());
+    assert!(
+        there["path"].as_str().unwrap().ends_with("lines.mtl"),
+        "{there}"
+    );
+    args["replace"] = json!(true);
+    assert_eq!(
+        ask(&session, "export_toolpaths", args.clone())["triangles"],
+        made["triangles"]
+    );
+    for (key, wrong) in [
+        ("runs", json!([5, 1])),
+        ("runs", json!([5])),
+        ("runs", json!([5, -2])),
+        ("colours", json!([[1, 2]])),
+        ("colours", json!([[1, 2, 256]])),
+    ] {
+        let mut args = args.clone();
+        args[key] = wrong;
+        assert!(session.call("export_toolpaths", &args).is_err(), "{args}");
+    }
+}

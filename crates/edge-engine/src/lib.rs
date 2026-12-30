@@ -134,6 +134,7 @@ pub mod tac;
 mod tac_data;
 mod tool_space;
 mod toolpath;
+mod toolpath_obj;
 pub mod tops;
 mod unfollowed;
 mod unknown_names;
@@ -257,6 +258,7 @@ pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use sequential::InTheWay;
 pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
 pub use toolpath::{Feature, Fed, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
+pub use toolpath_obj::{write_mtl, write_obj};
 pub use warnings::{Grip, Motion, ThinKind, ThinNotice, Warning};
 
 /// Anything that stops the work, said in words fit to show a person.
