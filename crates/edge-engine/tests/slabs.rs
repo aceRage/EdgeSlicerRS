@@ -692,6 +692,44 @@ fn a_tower_is_moved_before_the_first_layer_is_raised() {
     assert_eq!(placed(1), placed(2));
 }
 
+/// Under a smooth timelapse, and with "No sparse layers", the parts are laid
+/// in slabs and the tower is not: each nozzle lays the plate's layers there,
+/// which is said. What is printed after a
+/// visit says its own height again.
+#[test]
+fn a_tower_on_every_layer_stands_beside_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let apart = two_blocks(dir.path(), 2.2, true);
+    for more in [
+        r#""timelapse_type": "1""#,
+        r#""wipe_tower_no_sparse_layers": "1""#,
+    ] {
+        let set = format!("{{{THIN_WITH_TOWER}, {more}}}");
+        let (text, remarks, notes) = said(&apart, 2, &set).unwrap();
+        let weak = "The prime tower prints every filament at the layer height";
+        let mut all = remarks.iter().chain(&notes);
+        assert!(all.any(|note| note.contains(weak)), "{more}: {notes:?}");
+        // No slab of the tower: 0.2 mm is what a bridge over its grid is.
+        let lines = tower_lines(&text);
+        for tool in [0, 1] {
+            let own: Vec<_> = lines.iter().filter(|line| line.0 == tool).collect();
+            assert!(!own.is_empty(), "{more}, {tool}");
+            for (_, z, height, _) in own {
+                assert!(*height < 0.2 + 1e-6, "{more}, {tool}: {height} at {z}");
+            }
+        }
+        // The parts' slabs, by the height the file gives their outer walls.
+        let coarse = laid(&text, 0);
+        assert!(coarse.len() > 4, "{more}: {coarse:?}");
+        for (z, height, ..) in coarse.iter().skip(1) {
+            assert!((height - 0.2).abs() < 1e-6, "{more}: {height} at {z}");
+        }
+        for (z, height, ..) in laid(&text, 1) {
+            assert!((height - 0.1).abs() < 1e-6, "{more}: {height} at {z}");
+        }
+    }
+}
+
 #[test]
 fn what_is_not_done_with_slabs_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -703,17 +741,11 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
             "{set}: {said}"
         );
     };
-    for (more, why) in [
-        (
-            r#""filament_type": ["PLA", "TPU"]"#,
-            "prime tower for a TPU",
-        ),
-        (r#""timelapse_type": "1""#, "prime tower under a smooth"),
-        (r#""wipe_tower_no_sparse_layers": "1""#, "No sparse layers"),
-    ] {
-        let set = format!("{{{THIN_WITH_TOWER}, {more}}}");
-        refused(&apart, &set, why);
-    }
+    refused(
+        &apart,
+        &format!(r#"{{{THIN_WITH_TOWER}, "filament_type": ["PLA", "TPU"]}}"#),
+        "prime tower for a TPU",
+    );
     refused(
         &apart,
         r#"{"sparse_infill_rotate_template": "0,30"}"#,

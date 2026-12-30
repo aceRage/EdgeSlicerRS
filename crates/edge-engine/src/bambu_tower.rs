@@ -37,10 +37,18 @@ pub(crate) fn slabs(laying: &[Laying], layer_height: f64, beside: bool) -> type1
     }
 }
 
+/// Whether each nozzle lays the tower in slabs of its own: not where it is
+/// laid on every layer for the photos of a smooth timelapse, nor where the
+/// layers with no change are left out ("No sparse layers"). There every
+/// nozzle lays the plate's layers, at its own widths (WipeTower.cpp
+/// `merged_fill_active`).
+pub(crate) fn merges(settings: &Settings) -> bool {
+    settings.text("timelapse_type") != Some("1")
+        && settings.flag("wipe_tower_no_sparse_layers").ok().flatten() != Some(true)
+}
+
 /// Refuses by its name what the tower is not laid right with in slabs:
-/// `tools` are the filaments (from 1) that print. On a tower that is laid on
-/// every layer, or sunk where nothing changes, the reference has every
-/// nozzle lay each of the plate's layers, however thin (`merged_fill_active`).
+/// `tools` are the filaments (from 1) that print.
 pub(crate) fn check_slabs(
     settings: &Settings,
     laying: &[Laying],
@@ -53,21 +61,14 @@ pub(crate) fn check_slabs(
     let soft = |tool: &usize| {
         (tool.checked_sub(1).and_then(|at| types.get(at))).is_some_and(|kind| kind.contains("TPU"))
     };
-    let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
-    let what = if settings.text("timelapse_type") == Some("1") {
-        "a Bambu Lab prime tower under a smooth timelapse"
-    } else if on("wipe_tower_no_sparse_layers") {
-        "a Bambu Lab prime tower with \"No sparse layers\""
-    } else if tools.iter().any(soft) {
-        "a Bambu Lab prime tower for a TPU filament"
-    } else {
+    if !merges(settings) || !tools.iter().any(soft) {
         return Ok(());
-    };
+    }
     Err(crate::nozzle_process::not_with_slabs(
         laying,
         &all,
         layer_height,
-        what,
+        "a Bambu Lab prime tower for a TPU filament",
         names,
     ))
 }

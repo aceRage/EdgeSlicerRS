@@ -146,7 +146,9 @@ impl Beds {
         Ok((self.left_out.iter())
             .map(|(filament, (lowest, count))| {
                 format!(
-                    "Filament {}: {count} layer(s) of a part, the lowest at {} mm, are too thin                      for its {} mm nozzle and have none of their own above or below to be laid                      with. They are left out.",
+                    "Filament {}: {count} layer(s) of a part, the lowest at {} mm, are too thin \
+                     for its {} mm nozzle and have none of their own above or below to be laid \
+                     with. They are left out.",
                     names.of(*filament),
                     crate::nozzle_process::size_text(*lowest),
                     crate::nozzle_process::size_text(tools.size_of(*filament))
