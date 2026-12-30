@@ -33,6 +33,7 @@ mod device;
 mod edit;
 mod emboss;
 mod export;
+mod facts;
 mod filament_sync;
 mod filaments;
 mod file_colours;
@@ -1694,6 +1695,7 @@ impl Session {
             }
             "unsaved" => Ok(self.unsaved()),
             "project_keep_values" => self.keep_values(args),
+            "object_facts" => self.object_facts(args),
             "zip_list" => self.zip_list(args),
             "zip_take" => self.zip_take(args),
             "config_from_gcode" => self.config_from_gcode(args),
