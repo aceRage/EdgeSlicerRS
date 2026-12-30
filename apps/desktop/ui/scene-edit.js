@@ -809,6 +809,7 @@
       const opening = tool === 'text' && tool !== this.tool;
       this.tool = tool;
       GL.faceUnder.drop();
+      GL.snap.stop();
       this.hot = null;
       this.fields.of = '';
       this.refresh();
@@ -824,6 +825,7 @@
     // selected. True when it did something.
     escape() {
       if (GL.painter && GL.painter.cancelHeld()) return true;
+      if (!this.held && GL.snap.escape()) return true;
       if (this.held) {
         this.revert(this.held);
         this.held.cancelled = true;
@@ -1705,6 +1707,7 @@
       if (GL.shaper && GL.shaper.active()) { GL.shaper.hover(x, y); return false; }
       const chosen = this.busy ? null : this.handled();
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
+      if (this.tool === 'move' && GL.snap.active()) GL.snap.hover(x, y, this.busy || Boolean(handle));
       const hot = handle ? handle.id : null;
       if (hot === this.hot) return false;
       this.hot = hot;
@@ -1748,6 +1751,10 @@
       // With Ctrl a scale leaves the far side where it is ("Single sided
       // scaling").
       if (handle) return { kind: handle.kind, handle, x, y, side: event.ctrlKey || event.metaKey };
+      if (this.tool === 'move' && GL.snap.active()) {
+        const snap = GL.snap.grab(x, y, event, chosen);
+        if (snap) return snap;
+      }
       // With Ctrl or Shift a click adds to what is selected; it is no drag.
       if (event.ctrlKey || event.metaKey || event.shiftKey) return null;
       const frame = this.stage.matrices();
@@ -1864,6 +1871,7 @@
       }
       if (grab.kind === 'shape') { this.held = grab; GL.shaper.drag(grab, x, y); return; }
       if (!grab.begun && !this.begin(grab)) { grab.cancelled = true; return; }
+      if (grab.kind === 'snap') { GL.snap.drag(grab, x, y, event); return; }
       const set = (matrixOf) => {
         for (const start of grab.starts) {
           start.copy.matrix = matrixOf(start);
@@ -1932,6 +1940,18 @@
       this.showFields(true);
     },
 
+    // What is held, moved whole by a matrix in the scene.
+    moved(grab, by) {
+      for (const start of grab.starts) {
+        start.copy.matrix = M.multiply(by, start.matrix);
+        start.copy.box = start.local ? boxUnder(start.copy.matrix, start.local) : start.box;
+      }
+      this.showMoving(grab.starts.map((start) => start.copy));
+      if (GL.clearances && !this.partMode()) GL.clearances.drag(grab.starts.map((start) => start.copy));
+      this.showFields(true);
+      this.stage.frame();
+    },
+
     // A matrix with each of the object's own axes `by` times as long, the
     // middle of the object's box staying where it is, or `hold`.
     sized(matrix, local, by, hold = null) {
@@ -1970,13 +1990,13 @@
       if (grab.kind === 'shape') { GL.shaper.drop(grab, done); this.stage.frame(); return; }
       if (GL.clearances) GL.clearances.still(done && grab.begun && !grab.cancelled);
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
-      if (!done) {
+      if (!done || (grab.kind === 'snap' && !grab.last)) {
         this.revert(grab);
         this.refresh();
         this.stage.frame();
         return;
       }
-      const name = { object: 'Move Object', move: 'Gizmo-Move', rotate: 'Gizmo-Rotate', scale: 'Gizmo-Scale' }[grab.kind];
+      const name = { object: 'Move Object', move: 'Gizmo-Move', rotate: 'Gizmo-Rotate', scale: 'Gizmo-Scale', snap: 'Snap to surface' }[grab.kind];
       if (grab.kind === 'rotate' && grab.angle) this.fields.relative[grab.handle.axis] += degrees(grab.angle);
       const kept = this.fields.of;
       const made = await this.place(name, grab.starts.map((start) => start.copy));
@@ -2034,6 +2054,7 @@
       if (this.tool === 'cut') { if (GL.cutter) GL.cutter.draw(frame); return; }
       if (this.tool === 'boolean') { if (GL.mesher) GL.mesher.draw(frame); return; }
       if (this.tool === 'ears') { if (GL.ears.active()) GL.ears.draw(frame); return; }
+      if (this.tool === 'move') GL.snap.draw(frame, chosen);
       const parts = this.parts();
       const matrix = M.multiply(frame.projection, frame.view);
       const mm = this.scale();
@@ -2242,7 +2263,7 @@
           ...row(t('Position'), object ? [0, 0, 0] : m.position, { unit: 'mm', key: object ? 'along' : 'position', tips: [null, null, drops ? DROP_WORDS.typed : null] }), el('span'));
         const drop = el('button', { type: 'button', className: 'small', textContent: t('Drop'), title: DROP_WORDS.drop, disabled: this.busy || !this.canDrop(chosen) });
         drop.addEventListener('click', () => this.dropDown(chosen));
-        foot = [el('div', { className: 'edit-drop' }, drop, ...(whole ? [el('label', { className: 'edit-check', title: DROP_WORDS.auto }, auto, ` ${t('Auto-Drop')}`)] : [])), ...this.focusRow(), GL.align.rows(this, chosen)];
+        foot = [el('div', { className: 'edit-drop' }, drop, ...(whole ? [el('label', { className: 'edit-check', title: DROP_WORDS.auto }, auto, ` ${t('Auto-Drop')}`)] : [])), ...this.focusRow(), GL.align.rows(this, chosen), ...GL.snap.rows(chosen)];
       } else if (this.tool === 'rotate') {
         grid.append(el('span', { className: 'edit-label', textContent: t('World'), title: t('Coordinate system used for transform actions.') }), ...head.slice(1), el('span'),
           ...row(t('Relative'), this.fields.relative, { unit: '°', key: 'relative' }),

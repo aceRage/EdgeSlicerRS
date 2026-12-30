@@ -660,3 +660,11 @@ dialog label.io-turn[hidden] { display: none; }
 /* What is selected, at the foot of the stage (facts.js). */
 .object-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-1) var(--space-3); color: var(--text-2); font-size: var(--size-label); }
 .object-facts[hidden] { display: none; }
+
+/* "Snap face to surface" under the Move tool's fields (snap.js). */
+.snap-target, .snap-spin { gap: var(--space-2); }
+.snap-target > .edit-label, .snap-spin > .edit-label { flex: none; white-space: nowrap; }
+.snap-name { flex: 1; min-width: 0; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px var(--space-2); border: 1px solid var(--line-swatch); border-radius: var(--radius-s); font-size: var(--size-label); }
+.snap-spin { align-items: flex-end; }
+.snap-step { display: flex; flex-direction: column; gap: 2px; color: var(--text-2); font-size: var(--size-label); }
+.snap-step input { width: 56px; }
