@@ -5,7 +5,8 @@
 //! `edge-desktop model.3mf` opens that model. `edge-desktop --serve [port]`
 //! opens no window and serves the same page to a browser on this machine
 //! instead. With `EDGE_DESKTOP_TRACE` set, each thing the page asks for is
-//! noted on standard error.
+//! noted on standard error. `edge-desktop --mcp --datadir <scratch folder>`
+//! starts a copy for an agent to drive, whose window is never shown (mcp).
 
 // No console window beside the app on Windows, except in a debug build.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -13,11 +14,13 @@
 mod api;
 mod device;
 mod hosts;
+mod mcp;
 mod menubar;
 mod outside;
 mod secrets;
 mod serve;
 mod snapmaker;
+mod test_mode;
 mod ultranet;
 
 use std::sync::Arc;
@@ -80,7 +83,7 @@ fn call_bytes(
 /// (GUI_App.cpp `import_model`). None when they change their mind.
 #[tauri::command(async)]
 fn pick_models(app: tauri::AppHandle, webview: tauri::Webview) -> Vec<String> {
-    if main_only(&webview).is_err() {
+    if main_only(&webview).is_err() || test_mode::refuse("the system's file dialog") {
         return Vec::new();
     }
     let picked = (app.dialog().file())
@@ -108,6 +111,9 @@ fn pick(
     title: Option<String>,
 ) -> Option<String> {
     main_only(&webview).ok()?;
+    if test_mode::refuse("the system's file dialog") {
+        return None;
+    }
     let mut dialog = app.dialog().file();
     if let Some(title) = title {
         dialog = dialog.set_title(title);
@@ -391,6 +397,9 @@ fn open_sign_in(
     session: &Arc<Session>,
     start: &url::Url,
 ) -> Result<(), String> {
+    if test_mode::refuse("a sign-in window") {
+        return Err(test_mode::refusal("a sign-in window"));
+    }
     if let Some(open) = app.get_webview_window(account::WINDOW) {
         let _ = open.set_focus();
         return Ok(());
@@ -479,6 +488,9 @@ fn open_snapmaker_sign_in(
     session: &Arc<Session>,
     page: &url::Url,
 ) -> Result<(), String> {
+    if test_mode::refuse("a sign-in window") {
+        return Err(test_mode::refusal("a sign-in window"));
+    }
     use snapmaker::account::{Navigation, WINDOW, navigation};
     if let Some(open) = app.get_webview_window(WINDOW) {
         let _ = open.set_focus();
@@ -529,7 +541,67 @@ fn open_snapmaker_sign_in(
     Ok(())
 }
 
+/// The window of a copy an agent drives: never shown, never in front, with
+/// no tile in the Dock; it goes to no page but the app's own.
+fn agent_window(app: &tauri::App, mcp: &Arc<mcp::Mcp>) -> tauri::Result<()> {
+    let window = tauri::WebviewWindowBuilder::new(app, MAIN, tauri::WebviewUrl::default())
+        .title("EdgeSlicerRS")
+        .inner_size(1700.0, 900.0)
+        .visible(false)
+        .focused(false)
+        .skip_taskbar(true)
+        // What the web view keeps is this copy's alone: on a Mac nothing,
+        // on Windows in the scratch folder.
+        .incognito(true)
+        .data_directory(mcp.datadir().join("mcp").join("web"))
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        .initialization_script(mcp::page::SCRIPT)
+        .on_navigation(|url| {
+            // The app's own page: `tauri://localhost`, on Windows
+            // `http://tauri.localhost`; nothing served by another program.
+            let own = matches!(
+                (url.scheme(), url.host_str()),
+                ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+            ) || url.as_str() == "about:blank";
+            own || !test_mode::refuse("a web page")
+        })
+        .on_new_window(|_, _| {
+            test_mode::refuse("a web page");
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+    mcp.attach(Arc::new(mcp::page::Window::new(window)));
+    Ok(())
+}
+
+/// Starts a copy for an agent to drive.
+fn agent_start(launch: &mcp::guard::Launch) -> Result<(Arc<Session>, Arc<mcp::Mcp>), String> {
+    test_mode::enable(&launch.datadir);
+    mcp::log::open(&launch.datadir).map_err(|error| format!("no log could be kept: {error}"))?;
+    let session = Arc::new(Session::with_settings(
+        launch.model.clone(),
+        Some(launch.datadir.clone()),
+    ));
+    let mcp = mcp::Mcp::start(session.clone(), launch)?;
+    Ok((session, mcp))
+}
+
 fn main() {
+    let given: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // Before anything reads a data folder.
+    let launch = match mcp::guard::asked(&given, &mcp::guard::protected_roots()) {
+        Ok(launch) => launch,
+        Err(why) => {
+            eprintln!("error: {why}");
+            std::process::exit(2);
+        }
+    };
+    let agent = launch.as_ref().map(|launch| {
+        agent_start(launch).unwrap_or_else(|why| {
+            eprintln!("error: {why}");
+            std::process::exit(2);
+        })
+    });
     let args: Vec<String> = std::env::args().collect();
     let serving = args.iter().position(|arg| arg == "--serve");
     // `edge-desktop model.3mf` opens that model, or a G-code file.
@@ -537,10 +609,17 @@ fn main() {
         None => args.get(1).filter(|arg| !arg.starts_with('-')),
         Some(_) => None,
     };
-    let session = Arc::new(Session::new(model.map(std::path::PathBuf::from)));
+    let session = match &agent {
+        Some((session, _)) => session.clone(),
+        None => Arc::new(Session::new(model.map(std::path::PathBuf::from))),
+    };
+    let mcp = agent.map(|(_, mcp)| mcp);
     if let Some(at) = serving {
         let port = args.get(at + 1).and_then(|port| port.parse().ok());
-        if let Err(error) = serve::run(session, port.unwrap_or(4710)) {
+        // An agent's copy takes a free port where none is given, so that
+        // several run side by side.
+        let port = launch.and_then(|launch| launch.serve).or(port);
+        if let Err(error) = serve::run(session, port.unwrap_or(4710), mcp.as_ref()) {
             eprintln!("error: {error}");
             std::process::exit(1);
         }
@@ -549,7 +628,13 @@ fn main() {
     let asking = session.clone();
     let ending = session.clone();
     let first_menu = session.clone();
-    tauri::Builder::default()
+    let of_agent = mcp.clone();
+    let mut context = tauri::generate_context!();
+    if mcp.is_some() {
+        // The window of the configuration would come to the front.
+        context.config_mut().app.windows.clear();
+    }
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(session)
         .manage(menubar::Bar::default())
@@ -579,6 +664,9 @@ fn main() {
             }));
             if let Ok(tree) = first_menu.call("menu", &json!({ "window": true })) {
                 app.state::<menubar::Bar>().apply(app.handle(), &tree)?;
+            }
+            if let Some(mcp) = &of_agent {
+                agent_window(app, mcp)?;
             }
             Ok(())
         })
@@ -625,11 +713,24 @@ fn main() {
             show_folder,
             close_window
         ])
-        .build(tauri::generate_context!())
-        .expect("the window could not be opened")
-        .run(move |_, event| {
-            if let tauri::RunEvent::Exit = event {
-                ending.cameras_off();
+        .build(context)
+        .expect("the window could not be opened");
+    // An agent's copy is no application to the system: it is never in front
+    // and has no tile in the Dock (MacAgentApp.mm).
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        if mcp.is_some() {
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
+    app.run(move |_, event| {
+        if let tauri::RunEvent::Exit = event {
+            ending.cameras_off();
+            if let Some(mcp) = &mcp {
+                mcp.close();
             }
-        });
+        }
+    });
 }

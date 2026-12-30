@@ -323,6 +323,7 @@ impl Relay {
     /// One connection to the stream, until it ends: the HTTP status, where
     /// there was one.
     fn stream(&self, target: &Target, times: &Times) -> Option<u16> {
+        crate::test_mode::reach(&target.host, "a printer's camera").ok()?;
         let address = (target.host.as_str(), target.port)
             .to_socket_addrs()
             .ok()?

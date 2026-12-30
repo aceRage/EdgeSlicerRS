@@ -78,6 +78,8 @@ impl Place {
             return Place::Nowhere;
         }
         match std::env::var(OVERRIDE) {
+            // An agent's test copy hears no printer but a pretend one.
+            Err(_) if crate::test_mode::enabled() => Place::Nowhere,
             Err(_) => Place::Network,
             Ok(port) => port.parse().map_or(Place::Nowhere, Place::Here),
         }
@@ -175,6 +177,9 @@ fn take(heard: &Heard, one: Nearby) {
 
 /// The socket, shared with whatever other slicer listens as well.
 fn open(place: Place) -> std::io::Result<UdpSocket> {
+    if !matches!(place, Place::Here(_)) {
+        crate::test_mode::reach("", "listening for printers nearby")?;
+    }
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     let address = match place {
         Place::Here(port) => SocketAddr::from((Ipv4Addr::LOCALHOST, port)),

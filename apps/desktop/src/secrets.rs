@@ -104,6 +104,8 @@ impl Kind {
         match asked.trim() {
             "file" => Kind::File,
             "memory" => Kind::Memory,
+            // An agent's test copy never comes near the system's store.
+            _ if crate::test_mode::enabled() => Kind::File,
             "unavailable" => Kind::Unavailable,
             _ if cfg!(test) => Kind::File,
             _ => Kind::System,

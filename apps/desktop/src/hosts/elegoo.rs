@@ -498,6 +498,8 @@ impl ElegooLink {
 
     /// The printer's websocket, every read timed.
     fn connect(&self) -> Result<WebSocket<TcpStream>, String> {
+        crate::test_mode::reach(&self.ws_host, "a printer's websocket")
+            .map_err(|error| error.to_string())?;
         let address = (self.ws_host.as_str(), self.ws_port)
             .to_socket_addrs()
             .map_err(|_| tr(UNPARSABLE))?

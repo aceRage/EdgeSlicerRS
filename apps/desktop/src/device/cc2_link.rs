@@ -229,6 +229,7 @@ fn usable(sn: &Value) -> Option<String> {
 /// The serial as this one printer says it to a search, asked twice since a
 /// datagram may be lost. No other address is asked, or believed.
 fn found(reach: &Reach) -> Option<String> {
+    crate::test_mode::reach(&reach.http.address.host, "the search for a printer").ok()?;
     let printer = (reach.http.address.host.as_str(), reach.find)
         .to_socket_addrs()
         .ok()?
@@ -278,6 +279,7 @@ struct Wire {
 impl Wire {
     fn open(host: &str, port: u16, code: &str) -> Result<Self, String> {
         let gone = |_: io::Error| tr(NO_ANSWER);
+        crate::test_mode::reach(host, "a printer's connection").map_err(gone)?;
         let at = (host, port)
             .to_socket_addrs()
             .map_err(gone)?
