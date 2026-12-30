@@ -116,8 +116,8 @@ impl Field {
                 let held = self.on(from, facing);
                 let key = out.key_of(p.map(f64::from), now);
                 let (sum, n) = sums.entry(key).or_default();
-                for (sum, weight) in sum.iter_mut().zip(held.unwrap_or(&[0; MAX_SLOTS])) {
-                    *sum += u32::from(*weight);
+                for (sum, weight) in sum.iter_mut().zip(held.unwrap_or_default()) {
+                    *sum += u32::from(weight);
                 }
                 *n += 1;
             };
@@ -136,14 +136,30 @@ impl Field {
     }
 
     /// The colour at a point of a surface; that of the cell under or over
-    /// it where rounding took the point across to an empty one.
-    fn on(&self, p: [f64; 3], facing: u8) -> Option<&Weights> {
+    /// it where rounding took the point across to an empty one, and the mean
+    /// of those round a hole: a dab leaves cells out where a surface slants
+    /// through them, and the bake reads them so too ([`Field::sample`]). A
+    /// cell with one beside it is off the edge of the colour, not in it.
+    fn on(&self, p: [f64; 3], facing: u8) -> Option<Weights> {
         let aside = |by: f64| {
             let mut p = p;
             p[usize::from(facing / 2)] += by * f64::from(self.cell);
-            self.cells.get(&self.key_of(p, facing))
+            self.cells.get(&self.key_of(p, facing)).copied()
         };
-        (aside(0.0).or_else(|| aside(0.05))).or_else(|| aside(-0.05))
+        (aside(0.0).or_else(|| aside(0.05)))
+            .or_else(|| aside(-0.05))
+            .or_else(|| {
+                let (at, _) = super::split_key(self.key_of(p, facing));
+                let beside = (0..3)
+                    .flat_map(|axis| [(axis, 1), (axis, -1)])
+                    .filter(|(axis, step)| {
+                        let mut beside = at;
+                        beside[*axis] += step;
+                        self.cells.contains_key(&key_at(beside, facing))
+                    })
+                    .count();
+                (beside > 1).then(|| self.sample(p, facing)).flatten()
+            })
     }
 
     /// Whether any colour is as near a triangle as a cell; true without
@@ -168,6 +184,17 @@ impl Field {
 }
 
 impl Field {
+    /// Whether it is the same colour in the same place as another, each
+    /// taken there by a transform of its own.
+    pub fn same_colour(&self, to: &Transform, other: &Field, others: &Transform) -> bool {
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
+        self.cell == other.cell
+            && self.slots() == other.slots()
+            && (0..3).all(|row| near(to.rows[row], others.rows[row]))
+            && near(to.apply(self.origin), others.apply(other.origin))
+            && self.cells == other.cells
+    }
+
     /// Whether any of it would come to be on `new` when `to` takes the mesh
     /// it is on there.
     pub fn meets(&self, to: &Transform, new: &Mesh) -> bool {

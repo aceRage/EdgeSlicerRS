@@ -503,3 +503,53 @@ fn a_face_pushed_out_takes_its_spray_along() {
     assert!((params.scale - 1.5).abs() < 1e-5);
     close(coloured(grown), full, 0.08);
 }
+
+#[test]
+fn a_cut_put_back_has_what_is_on_its_halves() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = sprayed(dir.path());
+    let object = model.objects()[0].id();
+    let id = model.objects()[0].shape().part_ids()[0];
+    let copy = model.objects()[0].copies()[0].id();
+    let supports: Codes = (0..12).map(|t| (t, "4".to_owned())).collect();
+    model
+        .set_paint(Some(&BED), object, PaintKind::Supports, &[(id, supports)])
+        .unwrap();
+    let full = coloured(part(&model, 0, 0));
+    // The upper half laid on its cut face, turned in its copy.
+    let options = CutOptions {
+        place_on_cut_upper: true,
+        ..CutOptions::default()
+    };
+    model.cut(Some(&BED), copy, &level(10.0), &options).unwrap();
+    let path = dir.path().join("halves.3mf");
+    model.save(&path, &Saving::None, Some(&BED)).unwrap();
+    for mut model in [model, Model::open(&path).unwrap()] {
+        let half = model.objects()[0].copies()[0].id();
+        // Moved in its half, a part no longer fits.
+        let mut moved = model.clone();
+        for at in [0, 1] {
+            let (object, part) = {
+                let object = &moved.objects()[at];
+                (object.id(), object.shape().part_ids()[0])
+            };
+            let away = Transform::translation([3.0, 3.0, 3.0]);
+            moved
+                .set_part_transforms(Some(&BED), object, &[(part, away)])
+                .unwrap();
+        }
+        assert!(moved.cut_edit(Some(&BED), half).unwrap().unpainted);
+
+        let edit = model.cut_edit(Some(&BED), half).unwrap();
+        assert!(!edit.unpainted);
+        let whole = part(&model, 0, 0);
+        in_step(whole);
+        close(coloured(whole), full, 0.02);
+        close(area(whole, PaintKind::Supports, 1), 2400.0, 1e-3);
+        // All of its colour is the airbrush's, none of it paint under it.
+        let field = whole.airbrush().unwrap();
+        let codes = whole.paint_codes(PaintKind::Color);
+        let under = field.without(whole.mesh.triangles.len(), &codes);
+        assert!(under.is_empty(), "{under:?}");
+    }
+}

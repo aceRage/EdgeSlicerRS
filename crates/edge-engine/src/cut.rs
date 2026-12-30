@@ -478,6 +478,9 @@ pub struct CutEdit {
     /// Whether fewer halves were left than the cut made: cutting again
     /// makes them all.
     pub missing: bool,
+    /// Whether the halves were painted and none of it is where the object
+    /// was: a part was moved in its half.
+    pub unpainted: bool,
 }
 
 /// The pieces a cut makes: each half's parts split into the shells that
@@ -2120,6 +2123,18 @@ impl Model {
                 }
             }
         }
+        // What the halves have on them now, but for their cut faces
+        // (CutUtils.cpp `carry_cut_painting_to_uncut`).
+        let painted: Vec<MadeOf> = (halves.iter())
+            .flat_map(|&index| self.objects[index].shape.parts.iter())
+            .filter(|part| part.kind == PartKind::Normal && !is_connector(part))
+            .map(|part| MadeOf::whole(part, part.transform))
+            .collect();
+        let coloured = |part: &Part| PaintKind::ALL.into_iter().any(|kind| part.has_paint(kind));
+        let was = painted.iter().any(|from| coloured(from.part));
+        let whole = repainted(&painted, parts.remove(0), EXACT, &self.mixed());
+        let unpainted = was && !coloured(&whole);
+        parts.insert(0, whole);
         let shape = Shape::new(parts);
         let held = &first.copies[which];
         // Where the half stands, its turn left out, standing on the bed.
@@ -2202,6 +2217,7 @@ impl Model {
             plane,
             recipe,
             missing,
+            unpainted,
         })
     }
 }

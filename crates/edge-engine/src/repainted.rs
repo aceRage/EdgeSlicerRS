@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use edge_config::mixed::{Mixed, Row, Turns};
 use edge_mesh::{
     Mesh, Transform,
-    airbrush::{Laid, carry},
+    airbrush::{Laid, carry, touched_up},
     raycast::Tree,
     selector::code::{self, Node},
 };
@@ -139,6 +139,18 @@ fn sprayed_by(from: &[MadeOf], made: Part, mixed: &Mixed, lay: &dyn Fn(&[Part]) 
     let codes = one.part.paint_codes(PaintKind::Color);
     let mut parts = whole.clone();
     parts[at] = parts[at].with_paint(PaintKind::Color, &field.without(facets, &codes));
+    // The halves of a cut, put together again, have the same field: the
+    // specks of the others are its too, as long as they are as baked.
+    for (other, from) in from.iter().enumerate().filter(|(other, _)| *other != at) {
+        let codes = from.part.paint_codes(PaintKind::Color);
+        if let Some(own) = from.part.airbrush().filter(|_| !from.cutter)
+            && field.same_colour(&one.to, own, &from.to)
+            && !touched_up(own, &from.part.mesh, &codes)
+        {
+            let codes = own.without(from.part.mesh.triangles.len(), &codes);
+            parts[other] = parts[other].with_paint(PaintKind::Color, &codes);
+        }
+    }
     let next = painted(&parts);
     // Only that part's colour, as one paint and as another.
     let alone = |codes: &[(u32, String)]| {
