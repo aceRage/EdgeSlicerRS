@@ -893,6 +893,8 @@ impl Session {
                             "text": part.text.is_some(),
                             // Whether the SVG tool does.
                             "svg": part.svg.is_some(),
+                            "trace": (part.svg.as_deref())
+                                .is_some_and(|svg| edge_outline::levels::is_level(&svg.data)),
                             "settings": own_count(&part.settings(), ItemKind::Part),
                             // Its support group, shown after its name.
                             "group": super::settings::support_groups::group_of(part.kind, &part.settings()),

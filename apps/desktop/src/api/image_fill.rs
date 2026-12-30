@@ -24,6 +24,9 @@ pub(super) const JSON: [&str; 4] = [
 
 /// The largest picture taken, as many bytes as a project's may have, in base64.
 const MOST_TEXT: usize = (64 << 20) / 3 * 4 + 64;
+/// The longest side of one read from any file, as the page makes its own
+/// (image-fill.js).
+const LONGEST: usize = 4096;
 /// How many places across and up the preview has (`PREVIEW_PX`).
 const PREVIEW: usize = 160;
 
@@ -153,16 +156,24 @@ impl Session {
         Ok(json!({ "fill": own, "colours": colours, "painted": now.painted, "size": size }))
     }
 
-    /// `image_fill_picture { data }`: takes a picture, a PNG in base64, and
-    /// answers its name and its size.
+    /// `image_fill_picture`: takes a picture, a PNG in base64 (`data`) or a
+    /// PNG or JPEG as "Image to object" is given one (`file`, one dropped on
+    /// the plates), and answers its name and its size.
     fn image_fill_picture(&self, args: &Value) -> Result<Value, String> {
+        if let Some(file) = args.get("file") {
+            let png = super::image_objects::png_of(file, LONGEST)?;
+            return self.image_fill_taken(Picture::read(&png));
+        }
         let text = needed(args, "data")?;
         if text.len() > MOST_TEXT {
             return Err(tr("This image could not be read."));
         }
-        let picture = from_base64(text)
-            .and_then(|file| Picture::read(&file))
-            .map_err(|why| format!("{} ({why})", tr("This image could not be read.")))?;
+        self.image_fill_taken(from_base64(text).and_then(|file| Picture::read(&file)))
+    }
+
+    fn image_fill_taken(&self, picture: Result<Picture, String>) -> Result<Value, String> {
+        let picture =
+            picture.map_err(|why| format!("{} ({why})", tr("This image could not be read.")))?;
         let said = json!({ "picture": picture.name(), "size": picture.size() });
         *lock(&self.image_fill.0) = Some(Arc::new(picture));
         Ok(said)

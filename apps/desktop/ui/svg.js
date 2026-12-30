@@ -21,7 +21,10 @@
 // without a file, whose row in the panel opens its dialog again. What they
 // ask before is svg-made.js's.
 //
-// Not here: QR codes and image tracing, dragging the drawing over the
+// "Image..." beside them traces a picture into such drawings, one for each
+// of its colours (image-trace.js); the panel of one moves them all.
+//
+// Not here: QR codes, dragging the drawing over the
 // surface and the 3D handles.
 (function (GL) {
 
@@ -83,7 +86,7 @@
         const how = this.asking(files.filter((file) => isSvg(file.name)).length);
         for (const file of files) {
           if (isModel(file.name)) { this.host.say(t('A browser does not tell where a dropped file is. Add it with Import instead.'), true); continue; }
-          if (window.ImageObject.isPicture(file.name)) { await window.ImageObject.dropped(() => window.ImageObject.read(file)); continue; }
+          if (window.ImageObject.isPicture(file.name)) { await window.ImageTrace.dropped(file, event.clientX, event.clientY); continue; }
           if (!isSvg(file.name)) { this.host.say(fmt(t('Filename has to end with ".svg" but you selected %1%'), file.name), true); continue; }
           // The session says no to a larger one (`SVG_MAX_FILE_BYTES`); it
           // is not read here to find out.
@@ -101,7 +104,7 @@
         const drawings = (paths || []).filter(isSvg);
         const how = this.asking(drawings.length);
         for (const path of drawings) await this.drop({ path }, position.x / scale, position.y / scale, how);
-        for (const path of (paths || []).filter(window.ImageObject.isPicture)) await window.ImageObject.dropped({ path });
+        for (const path of (paths || []).filter(window.ImageObject.isPicture)) await window.ImageTrace.dropped({ path }, position.x / scale, position.y / scale);
         // The models after the drawings (`import_svg_files` comes first).
         const models = (paths || []).filter(isModel);
         if (models.length) await this.editor.takeFiles(models);
@@ -111,12 +114,21 @@
     // On the object under the pointer, else beside the others
     // (Plater.cpp `emboss_svg`).
     async drop(source, x, y, how) {
+      const { copy, at } = this.under(x, y);
+      await this.bring('part', copy, at, source, how);
+    },
+
+    // The copy and the part at a place of the page, and the pixel there.
+    under(x, y) {
       const rect = this.host.stageNode.getBoundingClientRect();
       const at = [x - rect.left, y - rect.top];
       const data = this.editor.data();
-      const hit = data && this.stage.scene.pick(this.stage.camera, this.stage.matrices(), at[0], at[1], { plates: false });
+      const frame = this.stage.matrices();
+      const hit = data && this.stage.scene.pick(this.stage.camera, frame, at[0], at[1], { plates: false });
       const copy = hit && hit.placing !== undefined ? data.placings[hit.placing] : null;
-      await this.bring('part', copy, at, source, how);
+      const index = copy ? this.stage.scene.pickPart(frame, at[0], at[1], hit.placing) : null;
+      const part = index === null ? null : (data.objects[copy.object].part_list || [])[index];
+      return { copy, at, part: part ? part.id : null };
     },
 
     // Asks how each of `count` drawings of one import comes in, until an
@@ -214,7 +226,14 @@
     // as an object of its own.
     async put(copy, at, asked) {
       if (this.editor.busy) return;
-      const args = { op: 'add', ...asked };
+      const answer = await this.send('svg_edit', { op: 'add', ...asked, ...this.placeOf(copy, at) });
+      if (answer) await this.show(answer, copy);
+    },
+
+    // Where a call adds something: into `copy`'s object through the pixel
+    // `at`, or near there on the plate.
+    placeOf(copy, at) {
+      const args = {};
       if (copy) {
         args.object = this.editor.data().objects[copy.object].id;
         args.copy = copy.id;
@@ -227,8 +246,12 @@
         const ground = this.stage.camera.onGround(at[0], at[1]);
         if (ground) args.at = [ground[0], ground[1]];
       }
-      const answer = await this.send('svg_edit', args);
-      if (!answer) return;
+      return args;
+    },
+
+    // Selects the part an edit made, in `copy`'s object or one of its own,
+    // and opens the panel on it.
+    async show(answer, copy) {
       const data = this.editor.data();
       const id = copy ? copy.id : answer.made[0];
       const placing = data.placings.find((each) => each.id === id);
@@ -268,6 +291,11 @@
       const object = editor.data().objects[chosen.copies[0].object];
       const list = object.part_list || [];
       return list.length === 1 && list[0].svg ? { object: object.id, part: list[0].id, copy: chosen.copies[0].id } : null;
+    },
+
+    // The copy the panel is on.
+    copy() {
+      return this.editor.data().placings.find((each) => each.id === this.open.copy);
     },
 
     async start() {
@@ -349,6 +377,7 @@
           const path = await this.host.pick('svg_save', `${i.name || 'drawing'}.svg`);
           if (path && await this.send('svg_save_as', { ...ids, path })) this.reread();
         }, { title: t("Save as '.svg' file") }],
+        window.ImageTrace.outlineItem(o.object, o.part, o.copy),
       ]);
     },
 
@@ -416,6 +445,13 @@
         change.addEventListener('click', () => this.editShape());
         rows.push(this.row(t('Shape'), [change]));
       }
+      // A colour of a traced picture (`draw_image_trace`).
+      if (i.trace) {
+        const change = el('button', { type: 'button', textContent: `${t('Edit trace')}...`, title: t('Change the colours, threshold, smoothing or size of the traced image.') });
+        change.addEventListener('click', () => window.ImageTrace.edit(o.object, o.part, this.copy()));
+        const which = i.trace[1] > 1 ? ` (${fmt(t('colour %1% of %2%'), ...i.trace)})` : '';
+        rows.push(this.row(`${t('Traced image')}${which}`, [change], t('Moving, rotating, scaling and surface projection of this part is applied to all colours of the image. Depth and filament are set per part.')));
+      }
       if (o.error) rows.push(el('p', { className: 'cut-note cut-warning', textContent: o.error }));
       if (i.warnings.length) {
         const note = el('p', { className: 'cut-note', textContent: i.warnings.slice(0, SHOWN).join('\n') + (i.warnings.length > SHOWN ? '\n…' : ''), title: i.warnings.join('\n') });
@@ -444,13 +480,13 @@
           lock, reset,
         ]));
       }
-      const surface = el('input', { type: 'checkbox', checked: i.use_surface, disabled: !i.use_surface && i.only_part });
+      const surface = el('input', { type: 'checkbox', checked: i.use_surface, disabled: !i.use_surface && !i.ground });
       surface.addEventListener('change', () => this.set({ use_surface: surface.checked }));
       const tip = i.kind === 'part'
         ? t('Wrap the shape onto the curved surface under it. As a part it stands Depth out of the surface.')
         : t('Wrap the shape onto the curved surface under it. As a modifier or cut it reaches Depth into the object, following the surface (a modifier on another filament colours the surface it covers).');
       rows.push(el('label', { className: 'edit-check', title: tip }, surface, ` ${t('Use surface')}`));
-      if (!i.only_part && !i.use_surface) {
+      if (i.ground && !i.use_surface) {
         rows.push(this.slider(t('From surface'), i.distance || 0, [-2 * i.depth, 2 * i.depth], 0.01, 'mm', t('Distance of the center of the SVG to the model surface.'), (distance) => this.set({ distance }), t('Reset distance')));
       }
       rows.push(this.slider(t('Rotation'), i.angle, ANGLE, 0.1, '°', t('Rotate text Clock-wise.'), (angle) => this.set({ angle }), t('Reset rotation')));

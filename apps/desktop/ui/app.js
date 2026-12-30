@@ -99,6 +99,7 @@ const asking = {
   import: 'Path of an STL, OBJ, STEP, glTF, AMF, 3MF or SVG file on this machine',
   svg: t('Choose SVG file for emboss:'),
   svg_save: t('Save SVG file'),
+  dxf_save: t('Export DXF file:'),
   image: t('Choose an image'),
   folder: 'Path of the folder of vendor profiles',
   gcode: 'Save the G-code as (a full path)',

@@ -189,6 +189,7 @@
       if (GL.texter) GL.texter.init(host, this);
       if (GL.svger) GL.svger.init(host, this);
       window.ImageObject.init(host, this);
+      window.ImageTrace.init(host, this);
       if (GL.measurer) GL.measurer.init(host, this);
       if (GL.shaper) GL.shaper.init(host, this);
       if (GL.sculptor) GL.sculptor.init(host, this);
@@ -954,6 +955,10 @@
       ];
       // An object of one drawing is edited as a whole.
       if (GL.svger && GL.svger.selected()) items.push([t('Edit SVG'), () => this.setTool('svg')]);
+      const raised = copies.length === 1 && object ? object.part_list : [];
+      if (raised.length === 1 && (raised[0].svg || raised[0].text)) items.push(window.ImageTrace.outlineItem(object.id, raised[0].id, copies[0].id));
+      const traced = raised.find((part) => part.trace);
+      if (traced) items.push([`${t('Edit image trace')}...`, () => window.ImageTrace.edit(object.id, traced.id, copies[0]), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }]);
       if (object && object.image_recipe && copies.length === 1) items.push([`${t('Edit image object')}...`, () => window.ImageObject.edit(object.id), { title: t('Change the settings this object was made with from its image') }]);
       if (copies.length === 1 && GL.objects) items.push([t('Rename'), () => GL.objects.rename(data.objects[copies[0].object].id)]);
       // "Edit cut..." and "Copy cut to...", for an object a cut kept
@@ -997,7 +1002,7 @@
       GL.texter.add(kind, copy, [x - rect.left, y - rect.top]);
     },
 
-    // "SVG", "SVG (Split)" and "Shape..." there and in a plate's menu
+    // "SVG", "SVG (Split)", "Image..." and "Shape..." there and in a plate's menu
     // (GUI_Factories.cpp `append_menu_item_add_svg` and its fellows): what
     // is asked for is added where the menu was opened.
     drawings(kind, copy, x = null, y = null) {
@@ -1006,6 +1011,7 @@
       return [
         [t('SVG'), () => GL.svger.add(kind, copy, at)],
         ...(kind === 'part' ? [[t('SVG (Split)'), () => GL.svger.split(copy, at), { title: t('Import an SVG as one part per shape. Shapes painted later cut away what they cover, so the parts keep the picture') }]] : []),
+        [`${t('Image')}...`, () => window.ImageTrace.add(kind, copy, at), { title: t('Trace a PNG or JPG image into shapes, one part per colour, embossed like an SVG') }],
         [`${t('Shape')}...`, () => GL.svger.addShape(kind, copy, at), { title: t('Emboss a circle, square, star or other simple shape') }],
       ];
     },
@@ -1066,6 +1072,10 @@
         ...(items.length === 1 && items[0].part.text ? [[t('Edit text'), () => this.setTool('text')]] : []),
         // "Edit SVG" (`append_menu_item_edit_svg`), for one of a drawing.
         ...(items.length === 1 && items[0].part.svg ? [[t('Edit SVG'), () => this.setTool('svg')]] : []),
+        // Of a traced picture, "Edit trace..." without its panel first.
+        ...(items.length === 1 && items[0].part.trace ? [[`${t('Edit image trace')}...`, () => window.ImageTrace.edit(object, ids[0], items[0].copy), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }]] : []),
+        // `append_menu_item_export_dxf`.
+        ...(items.length === 1 && (items[0].part.svg || items[0].part.text) ? [window.ImageTrace.outlineItem(object, ids[0], items[0].copy.id)] : []),
         ...(GL.meshTools ? GL.meshTools.partItems(object, ids) : []),
         [t('Center'), shift(centre && middle ? [middle[0] - centre[0], middle[1] - centre[1], 0] : [0, 0, 0]), { disabled: centred }],
         [t('Drop'), () => this.dropDown({ copies: items }), { disabled: !this.canDrop({ box }) }],

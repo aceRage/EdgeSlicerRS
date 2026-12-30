@@ -1037,6 +1037,25 @@ impl Session {
         .map_err(fail)
     }
 
+    /// The outlines of a text part as it stands in its own frame, and how
+    /// many mm one of their units is; refused when its font is not here.
+    pub(super) fn outline_of_text(
+        &self,
+        volume: &edge_engine::TextVolume,
+    ) -> Result<(Vec<edge_geom::ExPolygon>, f64), String> {
+        let missing = || tr("This part has no outline to export.");
+        let at = self.font_list().find(&volume.text).ok_or_else(missing)?;
+        let font = self.font(at)?;
+        let fallback = self.fallback();
+        let drawings = self.drawings();
+        let fonts = TextFonts {
+            font: &font,
+            fallback: fallback.as_deref(),
+            drawings: Some(&drawings),
+        };
+        emboss::text_outline(fonts, volume).map_err(|error| tr(&error.to_string()))
+    }
+
     /// `text_edit`: adds a text (`op` "add") or makes one again (`op`
     /// "set"), one step of the history. With `merge`, a change made again
     /// while the tool stays open on the same text is one step with the

@@ -113,11 +113,21 @@ const ImageFills = (() => {
     name(file.name, answer.size);
   }
 
+  // A picture dropped on the plates: `file` as a call names one, by its
+  // place or with its bytes.
+  async function given({ file, name: called }) {
+    const answer = await call('image_fill_picture', { file });
+    own.picture = answer.picture;
+    own.gradient = 0;
+    $('fill-image-source').value = 'file';
+    name(called, answer.size);
+  }
+
   function name(file, size) {
     $('fill-image-name').textContent = own.picture ? [file, size && size.join(' × ')].filter(Boolean).join('  ') : t('(none)');
   }
 
-  async function open(project, object, part) {
+  async function open(project, object, part, picture = null) {
     of = { project, object, part };
     const answer = await call('image_fill_open', of);
     own = answer.fill;
@@ -145,6 +155,7 @@ const ImageFills = (() => {
       $(`fill-image-${id}`).value = String(Number(number.toFixed(3)));
     }
     name('', answer.size);
+    if (picture) await given(picture);
     $('fill-image-dialog').showModal();
     await preview();
   }

@@ -27,10 +27,10 @@ const FAR: f64 = 15.0;
 pub(super) type Made = (&'static str, Option<u64>, Option<u64>);
 
 /// A point and the face's normal there, and the frame on it.
-type Hit = (([f64; 3], [f64; 3]), Transform);
+pub(in crate::api) type Hit = (([f64; 3], [f64; 3]), Transform);
 
 /// Where what is added goes.
-enum Place {
+pub(in crate::api) enum Place {
     /// Into an object, where a line of sight met it, or below it.
     In {
         object: u64,
@@ -42,6 +42,46 @@ enum Place {
         plate: usize,
         near: Option<(f64, f64)>,
     },
+}
+
+impl Place {
+    /// What adding several there is called in the history.
+    pub(in crate::api) fn step(&self) -> &'static str {
+        match self {
+            Place::On { .. } => "Add embossed object",
+            Place::In { .. } => "Add embossed parts",
+        }
+    }
+}
+
+/// Adds the parts at their place, an object of them called `name`, and
+/// answers the first and the copy when it is an object of its own.
+pub(in crate::api) fn put(
+    stage: &Stage,
+    model: &mut Model,
+    place: Place,
+    kind: PartKind,
+    name: String,
+    parts: Vec<EmbossPart>,
+) -> Result<(Option<u64>, Option<u64>), String> {
+    let bed = stage.bed();
+    match place {
+        Place::On { plate, near } => {
+            let copy = model
+                .add_emboss_object_of(bed.as_ref(), plate, near, None, name, parts)
+                .map_err(fail)?;
+            let part = (model.objects().last())
+                .and_then(|object| object.shape().part_ids().first().copied());
+            Ok((part, Some(copy)))
+        }
+        Place::In { object, copy, hit } => {
+            let hit = hit.map(|(met, _)| met);
+            let ids = model
+                .add_emboss_parts(bed.as_ref(), object, copy, hit, None, None, kind, parts)
+                .map_err(fail)?;
+            Ok((ids.first().copied(), None))
+        }
+    }
 }
 
 /// A word for the entries of one drawing in a project
@@ -185,7 +225,12 @@ impl Session {
     }
 
     /// Where a call wants what it adds.
-    fn place_of(&self, stage: &Stage, model: &mut Model, args: &Value) -> Result<Place, String> {
+    pub(in crate::api) fn place_of(
+        &self,
+        stage: &Stage,
+        model: &mut Model,
+        args: &Value,
+    ) -> Result<Place, String> {
         let bed = stage.bed();
         let Some(object) = args.get("object").and_then(Value::as_u64) else {
             if model.plates().is_empty() {
@@ -228,7 +273,7 @@ impl Session {
 
     /// What a part at `offset` in the frame of `place` follows, where there
     /// is a surface.
-    fn followed(
+    pub(in crate::api) fn followed(
         &self,
         model: &Model,
         place: &Place,
@@ -273,12 +318,7 @@ impl Session {
             }
             raise(None).map_err(fail)
         };
-        let alone = !matches!(place, Place::In { .. });
-        let together = if alone {
-            "Add embossed object"
-        } else {
-            "Add embossed parts"
-        };
+        let together = place.step();
         let (step, name, parts) = if args.get("shape").is_some() {
             let shape = shape_of(args)?;
             let (source, entry, _) = made_of(&shape)?;
@@ -320,24 +360,8 @@ impl Session {
             let made = raise(&drawn, DEFAULT_DEPTH, source.path, None)?;
             ("Add SVG", made.name.clone(), vec![EmbossPart::alone(made)])
         };
-        let bed = stage.bed();
-        match place {
-            Place::On { plate, near } => {
-                let copy = model
-                    .add_emboss_object_of(bed.as_ref(), plate, near, None, name, parts)
-                    .map_err(fail)?;
-                let part = (model.objects().last())
-                    .and_then(|object| object.shape().part_ids().first().copied());
-                Ok((step, part, Some(copy)))
-            }
-            Place::In { object, copy, hit } => {
-                let hit = hit.map(|(met, _)| met);
-                let ids = model
-                    .add_emboss_parts(bed.as_ref(), object, copy, hit, None, None, kind, parts)
-                    .map_err(fail)?;
-                Ok((step, ids.first().copied(), None))
-            }
-        }
+        let (part, copy) = put(stage, model, place, kind, name, parts)?;
+        Ok((step, part, copy))
     }
 
     /// Makes a part's simple shape another one (`edit_simple_shape`), in its

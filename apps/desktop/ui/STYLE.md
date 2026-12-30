@@ -770,6 +770,12 @@ the C++ dialog's, as the filaments' are the project's; nothing else there
 has a colour of its own. A menu cannot open over a dialog, so the ways to
 match filaments are buttons in a row that wraps.
 
+"Trace to shapes" (`image-trace.js`) is the same window with the same fields
+(`fieldsOf`): the shapes in the second well are in the colours of their
+filaments or of the picture, never of the page, with a thin grey edge.
+"Image dropped" is a `dialog.svg-ask` with a `.svg-choice` for each answer;
+one that is no use now is off and says why.
+
 ### What is asked before a drawing is made (`svg-made.js`, `edit.css`)
 
 Small dialogs (`dialog.svg-ask`), each a promise of what was chosen:

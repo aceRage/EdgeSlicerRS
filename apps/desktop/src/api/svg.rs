@@ -19,8 +19,9 @@ use std::{
 use edge_engine::{
     Failure, Model, PartKind, Transform,
     emboss::{
-        self,
+        self, EmbossPart, Surface,
         svg::{Drawing, DrawnShape, SimpleShape, SvgError, Unsupported, Warning, stem},
+        trace::TraceLevel,
     },
 };
 use serde_json::{Value, json};
@@ -194,7 +195,7 @@ fn number(args: &Value, key: &str) -> Option<f64> {
 }
 
 mod add;
-pub(super) use add::nearest;
+pub(super) use add::{nearest, put};
 
 impl Session {
     pub(super) fn svg_json(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -271,7 +272,11 @@ impl Session {
         // What was made without a file, or of a piece of one, goes by the
         // part's name: its entry's in the project says nothing to a person.
         let shape = SimpleShape::read(&svg.data).map(|shape| add::told(&shape));
-        let made = shape.is_some() || add::is_piece(svg.shape.svg_path_in_3mf.as_deref());
+        let trace = model.trace_of(object, part).map_err(fail)?;
+        let level = trace.iter().find(|level| level.id == part);
+        let made = shape.is_some()
+            || level.is_some()
+            || add::is_piece(svg.shape.svg_path_in_3mf.as_deref());
         let name = if path.is_none() && made {
             add::part_of(model, object, part)?.1
         } else {
@@ -305,6 +310,8 @@ impl Session {
             "made": path.is_none() && made,
             // Of a simple shape, what it was made of.
             "shape": shape,
+            // Of a traced picture, which of its colours, from 1, of how many.
+            "trace": level.map(|level| [level.kept.level + 1, level.kept.levels]),
             "own_depth": svg.shape.depth,
             "filament": held.shape().parts()[at].own_filament.unwrap_or(0),
             "path": path,
@@ -318,6 +325,8 @@ impl Session {
             "use_surface": svg.shape.use_surface,
             "kind": kind_name(held.shape().parts()[at].kind),
             "only_part": model.is_only_printed_part(object, part).map_err(fail)?,
+            // Whether there is something it could follow the surface of.
+            "ground": model.has_ground(object, part).map_err(fail)?,
             "angle": -angle.to_degrees(),
             "distance": distance,
             "warnings": warnings,
@@ -398,6 +407,9 @@ impl Session {
             .svg_of(object, part)
             .map_err(fail)?
             .ok_or("that part is not an SVG drawing")?;
+        // The other colours of a traced picture go where it goes.
+        let mut beside = model.trace_of(object, part).map_err(fail)?;
+        beside.retain(|level| level.id != part);
         let mut name = "SVG change";
         let mut remake = false;
         // The file.
@@ -521,6 +533,7 @@ impl Session {
             model
                 .move_emboss(bed.as_ref(), object, part, &frame)
                 .map_err(fail)?;
+            self.bring_levels(stage, model, object, part, &beside)?;
             return Ok(name);
         }
         if use_surface
@@ -556,7 +569,67 @@ impl Session {
         model
             .set_emboss(bed.as_ref(), object, part, made, Some(frame), kind)
             .map_err(fail)?;
+        self.bring_levels(stage, model, object, part, &beside)?;
         Ok(name)
+    }
+
+    /// Stands the levels `beside` a changed one of the same trace where its
+    /// frame has them, on the surface when it is (`sync_image_trace_group`).
+    fn bring_levels(
+        &self,
+        stage: &super::scene::Stage,
+        model: &mut Model,
+        object: u64,
+        part: u64,
+        beside: &[TraceLevel],
+    ) -> Result<(), String> {
+        let bed = stage.bed();
+        // With another file it is of the trace no more.
+        let now = model.trace_of(object, part).map_err(fail)?;
+        let Some(moved) = now.iter().find(|level| level.id == part) else {
+            return Ok(());
+        };
+        for level in beside {
+            if level.kept.group != moved.kept.group {
+                continue;
+            }
+            let frame = EmbossPart::place(level.kept.offset).then(&moved.shared_frame());
+            if !moved.use_surface && !level.use_surface {
+                if !same_place(&frame, &level.frame) {
+                    model
+                        .move_emboss(bed.as_ref(), object, level.id, &frame)
+                        .map_err(fail)?;
+                }
+                continue;
+            }
+            if moved.use_surface && level.use_surface && same_place(&frame, &level.frame) {
+                continue;
+            }
+            let was = (model.svg_of(object, level.id).map_err(fail)?)
+                .ok_or("that part is not an SVG drawing")?;
+            let surface = if moved.use_surface {
+                self.text_surface(model, object, Some(level.id), &frame)?
+            } else {
+                None
+            };
+            let shape = (Drawing::read(was.data.clone()).and_then(|drawing| drawing.shape(1.0)))
+                .map_err(|error| refused(&error, &level.name))?;
+            let raise = |on: Option<&Surface>| {
+                let entry = was.shape.svg_path_in_3mf.clone();
+                shape.raise(level.depth, level.kind, on, None, entry)
+            };
+            // One that reaches past the surface stays flat, as when added.
+            let followed = surface.as_deref().and_then(|on| raise(Some(on)).ok());
+            let mut made = match followed {
+                Some(made) => made,
+                None => raise(None).map_err(fail)?,
+            };
+            made.name = level.name.clone();
+            model
+                .set_emboss(bed.as_ref(), object, level.id, made, Some(frame), None)
+                .map_err(fail)?;
+        }
+        Ok(())
     }
 
     /// `svg_save_as`: writes a part's drawing to `path`, which is its file
@@ -596,6 +669,12 @@ impl Session {
             .collect();
         Ok(json!({ "parts": parts }))
     }
+}
+
+/// Whether two frames are the same but for rounding.
+fn same_place(a: &Transform, b: &Transform) -> bool {
+    let both = a.rows.iter().flatten().zip(b.rows.iter().flatten());
+    both.into_iter().all(|(a, b)| (a - b).abs() < 1e-7)
 }
 
 /// How long the frame's own Z is.

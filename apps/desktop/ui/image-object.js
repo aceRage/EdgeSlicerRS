@@ -202,6 +202,81 @@
     return { take, draw, view, done };
   }
 
+  // ---- the fields of a dialog ----
+
+  // The controls that hold `settings`, each number within its `limits`;
+  // `changed` is called after each change. Used by "Trace to shapes"
+  // (image-trace.js) too.
+  function fieldsOf(settings, limits, changed) {
+    const controls = [];     // what shows a setting as it is now
+    const number = (key, step, title, label) => {
+      const [least, most] = limits.get(key);
+      const field = el('input', { type: 'number', min: least, max: most, step: 'any', title });
+      field.setAttribute('aria-label', label);
+      const show = () => { field.value = String(Math.round(held(settings, key) * 1000) / 1000); };
+      // The arrows go in the steps of the setting; any number between can
+      // be typed.
+      const set = (value) => {
+        if (!Number.isFinite(value)) return;
+        put(settings, key, Math.min(most, Math.max(least, value)));
+        changed();
+      };
+      field.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        const by = event.key === 'ArrowUp' ? step : -step;
+        set(Math.round((held(settings, key) + by) * 1000) / 1000);
+        show();
+      });
+      field.addEventListener('input', () => { if (field.checkValidity()) set(field.valueAsNumber); });
+      field.addEventListener('change', () => { set(field.valueAsNumber); show(); });
+      controls.push(show);
+      show();
+      return field;
+    };
+    const tick = (key, label, title) => {
+      const box = el('input', { type: 'checkbox' });
+      const show = () => { box.checked = held(settings, key); };
+      box.addEventListener('change', () => { put(settings, key, box.checked); changed(); });
+      controls.push(show);
+      show();
+      return el('label', { className: 'tick', title }, box, el('span', { textContent: label }));
+    };
+    const choice = (key, names, title, label, values = names.map((_, at) => at)) => {
+      const select = el('select', { title });
+      select.setAttribute('aria-label', label);
+      names.forEach((name, at) => select.append(new Option(name, String(values[at]))));
+      const show = () => { select.value = String(held(settings, key)); };
+      show();
+      select.addEventListener('change', () => { put(settings, key, values[select.selectedIndex]); changed(); });
+      const list = listbox(select);
+      list.title = title;
+      return list;
+    };
+    const row = (label, control, title = '') => el('div', { className: 'io-field', title }, el('span', { textContent: label }), control);
+    const withUnit = (unit, ...of) => el('span', { className: 'unit' }, ...of, el('span', { textContent: unit }));
+
+    const slider = el('input', { type: 'range', min: 0, max: 255, step: 1, title: t('Pixels with brightness up to this value become the shape.') });
+    slider.setAttribute('aria-label', t('Threshold'));
+    const level = el('output');
+    slider.addEventListener('input', () => {
+      settings.threshold = slider.valueAsNumber;
+      settings.auto_threshold = false;
+      for (const show of controls) show();
+      level.textContent = slider.value;
+      changed();
+    });
+    const threshold = () => {
+      const auto = tick('auto_threshold', t('Auto'), t('Find the threshold which separates the dark and the light part best (Otsu).'));
+      return el('span', { className: 'io-threshold' }, slider, level, auto);
+    };
+    const showThreshold = () => {
+      slider.value = String(settings.threshold);
+      level.textContent = String(settings.threshold);
+    };
+    return { number, tick, choice, row, withUnit, threshold, showThreshold };
+  }
+
   // ---- the dialog ----
 
   const tool = {
@@ -277,17 +352,33 @@
       }
     },
 
-    // A picture dropped on the plates. The C++ asks what is to become of it
-    // (`ask_image_drop_action`); of its answers this is the one there is
-    // for a picture alone.
-    async dropped(source) {
-      if (document.querySelector('dialog.image-object')) return;
+    // Gives the colours `found` filaments by `how`, adding filaments and
+    // giving them other colours as it says, once the person agrees to
+    // `lines`: the filament of each colour (0 where there was no room for
+    // one) and what there is to say; null when it is called off.
+    async matchFilaments(found, how, lines) {
+      const send = async (more) => this.editor.take(await this.call('filament_edit', more));
+      const plan = await this.call('image_object_match', { colours: found, how });
+      if (how === 'replace' && plan.recolour.length
+        && !await confirmBox(t('Replace filament colours'), lines(plan).join('\n'), t('Yes'), t('No'))) return null;
+      for (const [filament, colour] of plan.recolour) await send({ op: 'colour', filament, colour });
+      let added = 0;
       try {
-        await this.add(null, typeof source === 'function' ? await source() : source);
+        for (const colour of plan.add) {
+          await send({ op: 'add', colour });
+          added += 1;
+        }
       } catch (error) {
         this.host.say(error.message, true);
       }
+      const there = plan.count + added;
+      return {
+        filaments: plan.filaments.map((filament) => (filament <= there ? filament : 0)),
+        said: added < plan.add.length ? fmt(t("Only %1% of %2% filaments could be added, the slicer's maximum is reached. The other colours use the nearest filament."), added, plan.add.length) : '',
+      };
     },
+
+    fieldsOf,
 
     opened(dialog) {
       document.body.append(dialog);
@@ -303,7 +394,6 @@
       const settings = first.settings;
       const own = Array(MOST_COLOURS).fill(editing);
       const limits = new Map(first.limits.map(([section, key, least, most]) => [section ? `${section}.${key}` : key, [least, most]]));
-      const controls = [];     // what shows a setting as it is now
       let seen = null;         // the last answer of `image_object_preview`
       let filaments = [];
       let asked = 0;
@@ -313,67 +403,10 @@
 
       // ---- the fields ----
 
-      const number = (key, step, title, label) => {
-        const [least, most] = limits.get(key);
-        const field = el('input', { type: 'number', min: least, max: most, step: 'any', title });
-        field.setAttribute('aria-label', label);
-        const show = () => { field.value = String(Math.round(held(settings, key) * 1000) / 1000); };
-        // The arrows go in the steps of the setting; any number between can
-        // be typed.
-        const set = (value) => {
-          if (!Number.isFinite(value)) return;
-          put(settings, key, Math.min(most, Math.max(least, value)));
-          changed();
-        };
-        field.addEventListener('keydown', (event) => {
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-          event.preventDefault();
-          const by = event.key === 'ArrowUp' ? step : -step;
-          set(Math.round((held(settings, key) + by) * 1000) / 1000);
-          show();
-        });
-        field.addEventListener('input', () => { if (field.checkValidity()) set(field.valueAsNumber); });
-        field.addEventListener('change', () => { set(field.valueAsNumber); show(); });
-        controls.push(show);
-        show();
-        return field;
-      };
-      const tick = (key, label, title) => {
-        const box = el('input', { type: 'checkbox' });
-        const show = () => { box.checked = held(settings, key); };
-        box.addEventListener('change', () => { put(settings, key, box.checked); changed(); });
-        controls.push(show);
-        show();
-        return el('label', { className: 'tick', title }, box, el('span', { textContent: label }));
-      };
-      const choice = (key, names, title, label, values = names.map((_, at) => at)) => {
-        const select = el('select', { title });
-        select.setAttribute('aria-label', label);
-        names.forEach((name, at) => select.append(new Option(name, String(values[at]))));
-        const show = () => { select.value = String(held(settings, key)); };
-        show();
-        select.addEventListener('change', () => { put(settings, key, Number(select.value)); changed(); });
-        const list = listbox(select);
-        list.title = title;
-        return list;
-      };
-      const row = (label, control, title = '') => el('div', { className: 'io-field', title }, el('span', { textContent: label }), control);
-      const withUnit = (unit, ...of) => el('span', { className: 'unit' }, ...of, el('span', { textContent: unit }));
-
-      const slider = el('input', { type: 'range', min: 0, max: 255, step: 1, title: t('Pixels with brightness up to this value become the shape.') });
-      slider.setAttribute('aria-label', t('Threshold'));
-      const level = el('output');
-      slider.addEventListener('input', () => {
-        settings.threshold = slider.valueAsNumber;
-        settings.auto_threshold = false;
-        for (const show of controls) show();
-        level.textContent = slider.value;
-        changed();
-      });
+      const { number, tick, choice, row, withUnit, threshold, showThreshold } = fieldsOf(settings, limits, () => changed());
       const field = (one) => {
         if (one.slider) {
-          const auto = tick('auto_threshold', t('Auto'), t('Find the threshold which separates the dark and the light part best (Otsu).'));
-          return row(one.label, el('span', { className: 'io-threshold' }, slider, level, auto));
+          return row(one.label, threshold());
         }
         if (one.tick) return tick(one.key, one.label, one.title);
         if (one.names) return row(one.label, choice(one.key, one.names, one.title, one.label), one.title);
@@ -555,8 +588,7 @@
             }
             problem(wrong.join('\n'));
             if (settings.auto_threshold && answer.threshold !== null) settings.threshold = answer.threshold;
-            slider.value = String(settings.threshold);
-            level.textContent = String(settings.threshold);
+            showThreshold();
             (answer.colours || []).forEach((one, at) => { settings.level_filaments[at] = one.filament; });
           }
           showColours();
@@ -592,44 +624,24 @@
 
       // ---- "Match filaments" (`match_filaments`) ----
 
-      const send = async (name, more) => {
-        const answer = await this.call(name, more);
-        this.editor.take(answer);
-        return answer;
-      };
       const matching = async (how) => {
         const found = seen.colours.map((one) => one.colour);
-        const plan = await this.call('image_object_match', { colours: found, how });
-        if (how === 'replace' && plan.recolour.length) {
-          const lines = [
-            fmt(t('The picture has %1% colours, which go to filaments 1 to %1%.'), found.length),
-            `${fmt(t('%1% existing filaments (from %2% to %3%) get a new colour.'), plan.recolour.length, plan.recolour[0][0], plan.recolour[plan.recolour.length - 1][0])} ${t('Other objects printed with these filaments change their colour too.')}`,
-            ...(plan.add.length ? [fmt(t('%1% new filaments are added.'), plan.add.length)] : []),
-            t('Continue?'),
-          ];
-          if (!await confirmBox(t('Replace filament colours'), lines.join('\n'), t('Yes'), t('No'))) return;
-        }
-        for (const [filament, colour] of plan.recolour) await send('filament_edit', { op: 'colour', filament, colour });
-        let added = 0;
-        try {
-          for (const colour of plan.add) {
-            await send('filament_edit', { op: 'add', colour });
-            added += 1;
-          }
-        } catch (error) {
-          this.host.say(error.message, true);
-        }
-        const there = plan.count + added;
-        plan.filaments.forEach((filament, at) => {
-          own[at] = filament > 0 && filament <= there;
+        const matched = await this.matchFilaments(found, how, (plan) => [
+          fmt(t('The picture has %1% colours, which go to filaments 1 to %1%.'), found.length),
+          `${fmt(t('%1% existing filaments (from %2% to %3%) get a new colour.'), plan.recolour.length, plan.recolour[0][0], plan.recolour[plan.recolour.length - 1][0])} ${t('Other objects printed with these filaments change their colour too.')}`,
+          ...(plan.add.length ? [fmt(t('%1% new filaments are added.'), plan.add.length)] : []),
+          t('Continue?'),
+        ]);
+        if (!matched) return;
+        matched.filaments.forEach((filament, at) => {
+          own[at] = filament > 0;
           if (own[at]) settings.level_filaments[at] = filament;
         });
         clearTimeout(waiting);
         await preview();
-        if (added < plan.add.length) {
-          problem([warning.textContent, fmt(t("Only %1% of %2% filaments could be added, the slicer's maximum is reached. The other colours use the nearest filament."), added, plan.add.length)].filter(Boolean).join('\n'));
-        }
+        if (matched.said) problem([warning.textContent, matched.said].filter(Boolean).join('\n'));
       };
+
       // ---- turning ----
 
       const turned = () => {

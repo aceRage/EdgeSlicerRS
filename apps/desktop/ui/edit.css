@@ -632,5 +632,8 @@ dialog label.io-turn[hidden] { display: none; }
 .io-is-wrong { fill: #e03030; fill-opacity: 0.8; }
 .io-is-post { fill: #fff; fill-opacity: 0.9; }
 .io-is-removed { fill: #e03030; }
+/* "Trace to shapes" (image-trace.js): the same window, a level's edge drawn so that two of one colour are told apart. */
+.it-level { stroke: #808080; stroke-opacity: 0.5; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.it-height { align-self: flex-end; font-size: var(--size-label); font-variant-numeric: tabular-nums; }
 @media (max-height: 640px) { .io-source { height: 84px; } .io-source img { max-height: 76px; } }
 .image-object.working .io-body { opacity: 0.6; pointer-events: none; }
