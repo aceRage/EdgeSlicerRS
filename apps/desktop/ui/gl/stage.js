@@ -192,6 +192,29 @@
       this.frame();
     },
 
+    // "Visibility" of objects and parts, each "object ID" or "part ID"
+    // ('normal', 'ghost', 'hidden'); kept while the project is open, as in the reference, and
+    // not in its history.
+    setView(keys, view) {
+      const { views } = this.mine();
+      for (const key of keys) {
+        if (view === 'normal') views.delete(key);
+        else views.set(key, view);
+      }
+      this.viewsChanged();
+    },
+
+    showAll() {
+      this.mine().views.clear();
+      this.viewsChanged();
+    },
+
+    viewsChanged() {
+      this.scene.views = this.mine().views;
+      this.frame();
+      if (GL.objects) GL.objects.render();
+    },
+
     // Not while a tool draws the objects its own way: painting, cutting,
     // the layer heights (GLCanvas3D.cpp `_is_xray_view_active`).
     xrayShown() {
@@ -291,7 +314,7 @@
     // The page's own notes on the project shown, for the 3D views.
     mine() {
       const kept = this.model.kept;
-      if (!kept.gl) kept.gl = { camera: null, fitted: '', selection: new Set(), parts: new Set(), low: {}, moveAt: {}, plateAt: null };
+      if (!kept.gl) kept.gl = { camera: null, fitted: '', selection: new Set(), parts: new Set(), views: new Map(), low: {}, moveAt: {}, plateAt: null };
       return kept.gl;
     },
 
@@ -1401,6 +1424,7 @@
       const realistic = pref('opengl_realistic_mode');
       r.begin(this.scene.background, realistic && pref('opengl_phong_ssao'));
       if (model.tab === 'prepare') {
+        this.scene.views = mine.views;
         const xray = this.xrayShown();
         const shade = realistic && pref('opengl_phong_basic_plate_shadows') && !xray && this.surfaceFree() ? this.scene.castShadows(frame) : null;
         const objects = (pass) => {
@@ -1416,7 +1440,10 @@
         if (shade && !below) this.scene.drawShadows(frame, shade);
         if (!xray && shade) objects(0);
         if (xray) this.scene.drawXray(frame);
-        else objects(1);
+        else {
+          objects(1);
+          if (this.scene.views.size) this.scene.drawXray(frame, true);
+        }
         r.creases(frame);
         if (this.surfaceFree()) this.touching.draw(frame);
         this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());

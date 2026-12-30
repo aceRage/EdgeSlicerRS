@@ -36,10 +36,12 @@ use super::{
 
 pub(super) mod ears;
 mod fill_bed;
+mod fit_volume;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 20] = [
+pub(super) const JSON: [&str; 21] = [
+    "scale_to_volume",
     "plate_vase_asks",
     "split_asks",
     "scene_edit",
@@ -2129,6 +2131,7 @@ impl Session {
                 Ok(json!({ "distance": distance }))
             }
             "fill_bed" => self.fill_bed(args),
+            "scale_to_volume" => self.scale_to_volume(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -2276,6 +2279,15 @@ impl Session {
                     .then(|| super::i18n::tr("There is no room for another copy on this plate.")),
                 unchanged: none,
                 made,
+                ..Outcome::default()
+            }
+        } else if op == "scale_to_volume" {
+            let fit = self.volume_fit(args)?;
+            let changed = fit_volume::apply(&mut model, &stage, args, &fit)?;
+            self.volume_fit_keep(&fit)?;
+            Outcome {
+                name: "Scale To Fit".into(),
+                unchanged: !changed,
                 ..Outcome::default()
             }
         } else if color_pattern::OPS.contains(&op) {

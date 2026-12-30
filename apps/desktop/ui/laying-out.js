@@ -3,7 +3,8 @@
 // Copies of what stands on a plate: "Clone" with a number of copies
 // (CloneDialog.cpp) and "Fill bed with copies" (FillBedDialog.cpp). What is
 // filled with, what it comes to and the filling are the session's
-// (`fill_bed`, src/api/edit/fill_bed.rs).
+// (`fill_bed`, src/api/edit/fill_bed.rs). And "Scale to build volume"
+// (`scale_to_volume`, src/api/edit/fit_volume.rs).
 
 /* global t, el, $, call, attempt, activeId, listbox, Prefs, EdgeGL */
 
@@ -126,12 +127,66 @@
     $('fill-gap').select();
   }
 
+  // ---- "Scale to build volume" (ScaleToVolumeDialog.cpp) ----
+
+  let scaled = [];
+  let weighed = 0;
+
+  // The gaps as typed, 0 to 50 mm; what is no number leaves the last one.
+  const volumeValues = () => {
+    const read = { uniform: $('volume-mode').value === 'uniform', centre: $('volume-centre').checked };
+    for (const key of ['edge', 'top']) {
+      const gap = typed($(`volume-${key}`));
+      if (Number.isFinite(gap)) read[key] = gap;
+    }
+    return read;
+  };
+
+  function volumeSays({ warning, fits }) {
+    $('volume-warning').textContent = warning || '';
+    $('volume-warning').hidden = !warning;
+    $('volume-ok').disabled = !fits;
+  }
+
+  async function volumeWeighed() {
+    const mine = ++weighed;
+    const answer = await call('scale_to_volume', { project: activeId(), copies: scaled, values: volumeValues() });
+    if (mine === weighed && $('volume-dialog').open) volumeSays(answer);
+  }
+
+  async function scaleToVolume(copies) {
+    bind();
+    scaled = copies;
+    weighed += 1;
+    const answer = await call('scale_to_volume', { project: activeId(), copies });
+    const { uniform, edge: gap, top, centre } = answer.values;
+    const mode = uniform ? 'uniform' : 'nonuniform';
+    for (const option of $('volume-mode').options) option.toggleAttribute('selected', option.value === mode);
+    $('volume-mode').value = mode;
+    $('volume-edge').value = gap.toFixed(2);
+    $('volume-top').value = top.toFixed(2);
+    $('volume-centre').checked = centre;
+    volumeSays(answer);
+    $('volume-dialog').showModal();
+    $('volume-edge').select();
+  }
+
   // At the first window opened: app.js, whose `$` this is, loads later.
   let bound = false;
   function bind() {
     if (bound) return;
     bound = true;
     listbox($('fill-layout'));
+    listbox($('volume-mode'));
+    $('volume-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      if ($('volume-ok').disabled) return;
+      const values = volumeValues();
+      $('volume-dialog').close();
+      edit().commit({ op: 'scale_to_volume', copies: scaled, values });
+    });
+    $('volume-cancel').addEventListener('click', () => $('volume-dialog').close());
+    for (const type of ['input', 'change']) $('volume-form').addEventListener(type, () => attempt(volumeWeighed));
     $('colour-split-form').addEventListener('submit', makeColourSplit);
     $('colour-split-cancel').addEventListener('click', () => $('colour-split-dialog').close());
     $('clone-form').addEventListener('submit', makeClones);
@@ -150,5 +205,5 @@
     for (const type of ['input', 'change']) $('fill-form').addEventListener(type, () => attempt(estimate));
   }
 
-  window.LayingOut = { clone, splitByColour, fill, fillable };
+  window.LayingOut = { clone, splitByColour, fill, fillable, scaleToVolume };
 })();

@@ -857,8 +857,43 @@
       return this.commit(this.partMode() ? { op: 'drop', copies: [copies[0].copy.id], parts: ids } : { op: 'drop', copies: ids });
     },
 
+    // "Visibility" (GUI_Factories.cpp `append_menu_items_visibility`), for
+    // objects or parts by their keys (stage.js `setView`).
+    visibility(keys) {
+      const { views } = this.stage.mine();
+      const all = (view) => keys.every((key) => (views.get(key) || 'normal') === view);
+      const set = (view) => () => this.stage.setView(keys, view);
+      return [t('Visibility'), null, {
+        title: t('Per-object view mode in the Prepare view'),
+        items: [
+          [t('Normal'), set('normal'), { checked: all('normal'), title: t('Show this object normally') }],
+          [t('Ghost'), set('ghost'), { checked: all('ghost'), title: t('Render this object see-through; clicks pass through to objects behind it') }],
+          [t('Hidden'), set('hidden'), { checked: all('hidden'), title: t('Hide this object in the 3D view (it still slices and prints)') }],
+          null,
+          [t('Show all objects'), () => this.stage.showAll(), { disabled: !views.size, title: t('Reset every object back to normal visibility') }],
+        ],
+      }];
+    },
+
+    // "Flush Options" of one object (GUI_Factories.cpp
+    // `append_menu_items_flush_options`): off with the prime tower off.
+    async flushOptions(object) {
+      const project = this.host.project().id;
+      // `set`: the object's own; `values`: the project's.
+      const { values, set, off } = await this.host.call('item_settings', { project, object: object.id });
+      const item = (label, key) => {
+        const on = (set[key] ?? values[key]) === '1';
+        return [label, () => this.commit({ op: 'item_set', object: object.id, key, value: on ? '0' : '1' }), { checked: on, disabled: off.includes(key) }];
+      };
+      return [t('Flush Options'), null, { items: [
+        item(t("Flush into objects' infill"), 'flush_into_infill'),
+        item(t('Flush into this object'), 'flush_into_objects'),
+        item(t("Flush into objects' support"), 'flush_into_support'),
+      ] }];
+    },
+
     // The menu of what is selected (GUI_Factories.cpp, the object menu).
-    menu(x, y) {
+    async menu(x, y) {
       const data = this.data();
       const selection = this.stage.selection();
       if (!data || !selection.size) return;
@@ -875,6 +910,7 @@
       // `append_menu_items_add_volume`), for one object: from a file
       // ("Load...") or a generic shape (shapes.js).
       const object = one ? data.objects[one.object] : null;
+      const flushing = object && this.hasPrinter() ? await this.flushOptions(object).catch(() => null) : null;
       const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer'],
         ...GL.SEAMS.map(([label, seam]) => [label, 'precise_seam', { seam }])]
         .map(([label, kind, more = {}]) => [label, null, {
@@ -951,7 +987,17 @@
         ...this.files([...new Set(copies.map((copy) => data.objects[copy.object]))], null),
         // GUI_Factories.cpp `append_menu_item_per_object_settings`.
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
+        ...(flushing ? [flushing] : []),
         ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
+        null,
+        this.visibility([...new Set(copies.map((copy) => `object ${data.objects[copy.object].id}`))]),
+        // GUI_Factories.cpp `append_menu_item_scale_selection_to_fit_print_volume`.
+        [`${t('Scale to build volume')}...`, () => attempt(() => window.LayingOut.scaleToVolume(copies.map((copy) => copy.id))), {
+          disabled: !this.hasPrinter() || copies.some((copy) => data.objects[copy.object].cut), title: t('Scale an object to fit the build volume'),
+        }],
+        // GUI_Factories.cpp `append_menu_item_export_stl`.
+        [`${t('Export as one STL')}...`, () => attempt(() => Menu.exportStl({ copies: copies.map((copy) => copy.id) }))],
+        ...(copies.length > 1 ? [[`${t('Export as STLs')}...`, () => attempt(() => Menu.exportStls({ copies: copies.map((copy) => copy.id) }))]] : []),
       ];
       // An object of one drawing is edited as a whole.
       if (GL.svger && GL.svger.selected()) items.push([t('Edit SVG'), () => this.setTool('svg')]);
@@ -1116,6 +1162,9 @@
         ...this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
         ...this.files([data.objects[items[0].object]], items.map((item) => item.part)),
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { disabled: items.length !== 1, title: t('Edit print parameters for a single object') }],
+        this.visibility(ids.map((id) => `part ${id}`)),
+        // GUI_Factories.cpp `append_menu_item_export_stl_part`.
+        [`${t('Export part as STL')}...`, () => attempt(() => Menu.exportStl({ copies: [items[0].copy.id], part: ids[0] })), { disabled: items.length !== 1, title: t('Export only the selected part as an STL file, positioned as it sits on the plate') }],
       ];
       // "Change Filament", for parts and modifiers, when there is more
       // than one filament (`append_menu_item_change_filament`).

@@ -117,6 +117,9 @@
 .obj-name:hover:not(:disabled), .obj-plate-name:hover:not(:disabled) { background: var(--fill-hover); }
 .obj-name:focus-visible, .obj-plate-name:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
+/* An object or part seen through or hidden ("Visibility"). */
+.obj-view { flex: none; padding: 0 var(--space-1); border: 1px solid var(--line-2); border-radius: var(--radius-s); background: none; color: var(--text-2); font-size: 10px; line-height: 16px; }
+.obj-view:hover { background: var(--fill-hover); color: var(--text-1); }
 .obj-print { font-size: 9px; }
 .obj-print[aria-pressed="false"] { color: var(--text-off); }
 .obj-fila { display: flex; align-items: center; min-width: 0; }
@@ -198,7 +201,8 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 /* ---- copies: "Clone", "Fill bed with copies" (laying-out.js) ---- */
 
 #clone-dialog { width: min(360px, calc(100vw - 32px)); }
-#fill-dialog { width: min(420px, calc(100vw - 32px)); }
+#fill-dialog, #volume-dialog { width: min(420px, calc(100vw - 32px)); }
+#volume-warning { margin: var(--space-3) 0 0; }
 #clone-dialog .aside { margin-right: auto; }
 #clone-count { width: 96px; }
 .fill-fields { display: flex; flex-direction: column; gap: var(--space-2); }

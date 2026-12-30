@@ -96,6 +96,10 @@ pub struct Data {
     /// reference's keys in its `fill_bed` section (FillBedDialog.cpp
     /// `save_to_config`).
     pub fill_bed: BTreeMap<String, String>,
+    /// What "Scale to build volume" was last asked for, under the
+    /// reference's keys in its `scale_to_volume` section
+    /// (ScaleToVolumeDialog.cpp `save_to_config`).
+    pub scale_to_volume: BTreeMap<String, String>,
     /// The print heads curved tops may run on though no curved print has
     /// checked them (`head_risk.rs`): what was accepted, and when, as the
     /// reference keeps it in its `curved_tops_acknowledged` section.
@@ -289,6 +293,7 @@ impl Data {
         };
         data.arrange = section("arrange");
         data.fill_bed = section("fill_bed");
+        data.scale_to_volume = section("scale_to_volume");
         data.curved_tops = section("curved_tops_acknowledged");
         data.ams_filaments = section(AMS_FILAMENTS);
         data.spools = section(SPOOLS);
@@ -364,6 +369,7 @@ impl Data {
             "recent_projects",
             "arrange",
             "fill_bed",
+            "scale_to_volume",
             "curved_tops_acknowledged",
             AMS_FILAMENTS,
             SPOOLS,
@@ -449,6 +455,9 @@ impl Data {
         }
         if !self.fill_bed.is_empty() {
             root.insert("fill_bed".into(), json!(self.fill_bed));
+        }
+        if !self.scale_to_volume.is_empty() {
+            root.insert("scale_to_volume".into(), json!(self.scale_to_volume));
         }
         if !self.curved_tops.is_empty() {
             root.insert("curved_tops_acknowledged".into(), json!(self.curved_tops));
