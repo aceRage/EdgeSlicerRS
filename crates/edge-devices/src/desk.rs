@@ -51,7 +51,7 @@ pub struct Reach {
 /// Why a printer said nothing, and what is known of it all the same.
 pub struct Silent {
     pub error: String,
-    pub caps: Option<Caps>,
+    pub caps: Option<Box<Caps>>,
 }
 
 impl Desk {
@@ -154,7 +154,7 @@ impl Desk {
             Ok(reading) => Ok((caps, reading)),
             Err(error) => Err(Silent {
                 error,
-                caps: Some(caps),
+                caps: Some(Box::new(caps)),
             }),
         }
     }

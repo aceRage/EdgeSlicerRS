@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 
+use edge_devices::test_mode;
+
 use crate::http::{self, Answer, Refusal, Request};
 
 /// What `start` listens on.
@@ -93,6 +95,10 @@ fn answers(port: u16) -> bool {
 }
 
 fn bind(ports: Ports, reach: Reach, before: Option<u16>) -> Result<TcpListener, String> {
+    // Nor does a copy of the app that an agent drives.
+    if reach == Reach::Network && test_mode::refuse("opening the Mobile Hub to the network") {
+        return Err(test_mode::refusal("opening the Mobile Hub to the network"));
+    }
     // A build for tests never opens a door to the network, nor one the hub
     // of the person at this computer may be behind.
     if edge_devices::MOCKED {
@@ -432,5 +438,14 @@ mod tests {
             wrong.count(IpAddr::from(at.to_be_bytes()), 2000);
         }
         assert!(wrong.0.len() <= WATCHED);
+    }
+
+    #[test]
+    fn an_agents_copy_is_refused_a_door_to_the_network() {
+        test_mode::during(|| {
+            let said = bind(Ports::Any, Reach::Network, None).unwrap_err();
+            assert!(said.contains("agent test mode"), "{said}");
+            assert!(bind(Ports::Any, Reach::Here, None).is_ok());
+        });
     }
 }

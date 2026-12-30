@@ -3,6 +3,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 
+use edge_devices::test_mode;
+
 /// One address of one network interface.
 #[derive(Clone, Debug)]
 struct Interface {
@@ -68,6 +70,9 @@ fn choose(interfaces: &[Interface], way_out: Option<Ipv4Addr>) -> Vec<Ipv4Addr> 
 /// The address this computer would send from to the internet. A UDP socket
 /// is given a direction and nothing is sent.
 fn way_out() -> Option<Ipv4Addr> {
+    if test_mode::enabled() {
+        return None;
+    }
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     // An address kept for documents (RFC 5737).
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;

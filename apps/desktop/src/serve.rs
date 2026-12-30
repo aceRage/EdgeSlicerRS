@@ -16,7 +16,10 @@ use std::{
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::api::Session;
+use crate::{
+    api::Session,
+    mcp::{Mcp, page::Served},
+};
 
 const PAGE: &str = include_str!("../ui/index.html");
 const SCRIPT: &str = include_str!("../ui/app.js");
@@ -228,7 +231,13 @@ fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
         .map(|header| header.value.as_str())
 }
 
-fn handle(mut request: Request, session: &Arc<Session>, token: &str, port: u16) {
+fn handle(
+    mut request: Request,
+    session: &Arc<Session>,
+    token: &str,
+    port: u16,
+    agent: Option<&Served>,
+) {
     let host = header(&request, "Host").unwrap_or_default();
     if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
         return respond(
@@ -249,6 +258,16 @@ fn handle(mut request: Request, session: &Arc<Session>, token: &str, port: u16) 
             let page = asset("index.html", PAGE)
                 .replace("__EDGE_TOKEN__", token)
                 .replace("__EDGE_FRAMES__", &frames.join(" "));
+            // How the tools of an agent's copy reach the page, before the
+            // page's own scripts.
+            let page = match agent {
+                Some(_) => page.replacen(
+                    "<title>",
+                    "<script src=\"/agent.js\" data-served></script>\n<title>",
+                    1,
+                ),
+                None => page,
+            };
             let frame_src = if frames.is_empty() {
                 "'none'".to_owned()
             } else {
@@ -267,6 +286,12 @@ fn handle(mut request: Request, session: &Arc<Session>, token: &str, port: u16) 
                     .with_header(csp),
             );
         }
+        (Method::Get, "/agent.js") if agent.is_some() => respond(
+            request,
+            200,
+            "text/javascript; charset=utf-8",
+            crate::mcp::page::SCRIPT.into(),
+        ),
         (Method::Get, "/app.js") => {
             respond(
                 request,
@@ -361,6 +386,22 @@ fn handle(mut request: Request, session: &Arc<Session>, token: &str, port: u16) 
                 None => respond(request, 404, "text/plain", "nothing here".into()),
             }
         }
+        // An agent's copy: the page's next question, and what came of one.
+        (Method::Post, "/agent/next" | "/agent/answer") if agent.is_some() => {
+            let args = match arguments(&mut request, token) {
+                Ok(args) => args,
+                Err((status, why)) => return respond(request, status, "text/plain", why.into()),
+            };
+            let answer = match agent {
+                Some(page) if url == "/agent/next" => page.next(),
+                Some(page) => {
+                    page.answered(args);
+                    Value::Null
+                }
+                None => Value::Null,
+            };
+            respond(request, 200, "application/json", answer.to_string());
+        }
         // A call answered in bytes: the bytes themselves, or 422 with the
         // sentence that says why not.
         (Method::Post, path) if path.starts_with("/bytes/") => {
@@ -389,14 +430,21 @@ fn handle(mut request: Request, session: &Arc<Session>, token: &str, port: u16) 
 }
 
 /// Serves until the process is stopped.
-pub fn run(session: Arc<Session>, port: u16) -> Result<(), String> {
+pub fn run(session: Arc<Session>, port: u16, mcp: Option<&Arc<Mcp>>) -> Result<(), String> {
     let server = Server::http(("127.0.0.1", port))
         .map_err(|e| format!("port {port} could not be opened: {e}"))?;
+    // The one the system picked, for 0.
+    let port = server.server_addr().to_ip().map_or(port, |at| at.port());
     let token = Arc::new(token());
+    let agent = mcp.map(|mcp| {
+        let page = Arc::new(Served::new(port));
+        mcp.attach(page.clone());
+        page
+    });
     println!("EdgeSlicerRS is at http://127.0.0.1:{port}/ (this machine only)");
     for request in server.incoming_requests() {
-        let (session, token) = (session.clone(), token.clone());
-        std::thread::spawn(move || handle(request, &session, &token, port));
+        let (session, token, agent) = (session.clone(), token.clone(), agent.clone());
+        std::thread::spawn(move || handle(request, &session, &token, port, agent.as_deref()));
     }
     Ok(())
 }

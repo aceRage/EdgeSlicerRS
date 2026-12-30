@@ -75,6 +75,9 @@ fn runnable(path: &Path) -> bool {
 /// unread (the plug-in may write anything there), in its own folder.
 pub fn spawn(path: &Path) -> Result<Link, String> {
     use std::process::{Command, Stdio};
+    if crate::test_mode::refuse("starting the UltraNet bridge") {
+        return Err(crate::test_mode::refusal("starting the UltraNet bridge"));
+    }
     let mut command = Command::new(path);
     command
         .arg("--stdio")

@@ -211,6 +211,7 @@ impl Wire {
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let mut last = io::Error::from(io::ErrorKind::NotFound);
         let mut reached = None;
+        crate::test_mode::reach(host, "the Snapmaker account's broker")?;
         for at in (host, port).to_socket_addrs()? {
             match TcpStream::connect_timeout(&at, left()?) {
                 Ok(socket) => {

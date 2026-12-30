@@ -1928,6 +1928,12 @@ impl Session {
                     (None, None) => return Err("path or shape was not given".into()),
                 };
                 let part = part.map_err(failed)?;
+                // Where it goes in the object, and how large, when the call
+                // says so (an agent's tool): in the one step.
+                if let Some(matrix) = args.get("matrix") {
+                    let to = [(part, transform_of(matrix)?)];
+                    (model.set_part_transforms(bed, object, &to)).map_err(failed)?;
+                }
                 if let Some(seam) = seam_of(args, kind)?.filter(|seam| *seam != PreciseSeam::Center)
                 {
                     (model.set_seam_type(bed, object, &[part], seam)).map_err(failed)?;

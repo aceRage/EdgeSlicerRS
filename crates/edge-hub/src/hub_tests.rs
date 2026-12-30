@@ -604,3 +604,25 @@ fn the_commands_of_the_same_person_need_the_secret() {
     // Without one there is no such door.
     assert_eq!(Up::new().ask("POST", "/hub/state", &own, "{}").0, 404);
 }
+
+/// Agent test mode: whatever the hub was told, it stays on this computer.
+#[test]
+fn a_copy_an_agent_drives_opens_no_door_to_the_network() {
+    use edge_devices::test_mode;
+    let folder = tempfile::tempdir().unwrap();
+    test_mode::during(|| {
+        let hub = Hub::open(Config {
+            ports: Ports::Usual,
+            reach: Reach::Network,
+            announce: true,
+            ..config(folder.path())
+        })
+        .unwrap();
+        hub.turn(true).unwrap();
+        let state = hub.state();
+        let link = state["link"].as_str().unwrap();
+        assert!(link.starts_with("http://127.0.0.1:"));
+        assert!(!(13640..=13659).contains(&state["port"].as_u64().unwrap()));
+        assert_eq!(state["announced"], false);
+    });
+}

@@ -357,6 +357,16 @@ pub(super) fn filament_overrides(own: &[(String, String)]) -> Vec<String> {
     keys.into_iter().filter_map(line).collect()
 }
 
+/// Whether the pages of a book have a setting, and then whether each
+/// extruder has one of its own.
+pub(super) fn known(book: Book, key: &str) -> Option<bool> {
+    let pages = pages(book);
+    pages.options.contains_key(key).then(|| {
+        (pages.pages.iter())
+            .any(|page| page.per_extruder && page.lines.iter().flatten().any(|named| named == key))
+    })
+}
+
 fn pages(book: Book) -> &'static Pages {
     static PAGES_READ: OnceLock<[Pages; 3]> = OnceLock::new();
     let all = PAGES_READ.get_or_init(|| {

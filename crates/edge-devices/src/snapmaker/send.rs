@@ -133,16 +133,17 @@ impl SnapmakerCloud {
         progress: &Progress,
     ) -> Result<String, Failure> {
         let timeouts = self.lan.http.timeouts;
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .user_agent("EdgeSlicerRS")
-            .timeout_connect(Some(timeouts.connect))
-            .timeout_per_write(Some(timeouts.write))
-            .timeout_recv_response(Some(timeouts.answer))
-            .timeout_recv_body(Some(timeouts.ask))
-            .build()
-            .new_agent();
+        let agent = crate::test_mode::agent(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .user_agent("EdgeSlicerRS")
+                .timeout_connect(Some(timeouts.connect))
+                .timeout_per_write(Some(timeouts.write))
+                .timeout_recv_response(Some(timeouts.answer))
+                .timeout_recv_body(Some(timeouts.ask))
+                .build(),
+        );
         let mut why = String::new();
         for _ in 0..TRIES {
             let mut going = Going {

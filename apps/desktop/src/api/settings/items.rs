@@ -57,13 +57,14 @@ pub(crate) mod words {
 }
 
 /// The `scene_edit` operations made here.
-pub(crate) const OPS: [&str; 10] = [
+pub(crate) const OPS: [&str; 11] = [
     "item_set",
     "item_reset",
     "range_add",
     "range_set",
     "range_delete",
     "range_filament",
+    "profile_put",
     "profile_reset",
     "profile_adaptive",
     "profile_smooth",
@@ -905,6 +906,16 @@ pub(crate) fn apply(
                 .and_then(Value::as_u64)
                 .map(|at| at as usize);
             let name = match op {
+                // One between heights given, as an agent's tool asks for it.
+                "range_add" if args.get("min_z").is_some() => {
+                    let (Some(min), Some(max)) = (height(args, "min_z")?, height(args, "max_z")?)
+                    else {
+                        return Err("min_z and max_z go together".into());
+                    };
+                    ranges.push(new_range(min, max, &item.object_own, global));
+                    ranges.sort_by(|a, b| a.min_z.total_cmp(&b.min_z));
+                    "Add Height Range"
+                }
                 "range_add" => match at {
                     // "Height range Modifier" on an object without ranges
                     // (`layers_editing`): 0 to 2 mm.
@@ -1043,6 +1054,26 @@ fn profile_edit(
         }
     };
     let (edit, name) = match op {
+        // The whole of it given, checked by who asks (an agent's tool).
+        "profile_put" => {
+            let profile = args
+                .get("profile")
+                .and_then(Value::as_array)
+                .and_then(|list| list.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>())
+                .ok_or("profile is not a list of numbers")?;
+            let had = (model.objects().iter())
+                .find(|held| held.id() == object)
+                .ok_or_else(|| format!("there is no object {object}"))?
+                .layer_height_profile()
+                .unwrap_or_default();
+            if had == profile {
+                return Ok(None);
+            }
+            let profile = Some(profile).filter(|profile| !profile.is_empty());
+            (model.set_layer_height_profile(bed, object, profile))
+                .map_err(|error| error.to_string())?;
+            return Ok(Some("Variable layer height - Manual edit".into()));
+        }
         "profile_reset" => (ProfileEdit::Reset, "Variable layer height - Reset"),
         "profile_adaptive" => (
             // "Quality / Speed", 0.5 at first (GLCanvas3D.hpp).

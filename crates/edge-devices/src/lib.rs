@@ -2,7 +2,8 @@
 //! engine: what a printer can show and be told on its Device page
 //! ([`device`]), sending to print hosts ([`hosts`]), the Snapmaker account
 //! ([`snapmaker`]), Bambu Lab printers through the UltraNet bridge
-//! ([`ultranet`]) and where passwords are kept ([`secrets`]).
+//! ([`ultranet`]) and where passwords are kept ([`secrets`]). A copy of the
+//! app that an agent drives reaches none of them ([`test_mode`]).
 //!
 //! The desktop app and the phone hub both use it. Nothing here looks for a
 //! printer or speaks to one unless it is asked to.
@@ -12,6 +13,7 @@ pub mod device;
 pub mod hosts;
 pub mod secrets;
 pub mod snapmaker;
+pub mod test_mode;
 pub mod ultranet;
 pub mod web;
 pub mod words;

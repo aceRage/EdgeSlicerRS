@@ -254,7 +254,7 @@ impl Mock {
     /// The launcher a client starts this mock with.
     pub fn launcher(&self) -> Launcher {
         let mock = self.clone();
-        Launcher::Test(Arc::new(move || mock.start()))
+        Launcher::Made(Arc::new(move || mock.start()))
     }
 
     fn start(&self) -> Link {
