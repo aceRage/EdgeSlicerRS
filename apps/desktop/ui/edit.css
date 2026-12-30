@@ -46,6 +46,7 @@
 .edit-grid .unit:has(input:disabled) { color: var(--text-off); background: transparent; }
 .edit-label { color: var(--text-2); }
 /* What a tool without number fields says to do (Lay on face). */
+.edit-hint.warns { color: var(--warn); }
 .edit-hint { margin: 0; max-width: 36ch; color: var(--text-2); font-size: var(--size-label); }
 /* "Align" and "Distribute" under the Move tool's fields (align.js). */
 .align-rows { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line-1); }

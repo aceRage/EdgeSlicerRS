@@ -195,6 +195,7 @@
       if (GL.sculptor) GL.sculptor.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
       if (GL.ears) GL.ears.init(host, this);
+      GL.faceUnder.init(this);
       if (GL.painter) {
         GL.painter.init({
           ...host,
@@ -807,6 +808,7 @@
       if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
       this.tool = tool;
+      GL.faceUnder.drop();
       this.hot = null;
       this.fields.of = '';
       this.refresh();
@@ -1665,7 +1667,7 @@
 
     // The handle at a pixel of the view, or null.
     handleAt(x, y, chosen) {
-      if (this.tool === 'flatten') return this.faceAt(x, y, chosen);
+      if (this.tool === 'flatten') return GL.faceUnder.active() ? GL.faceUnder.at(x, y, chosen) : this.faceAt(x, y, chosen);
       if (this.tool === 'cut') return GL.cutter ? GL.cutter.hover(x, y) : null;
       const frame = this.stage.matrices();
       let [best, least] = [null, GRIP];
@@ -1735,7 +1737,8 @@
       if (handle && handle.kind === 'face') {
         // A face is laid on the bed as the button goes down, as the
         // reference does (GLGizmoFlatten.cpp `on_mouse`); nothing is dragged.
-        this.layOn(chosen.copies[0], handle.face);
+        if (handle.under) attempt(() => GL.faceUnder.lay(chosen.copies[0], x, y));
+        else this.layOn(chosen.copies[0], handle.face);
         return { kind: 'face', cancelled: true, x, y };
       }
       if (handle && chosen.tower) {
@@ -2112,6 +2115,7 @@
     },
 
     drawFaces(frame, chosen) {
+      if (GL.faceUnder.active()) { GL.faceUnder.draw(frame, chosen); return; }
       const faces = this.faces;
       if (!faces || !faces.meshes.length) return;
       const r = this.stage.renderer;
@@ -2171,10 +2175,7 @@
         live = false;
       }
       if (this.tool === 'flatten') {
-        // GLGizmoFlatten.cpp `on_render_input_window`, its convex hull mode.
-        const faces = this.faces && this.faces.list;
-        const hint = !faces ? '…' : faces.length ? t('Click a highlighted face to lay the object on it.') : 'No resting faces found on the convex hull.';
-        this.panel.replaceChildren(GL.panels.head(t('Lay on face')), el('p', { className: 'edit-hint', textContent: hint }));
+        this.panel.replaceChildren(GL.panels.head(t('Lay on face')), ...GL.faceUnder.rows());
         return;
       }
       const m = this.measured(chosen);

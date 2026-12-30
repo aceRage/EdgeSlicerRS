@@ -1132,6 +1132,27 @@ fn a_box_is_laid_on_a_face_and_slices_as_it_then_lies() {
         .find(|face| numbers(&face["normal"]) == [1.0, 0.0, 0.0])
         .unwrap();
 
+    // The same one, pointed at.
+    let reach = &scene["placings"][0]["box"];
+    let (low, high) = (numbers(&reach[0]), numbers(&reach[1]));
+    let at = [high[0] + 50.0, low[1] + 3.0, 3.0];
+    let line = json!({ "copy": copy, "origin": at, "direction": [-1.0, 0.0, 0.0] });
+    let under = ask(&session, "scene_face_at", line.clone())["face"].clone();
+    assert_eq!(numbers(&under["normal"]), [1.0, 0.0, 0.0]);
+    assert_eq!(under["recessed"], false);
+    assert_eq!(under["corners"].as_array().unwrap().len(), 6);
+    // Its shape once is enough.
+    let mut known = line.clone();
+    known["known"] = under["key"].clone();
+    let again = ask(&session, "scene_face_at", known)["face"].clone();
+    assert_eq!(
+        (&again["key"], &again["corners"]),
+        (&under["key"], &Value::Null)
+    );
+    let mut past = line;
+    past["direction"] = json!([1.0, 0.0, 0.0]);
+    assert_eq!(ask(&session, "scene_face_at", past)["face"], Value::Null);
+
     let laid = edit(
         &session,
         json!({ "op": "lay_on_face", "copy": copy, "normal": side["normal"] }),

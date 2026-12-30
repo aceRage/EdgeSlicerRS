@@ -217,7 +217,6 @@ Select none
 In mm. Printers without this value are hidden while a limit is set.
 Not listed, because their profiles could not be read: ${catalogue.unread.join('; ')}
 "${moved.name}" is now on ${moved.to}: ${moved.from} is no longer among the printers added.
-No resting faces found on the convex hull.
 Not followed: with the settings as they are the engine does not read this setting, so changing it changes nothing in the print. It is not followed yet, or is read only when another setting turns it on.
 Followed with a note
 Off: the printer's value for this filament's extruder is used.

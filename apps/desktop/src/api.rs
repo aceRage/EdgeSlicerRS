@@ -148,6 +148,8 @@ pub struct Session {
     image_objects: image_objects::Last,
     /// The features of the meshes "Measure" and "Assemble" looked at last.
     surfaces: measure::Known,
+    /// Which triangles touch which, of the meshes "Lay on face" was over.
+    around: edge_engine::Neighbours,
     /// The same for "Edit".
     looks: shaping::Known,
     /// The part that is being sculpted.
@@ -1395,6 +1397,7 @@ impl Session {
             svg: svg::Last::default(),
             image_objects: image_objects::Last::default(),
             surfaces: measure::Known::default(),
+            around: edge_engine::Neighbours::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
             flats: texture::Known::default(),

@@ -589,8 +589,9 @@ pub(super) const PRICES: &str = "gcode_include_filament_prices";
 /// Painting" follows the support settings ("Simulate Auto Supports": `auto`
 /// or `angle`), whether it shows what hangs over "By layer", what "Spread" is set to
 /// (GLGizmoPainterBase.cpp `save_spread_settings`) and what the Move
-/// tool's "Align" goes by (GizmoObjectManipulation.cpp `save_align_origin`).
-const KEPT_QUIETLY: [&str; 14] = [
+/// tool's "Align" goes by (GizmoObjectManipulation.cpp `save_align_origin`), and which
+/// faces "Lay on face" takes (GLGizmoFlatten.cpp `set_mode`).
+const KEPT_QUIETLY: [&str; 15] = [
     "preview_last_view_type",
     "print_action_last",
     "support_paint_highlight_mode",
@@ -605,6 +606,7 @@ const KEPT_QUIETLY: [&str; 14] = [
     "align_origin_y",
     "align_origin_z",
     "align_anchor_mode",
+    "lay_on_face_mode",
 ];
 
 fn every() -> impl Iterator<Item = &'static Pref> {

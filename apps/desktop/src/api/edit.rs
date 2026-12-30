@@ -41,7 +41,7 @@ mod fit_volume;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 21] = [
+pub(super) const JSON: [&str; 22] = [
     "scale_to_volume",
     "plate_vase_asks",
     "split_asks",
@@ -51,6 +51,7 @@ pub(super) const JSON: [&str; 21] = [
     "undo",
     "redo",
     "scene_faces",
+    "scene_face_at",
     "cut_section",
     "cut_pick",
     "cut_parts",
@@ -2122,6 +2123,7 @@ impl Session {
             "reload_files" => self.reload_files(args),
             "undo" | "redo" => self.step(args, name == "undo"),
             "scene_faces" => self.scene_faces(args),
+            "scene_face_at" => self.scene_face_at(args),
             "split_asks" => self.split_asks(args),
             "plate_vase_asks" => self.plate_vase_asks(args),
             "cut_section" => self.cut_section(args),
@@ -2633,6 +2635,29 @@ impl Session {
             })
             .collect();
         Ok(json!({ "project": stage.id, "copy": copy, "faces": faces }))
+    }
+
+    /// The flat face of a copy under the pointer ("Face under cursor"), by
+    /// a line of sight in the scene: `{ face }`, null or `{ key, normal,
+    /// recessed, corners }` in the object's own coordinates. The corners
+    /// are left out of the face the page has already (`known`, its key).
+    fn scene_face_at(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let copy = whole(args, "copy")?;
+        let (origin, direction) = (numbers(args, "origin")?, numbers(args, "direction")?);
+        let bed = stage.bed();
+        let file = stage
+            .file
+            .ok_or("the project is empty: it has no objects")?;
+        let found = (file.model)
+            .face_under(bed.as_ref(), &self.around, copy, origin, direction)
+            .map_err(|e| e.to_string())?;
+        let face = found.map(|face| {
+            let key = format!("{}-{}", face.part, face.first);
+            let corners = (args["known"] != key).then_some(face.corners);
+            json!({ "key": key, "normal": face.normal, "recessed": face.recessed, "corners": corners })
+        });
+        Ok(json!({ "project": stage.id, "copy": copy, "face": face }))
     }
 
     /// Where a plane cuts a copy's object ("Cut", while the plane is
