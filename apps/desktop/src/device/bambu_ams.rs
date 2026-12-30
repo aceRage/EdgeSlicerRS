@@ -19,7 +19,10 @@
 
 use serde_json::{Value, json};
 
-use super::Confirm;
+use super::{
+    Confirm,
+    bambu_pa::{self, Choice},
+};
 use crate::api::i18n::{fill, tr};
 use crate::ultranet::{
     client::sequence,
@@ -72,6 +75,14 @@ pub enum Order {
         slot: i64,
         /// "RRGGBBAA".
         filament: Option<(Filament, String)>,
+        /// Its "PA Profile", none to leave the one it has.
+        profile: Option<Choice>,
+    },
+    /// The "PA Profile" alone, of a Bambu spool read by its tag.
+    Profile {
+        unit: i64,
+        slot: i64,
+        choice: Choice,
     },
     /// "AMS Dryness Control".
     Dry(super::bambu_drying::Dry),
@@ -101,7 +112,7 @@ impl Allowed {
 
 /// An external spool holder: a rack's, or a printer's with one or two
 /// extruders.
-fn external(m: &Machine, unit: i64) -> bool {
+pub(super) fn external(m: &Machine, unit: i64) -> bool {
     is_holder(unit) && (m.is_rack() || holder_extruder(unit).is_some())
 }
 
@@ -222,15 +233,17 @@ fn cannot_unload(m: &Machine, unit: i64, slot: i64) -> Option<String> {
     }
 }
 
+const TAGGED: &str =
+    "This Bambu spool's colour and type are read from its RFID tag and cannot be changed here.";
+
 /// `AMSMaterialsSetting::enable_confirm_button`, `on_clr_picker`.
 fn cannot_edit(m: &Machine, unit: i64, slot: i64) -> Option<String> {
     let Some(held) = tray(m, unit, slot) else {
         return Some(tr("The printer does not report this slot."));
     };
-    if held.tagged() {
-        return Some(tr(
-            "This Bambu spool's colour and type are read from its RFID tag and cannot be changed here.",
-        ));
+    // Its "PA Profile" can still be chosen.
+    if held.tagged() && !bambu_pa::has(m) {
+        return Some(tr(TAGGED));
     }
     if m.print_status.is_empty() {
         return Some(tr("The printer has not said what it is doing yet."));
@@ -393,6 +406,14 @@ pub fn order(m: &Machine, order: &Order, printer: &str) -> Result<(Confirm, Valu
                 change(m, false, *unit, *slot),
             )
         }
+        Order::Profile { unit, slot, choice } => {
+            refuse(cannot_edit(m, *unit, *slot))?;
+            let line = fill(&tr("%s on %s."), &[&name(m, *unit, *slot), &printer]);
+            (
+                confirm("AMS Materials Setting", vec![line, named(choice)], false),
+                bambu_pa::select(m, *unit, *slot, choice),
+            )
+        }
         Order::Withdraw => {
             refuse(withdraw(m).unwrap_or_else(|| Some(tr(super::NOT_HERE))))?;
             let line = fill(
@@ -411,10 +432,14 @@ pub fn order(m: &Machine, order: &Order, printer: &str) -> Result<(Confirm, Valu
             unit,
             slot,
             filament,
+            profile,
         } => {
             refuse(cannot_edit(m, *unit, *slot))?;
+            if tray(m, *unit, *slot).is_some_and(Tray::tagged) {
+                return Err(tr(TAGGED));
+            }
             let name = name(m, *unit, *slot);
-            let lines = match filament {
+            let mut lines = match filament {
                 None => vec![
                     tr("Are you sure you want to clear the filament information?"),
                     fill(&tr("%s on %s."), &[&name, &printer]),
@@ -444,12 +469,32 @@ pub fn order(m: &Machine, order: &Order, printer: &str) -> Result<(Confirm, Valu
                     f.warning.iter().cloned().chain([set]).collect()
                 }
             };
+            lines.extend(profile.as_ref().map(named));
             (
                 confirm("AMS Materials Setting", lines, false),
                 holds(m, *unit, *slot, filament.as_ref()),
             )
         }
     })
+}
+
+/// "PA Profile: Default", for a question.
+fn named(choice: &Choice) -> String {
+    format!("{}: {}", tr("PA Profile"), choice.name)
+}
+
+/// What is sent after an order's own message: the "PA Profile" of what the
+/// slot has just been said to hold.
+pub fn after(m: &Machine, order: &Order) -> Option<Value> {
+    match order {
+        Order::Holds {
+            unit,
+            slot,
+            profile: Some(choice),
+            ..
+        } => Some(bambu_pa::select(m, *unit, *slot, choice)),
+        _ => None,
+    }
 }
 
 /// An order read from the page's arguments, but what a slot holds, which

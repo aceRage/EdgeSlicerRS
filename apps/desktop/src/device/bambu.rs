@@ -648,7 +648,14 @@ impl Device for Bambu {
             )
         };
         match command {
-            Command::Bambu(order) => self.publish(bambu_ams::order(&m, order, "")?.1),
+            Command::Bambu(order) => {
+                self.publish(bambu_ams::order(&m, order, "")?.1)?;
+                // What a slot holds, then its "PA Profile".
+                match bambu_ams::after(&m, order) {
+                    Some(more) => self.publish(more),
+                    None => Ok(()),
+                }
+            }
             // `command_task_pause`, `_resume`, `_abort`.
             Command::Pause => print("pause"),
             Command::Resume => print("resume"),

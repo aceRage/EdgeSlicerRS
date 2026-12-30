@@ -22,6 +22,7 @@ pub mod bambu;
 pub mod bambu_ams;
 pub mod bambu_drying;
 pub mod bambu_options;
+pub mod bambu_pa;
 pub mod bambu_service;
 pub mod cc2;
 mod cc2_link;

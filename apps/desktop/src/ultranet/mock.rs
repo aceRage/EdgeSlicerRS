@@ -68,6 +68,8 @@ pub struct Setup {
     pub h264: bool,
     /// The first dials it does not answer (it is still off).
     pub unanswered: usize,
+    /// `cali_version` 0, and these flow dynamics results on it.
+    pub profiles: Option<Value>,
 }
 
 /// A PNG's first bytes, as `plate_picture` gives them here.
@@ -155,6 +157,7 @@ impl Default for Setup {
             names_failure: true,
             h264: false,
             unanswered: 0,
+            profiles: None,
         }
     }
 }
@@ -360,6 +363,7 @@ impl Mock {
             "nozzle_diameter": setup.nozzle_diameter.to_string(),
             "nozzle_type": setup.nozzle_type,
             "ams_status": 0,
+            "cali_version": if setup.profiles.is_some() { 0 } else { -1 },
             "hw_switch_state": i64::from(seen.tray_now != "255"),
             "ams": {
                 "ams_exist_bits": if trays.is_empty() { "0" } else { "1" },
@@ -502,6 +506,19 @@ impl Mock {
                     }
                     if changed {
                         self.report(self.full_report());
+                    }
+                    // Flow dynamics results of its own, for a nozzle.
+                    if sent["print"]["command"] == "extrusion_cali_get" {
+                        let results = lock(&self.setup).profiles.clone();
+                        if let Some(results) = results {
+                            self.say(json!({
+                                "command": "extrusion_cali_get", "result": "success", "reason": "",
+                                "nozzle_diameter": sent["print"]["nozzle_diameter"], "filaments": results,
+                            }));
+                        }
+                    }
+                    if sent["print"]["command"] == "extrusion_cali_sel" {
+                        self.say(sent["print"].clone());
                     }
                     let command = sent["print"]["command"]
                         .as_str()

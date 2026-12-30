@@ -21,7 +21,7 @@ use crate::device::{self, Caps, Command, Device};
 use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 10] = [
+pub(super) const JSON: [&str; 11] = [
     "device_info",
     "device_read",
     "device_command",
@@ -31,6 +31,7 @@ pub(super) const JSON: [&str; 10] = [
     "device_files",
     "device_file_delete",
     "device_slot",
+    "device_slot_profiles",
     "device_online",
 ];
 
@@ -243,6 +244,7 @@ impl Session {
             }
             "device_files" => self.device_files(args),
             "device_slot" => self.device_slot(args),
+            "device_slot_profiles" => self.device_slot_profiles(args),
             "device_online" => self.device_online(args),
             "device_file_delete" => self.device_file_delete(args),
             other => Err(format!("there is no call named {other}")),

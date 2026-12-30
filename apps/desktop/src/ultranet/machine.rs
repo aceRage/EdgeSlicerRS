@@ -36,6 +36,9 @@ pub struct Tray {
     /// (AmsTypes.hpp `tray_bit`), where the printer sends one. `exists`
     /// keeps to what its tray says, for what is sent.
     pub present: Option<bool>,
+    /// `cali_idx`: which of the printer's flow dynamics results it is
+    /// printed with, -1 the default.
+    pub cali_idx: Option<i64>,
 }
 
 impl Tray {
@@ -65,6 +68,7 @@ impl Tray {
             .zip(integer(&slot["nozzle_temp_max"]))
             .filter(|(low, high)| *low > 0 && *high > 0);
         self.tag = text(&slot["tag_uid"]).unwrap_or_default();
+        self.cali_idx = integer(&slot["cali_idx"]).or(self.cali_idx);
     }
 
     /// `is_bbl_filament`: a Bambu spool, read by its tag.
@@ -413,6 +417,11 @@ pub struct Machine {
     pub rack_told: bool,
     /// The last answer to `get_auto_nozzle_mapping`, the bridge's or ours.
     pub nozzle_reply: Option<NozzleReply>,
+    /// `cali_version`: 0 or more where the printer keeps flow dynamics
+    /// results of its own.
+    pub cali_version: Option<i64>,
+    /// Those, as it last listed them.
+    pub pa: super::pa_profiles::Profiles,
     /// `tray_now`.
     pub tray_now: String,
     /// `ams_status`, its main part (bits 8-15, `_parse_ams_status`): 0 idle,
@@ -1046,11 +1055,46 @@ impl Machine {
                 });
                 false
             }
+            Some("extrusion_cali_get") => {
+                self.pa.read(print);
+                false
+            }
+            Some("extrusion_cali_sel") => {
+                self.read_profile(print);
+                false
+            }
             _ => false,
         }
     }
 
+    /// The printer's answer to a slot's "PA Profile".
+    fn read_profile(&mut self, p: &Value) {
+        let (Some(number), Some(index)) = (integer(&p["tray_id"]), integer(&p["cali_idx"])) else {
+            return;
+        };
+        let place = self.ams.iter().enumerate().find_map(|(at, ams)| {
+            let of = |tray: &Tray| self.number(&ams.id, &tray.id) == number;
+            Some((at, ams.trays.iter().position(of)?))
+        });
+        let holder = self
+            .holders
+            .iter()
+            .position(|tray| tray.id == number.to_string());
+        let tray = match (place, holder) {
+            (_, Some(at)) => self.holders.get_mut(at),
+            (Some((ams, tray)), _) => self.ams[ams].trays.get_mut(tray),
+            _ if number == 254 => self.external.as_mut(),
+            _ => None,
+        };
+        if let Some(tray) = tray {
+            tray.cali_idx = Some(index);
+        }
+    }
+
     fn read_status(&mut self, p: &Value) {
+        if let Some(v) = integer(&p["cali_version"]) {
+            self.cali_version = Some(v);
+        }
         if let Some(v) = integer(&p["mc_percent"]) {
             self.percent = Some(v);
         }

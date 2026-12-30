@@ -982,6 +982,19 @@ $('switches-close').addEventListener('click', () => $('switches-dialog').close()
 $('dv-ams-settings').addEventListener('click', () => openSwitches('ams'));
 $('dv-print-options').addEventListener('click', () => openSwitches('print'));
 
+// The printer's flow dynamics results for a slot: asked for, then waited
+// for while `wanted`, ten seconds at most.
+async function slotProfiles(at, wanted) {
+  let answer = await call('device_slot_profiles', at);
+  for (let tries = 0; !answer.profiles && tries < 25; tries += 1) {
+    await new Promise((resolve) => { setTimeout(resolve, 400); });
+    if (!wanted()) return null;
+    answer = await call('device_slot_profiles', { ...at, after: answer.after });
+  }
+  if (!answer.profiles) throw new Error(t('The printer did not list its profiles. The slot keeps the one it has.'));
+  return answer;
+}
+
 // "AMS Materials Setting": the filaments made for the printer, a colour;
 // the nozzle temperatures are the preset's, shown as in the reference.
 async function editSlot(slot) {
@@ -1005,10 +1018,41 @@ async function editSlot(slot) {
     swatch.addEventListener('click', () => { $('slot-color').value = color; });
     return swatch;
   }));
+  // A Bambu spool with a tag: what it is stands, only its profile is chosen.
+  if (held.tagged && !select.value) select.replaceChildren(new Option(held.type, held.filament));
+  select.disabled = Boolean(held.tagged);
+  $('slot-color').disabled = Boolean(held.tagged);
+  $('slot-colors').hidden = Boolean(held.tagged);
+  if (held.tagged) $('slot-reset').hidden = true;
+  // "PA Profile": the printer's own results for the filament chosen, once it
+  // has listed them (AMSMaterialsSetting.cpp `on_select_filament`).
+  const own = $('slot-profile');
+  const note = $('slot-profile-note');
+  let results = null;
+  const factor = () => {
+    const one = results && results.profiles.find((profile) => profile.index === Number(own.value));
+    note.textContent = one ? `${t('Factor K')}: ${one.k.toFixed(3)}` : '';
+    note.hidden = !one;
+  };
+  const profiles = () => {
+    if (!results) return;
+    const fitting = results.profiles.filter((one) => one.filament === select.value);
+    own.replaceChildren(new Option(t('Default'), '-1'), ...fitting.map((one) => new Option(one.name, String(one.index))));
+    own.value = fitting.some((one) => one.index === results.chosen) ? String(results.chosen) : '-1';
+    own.disabled = false;
+    factor();
+  };
+  own.onchange = factor;
+  $('slot-profile-row').hidden = !held.profiles;
+  note.hidden = !held.profiles;
+  own.disabled = true;
+  own.replaceChildren();
+  note.textContent = t('Asking the printer for its profiles...');
   const range = () => {
     const one = held.filaments.find((filament) => filament.id === select.value);
     $('slot-range').textContent = one ? `${t('Nozzle')}: ${one.low} - ${one.high} °C` : '';
-    $('slot-ok').disabled = !one;
+    $('slot-ok').disabled = held.tagged ? !results : !one;
+    profiles();
   };
   select.onchange = range;
   range();
@@ -1017,9 +1061,21 @@ async function editSlot(slot) {
     reset = true;
     $('slot-dialog').close('ok');
   };
-  if (!await modal($('slot-dialog'))) return;
+  const shown = modal($('slot-dialog'));
+  let open = true;
+  shown.finally(() => { open = false; });
+  if (held.profiles) {
+    slotProfiles({ ...on, ...at }, () => open).then((found) => {
+      if (!open) return;
+      results = found;
+      range();
+    }, (error) => {
+      if (open) note.textContent = error.message;
+    });
+  }
+  if (!await shown) return;
   if (reset) await deviceCommand({ action: 'holds', ...at });
-  else await deviceCommand({ action: 'holds', ...at, filament: select.value, color: $('slot-color').value }, { confirmed: true, on });
+  else await deviceCommand({ action: 'holds', ...at, filament: select.value, color: $('slot-color').value, ...(results ? { profile: Number(own.value) } : {}) }, { confirmed: true, on });
 }
 
 for (const [id, action] of [['dv-load', 'load'], ['dv-unload', 'unload']]) {

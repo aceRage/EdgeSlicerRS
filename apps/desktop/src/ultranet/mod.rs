@@ -14,6 +14,7 @@ pub mod mapping;
 #[cfg(test)]
 pub mod mock;
 pub mod nearby;
+pub mod pa_profiles;
 pub mod printers;
 pub mod rack_request;
 #[cfg(test)]
