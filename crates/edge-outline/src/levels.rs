@@ -7,6 +7,8 @@
 //! The drawing in a project can be anyone's: numbers out of range are
 //! brought into it, and one that makes no sense is no trace.
 
+pub use edge_svg::dxf;
+
 use edge_geom::{Coord, ExPolygon, Point2, UNITS_PER_MM};
 use serde_json::{Value, json};
 
@@ -182,6 +184,12 @@ pub struct Kept {
     pub size: [f64; 2],
     /// A small copy of it, a PNG; empty where there is none.
     pub picture: Vec<u8>,
+}
+
+/// Whether a drawing says that it is a level, by its first words alone.
+pub fn is_level(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(1024)];
+    (head.windows(BEGIN.len())).any(|at| at == BEGIN.as_bytes())
 }
 
 /// Whether a word can name a trace: one that goes into an entry's name.

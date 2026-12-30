@@ -423,6 +423,7 @@ dependencies = [
  "edge-measure",
  "edge-medial",
  "edge-mesh",
+ "edge-outline",
  "edge-paint",
  "edge-perimeter",
  "edge-sculpt",
