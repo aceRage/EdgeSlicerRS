@@ -58,6 +58,20 @@ impl<R: Read + Seek> Package<R> {
         Ok(Some(bytes))
     }
 
+    /// An entry's bytes, by its exact name, where it is one that a project
+    /// does without: none also for one of more than `most` bytes, or that
+    /// cannot be unpacked.
+    pub fn optional(&mut self, name: &str, most: u64) -> Option<Vec<u8>> {
+        let index = self.archive.index_for_name(name)?;
+        let file = self.archive.by_index(index).ok()?;
+        if file.is_dir() || file.size() > most {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(most + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= most).then_some(bytes)
+    }
+
     /// The text of a part, or `None` when the package has no such part.
     /// Part names are compared without regard to case, as the packaging
     /// convention requires, and a leading slash is optional.

@@ -235,6 +235,7 @@ fn presets_inside_are_converted_and_named_for_bambu() {
 fn this_apps_own_entries_are_left_out() {
     assert!(left_out("Metadata/cad_bodies/body_1.bin"));
     assert!(left_out("Metadata/edgeslicer_height_patterns.json"));
+    assert!(left_out("Metadata/edgeslicer_image_objects.json"));
     assert!(left_out("Metadata/showcase/scenes.json"));
     assert!(!left_out("Metadata/cut_information.xml"));
 }

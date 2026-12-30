@@ -150,7 +150,7 @@ pub use clearances::{Clearance, Clearances, Room};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::plate_gcodes;
-pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
+pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, ImageRecipe, Source, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, EmbossBend, InsidePreset,
     InsideUnread, LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, PreciseSeam,
@@ -211,11 +211,11 @@ pub use model::{
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutStanding, CutThickness,
     DrawnCut, EAR_RADIUS, FILL_CAP, FIRST_LATER_LAYER, FaceHit, FillLayout, FillOptions, FillPlan,
-    FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
-    MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
-    ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
-    Reloaded, Saved, Saving, Shape, Sprayed, Standing, Stands, connector_mesh, open_edges,
-    own_settings, primitive_size, project_settings,
+    FlushBasis, Groove, ImageObject, ImageObjectPart, LAST_LAYER, LONGEST_PLATE_NAME,
+    LayerSequence, Look, MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject,
+    ModelPlate, NEXT_COLOURS, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES,
+    PlateSettings, PlateStamp, Prepared, Reach, Reloaded, Saved, Saving, Shape, Sprayed, Standing,
+    Stands, connector_mesh, open_edges, own_settings, primitive_size, project_settings,
 };
 pub use model::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,

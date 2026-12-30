@@ -38,6 +38,7 @@ edge-slice = { path = "crates/edge-slice" }
 edge-step = { path = "crates/edge-step" }
 edge-support = { path = "crates/edge-support" }
 edge-measure = { path = "crates/edge-measure" }
+edge-outline = { path = "crates/edge-outline" }
 edge-sculpt = { path = "crates/edge-sculpt" }
 edge-svg = { path = "crates/edge-svg" }
 edge-template = { path = "crates/edge-template" }
@@ -60,6 +61,9 @@ clap = { version = "4", features = ["derive", "env"] }
 clipper2-rs = "0.3"
 # The packing of PNG pictures and their sums; `zip` brings the same one.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# PNG pictures from anywhere, read and written (`edge-outline`). The desktop
+# app's window library brings the same one.
+png = "0.18"
 quick-xml = "0.42"
 rayon = "1"
 rustc-hash = "2"
@@ -71,6 +75,10 @@ thiserror = "2"
 # Only `std` (it needs `std` or a float crate); no layout, variations or
 # glyph names.
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
+# JPEG pictures from anywhere, read (`edge-outline`). Without its `x86` and
+# `neon` features: no `unsafe` vector code on untrusted bytes, and the same
+# pixels on every machine.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]

@@ -11,6 +11,9 @@
 //! it there, so the writer writes what is set as it writes what was read,
 //! and a slice reads it as it reads a file's.
 
+use std::sync::Arc;
+
+use crate::ImageRecipe;
 use crate::height_pattern::HeightPattern;
 use crate::kept::{Entry, LayerRange, ObjectKept, PartKept};
 
@@ -87,6 +90,29 @@ impl ObjectKept {
         ObjectKept {
             height_patterns: patterns,
             ..self.clone()
+        }
+    }
+
+    /// What "Image to object..." made the object from.
+    pub fn image_recipe(&self) -> Option<&Arc<ImageRecipe>> {
+        self.image_recipe.as_ref()
+    }
+
+    /// The object as one that "Image to object..." made, or not.
+    pub fn with_image_recipe(&self, recipe: Option<Arc<ImageRecipe>>) -> ObjectKept {
+        ObjectKept {
+            image_recipe: recipe,
+            ..self.clone()
+        }
+    }
+
+    /// What an object made anew in this one's place has of it: the
+    /// settings set for it alone. What goes by a height, a layer or a
+    /// place in the file is left behind.
+    pub fn remade(&self) -> ObjectKept {
+        ObjectKept {
+            entries: self.entries.clone(),
+            ..ObjectKept::default()
         }
     }
 

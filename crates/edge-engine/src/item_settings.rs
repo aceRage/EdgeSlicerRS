@@ -11,7 +11,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use edge_3mf::{HeightPattern, LayerRange, ObjectKept, PartKept, PartKind};
+use edge_3mf::{HeightPattern, ImageRecipe, LayerRange, ObjectKept, PartKept, PartKind};
 
 use super::{Model, ModelObject, Shape, refused};
 use crate::{Bed, Failure};
@@ -50,6 +50,11 @@ impl ModelObject {
             .as_deref()
             .map(ObjectKept::height_patterns)
             .unwrap_or_default()
+    }
+
+    /// What "Image to object..." made the object from.
+    pub fn image_recipe(&self) -> Option<&Arc<ImageRecipe>> {
+        self.kept.as_deref()?.image_recipe()
     }
 }
 

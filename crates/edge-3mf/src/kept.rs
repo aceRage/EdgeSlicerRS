@@ -20,6 +20,7 @@ use quick_xml::{Reader, events::Event};
 use edge_config::{Settings, Value};
 use edge_mesh::airbrush::Field;
 
+use crate::ImageRecipe;
 use crate::height_pattern::HeightPattern;
 use crate::model_settings::ByComponent;
 use crate::print_history::PRINT_HISTORY;
@@ -159,6 +160,9 @@ pub struct ObjectKept {
     pub(crate) layer_ranges: Option<String>,
     /// Its records of `Metadata/edgeslicer_height_patterns.json`.
     pub(crate) height_patterns: Vec<HeightPattern>,
+    /// What "Image to object..." made it from
+    /// (`Metadata/edgeslicer_image_objects.json`).
+    pub(crate) image_recipe: Option<Arc<ImageRecipe>>,
     /// Its line of `Metadata/brim_ear_points.txt`, after the `|`.
     pub(crate) brim_points: Option<String>,
     /// Inside its `<object>` of `Metadata/cut_information.xml`.
@@ -1145,7 +1149,9 @@ impl ObjectKept {
     /// file (it is a new object, so what goes by place is not its), its cut
     /// information (a plain cut's halves are not cut objects to the
     /// reference: GLGizmoCut.cpp sets `InvalidateCutInfo` for them), nor
-    /// where its copies stood in the assembly view or their labels.
+    /// where its copies stood in the assembly view or their labels. Nor the
+    /// picture it was made from, which the reference leaves on a half: made
+    /// again, the half would be the whole.
     pub fn cut_half(&self) -> ObjectKept {
         ObjectKept {
             index: 0,
@@ -1155,6 +1161,7 @@ impl ObjectKept {
             recipe: None,
             recipe_element: None,
             cut_id: None,
+            image_recipe: None,
             ..self.clone()
         }
     }
@@ -1984,6 +1991,7 @@ pub(crate) struct ByPlace {
     pub layer_heights: BTreeMap<usize, String>,
     pub layer_ranges: BTreeMap<usize, String>,
     pub height_patterns: BTreeMap<usize, Vec<HeightPattern>>,
+    pub image_recipes: BTreeMap<usize, ImageRecipe>,
     pub brim_points: BTreeMap<usize, String>,
     pub brim_version: Option<String>,
     pub cut: BTreeMap<usize, String>,
@@ -1992,6 +2000,10 @@ pub(crate) struct ByPlace {
 pub(crate) const LAYER_HEIGHTS: &str = "Metadata/layer_heights_profile.txt";
 pub(crate) const LAYER_RANGES: &str = "Metadata/layer_config_ranges.xml";
 pub(crate) const HEIGHT_PATTERNS: &str = "Metadata/edgeslicer_height_patterns.json";
+pub(crate) const IMAGE_OBJECTS: &str = "Metadata/edgeslicer_image_objects.json";
+/// The most of it that is read (bbs_3mf.cpp
+/// `_extract_image_objects_from_archive`).
+pub(crate) const MAX_IMAGE_OBJECTS: u64 = 256 << 20;
 pub(crate) const BRIM_POINTS: &str = "Metadata/brim_ear_points.txt";
 pub(crate) const CUT_INFORMATION: &str = "Metadata/cut_information.xml";
 pub(crate) const CUSTOM_GCODE: &str = "Metadata/custom_gcode_per_layer.xml";
@@ -2046,7 +2058,7 @@ pub(crate) fn role(name: &str, models: &[String]) -> Role {
     {
         return Role::Written;
     }
-    const WRITTEN: [&str; 12] = [
+    const WRITTEN: [&str; 13] = [
         "[content_types].xml",
         "_rels/.rels",
         "3d/3dmodel.model",
@@ -2057,6 +2069,7 @@ pub(crate) fn role(name: &str, models: &[String]) -> Role {
         "metadata/layer_heights_profile.txt",
         "metadata/layer_config_ranges.xml",
         "metadata/edgeslicer_height_patterns.json",
+        "metadata/edgeslicer_image_objects.json",
         "metadata/brim_ear_points.txt",
         "metadata/cut_information.xml",
     ];
