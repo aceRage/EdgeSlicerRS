@@ -3124,9 +3124,9 @@ struct State {
     width: f64,
     /// The height last said in the file (`Settings::own_heights`).
     height_tag: f64,
-    /// Whether the prime tower said it: the print's next line says its own
-    /// again where that is another (GCode.cpp `_extrude`,
-    /// `m_last_height`).
+    /// Whether the prime tower said one since the layer began: from there
+    /// on each line whose own is another says it, a bridge's first and
+    /// what follows that (GCode.cpp `_extrude`, `m_last_height`).
     height_of_tower: bool,
     /// The top last said at a layer change (GCode.cpp `m_last_layer_z`).
     layer_top: f64,
@@ -10656,7 +10656,6 @@ impl<'a> Writer<'a> {
             };
             writeln!(self.out, "{tag}{}", stream_double(flow.height))?;
             self.state.height_tag = flow.height;
-            self.state.height_of_tower = false;
         }
         // The reference does not mark the prime tower's lines as lines.
         if !matches!(role, Role::PrimeTower | Role::PrimeLine) {
