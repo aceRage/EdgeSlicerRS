@@ -3294,10 +3294,15 @@ Known gap: typed settings (values are text until a stage needs them).
     the tower over what it primes, and the change G-code flushes only what
     the tower could not take; the A1's and H2S's firmware flushes by the
     volumes in the file as well, so they are written as zeros there and kept
-    beside them. Not done, each said in a note where set: Edge's own
-    tower interface options on this tower (`wipe_tower_interface_*`, and
-    `wipe_tower_run_in_trigger`); Bambu Studio's
-    (`enable_tower_interface_features`) are followed where they act. A
+    beside them. Edge's own tower interface options act on this tower as
+    on the other (since 2026-12-30: `wipe_tower_interface_temp`, `_run_in`,
+    `_extra_prime`; WipeTower.cpp `interface_before_wipe`), a run-in after
+    every nozzle change too (`wipe_tower_run_in_trigger` at
+    `nozzle_change`), with the room for it left in the brim and the wall.
+    Where Bambu Studio's (`enable_tower_interface_features`) are on, as in
+    the H2 profiles, those act instead, as in the reference. The nozzle is
+    waited for wherever it has to heat up; the reference does not wait
+    after `enable_tower_interface_cooldown_during_tower`. A
     plain (rectangle) wall is laid at the tower's wall speed, as the
     reference does at the pin (WipeTower.cpp `print_outer_wall`;
     before it, it wrote the wall with no speed, at whatever the change
