@@ -3013,6 +3013,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     together.add((*number, None), laying, &tops, &thick);
                 }
             }
+            let indented = crate::mix_indent::asked(settings)?;
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
@@ -3076,6 +3077,10 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     let refitted = !least.is_empty()
                         && edge_paint::refit(&outlines, &mut shares, least, same, &beside)
                             .map_err(|e| e.to_string())?;
+                    if let Some(by) = indented {
+                        crate::mix_indent::apply(&mixed, by, &outlines, &mut shares)
+                            .map_err(|e| e.to_string())?;
+                    }
                     for (layer, shares) in
                         shares.iter().enumerate().filter(|_| !two_sized.is_empty())
                     {

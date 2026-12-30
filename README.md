@@ -1516,9 +1516,10 @@ Working:
   laid, where the reference takes it from the number of the object's layer
   and so moves the other one's layers of paint and gradients in as well; it
   leaves no gap where the mix meets the rest of the object; and it is not used
-  where a layer holds each filament of the mix. Not done yet, and said in a
-  note: surface indentation, which neither program has a control for. The
-  desktop app lists them under the loaded filaments,
+  where a layer holds each filament of the mix. What is painted in one is
+  drawn in, or spread out below 0, by `mixed_filament_surface_indentation`
+  (`mix_indent.rs`, since 2026-12-30; neither program has a control for it).
+  The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
