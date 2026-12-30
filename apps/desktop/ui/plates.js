@@ -130,6 +130,7 @@
         [t('Add Primitive'), null, { items: window.Shapes.items(shape, disabled).concat([null, ...edit.drawings('part', null)]) }],
         [t('Add Handy models'), null, { items: window.Shapes.handy(handy, disabled) }],
         [t('Add Models'), () => edit.add(), { disabled }],
+        [`${t('Image to object')}...`, () => window.ImageObject.add(id), { disabled, title: t('Make a printable object from the outline of a PNG or JPG image: a cookie cutter, a box with a lid or a clicker') }],
       ];
     },
 

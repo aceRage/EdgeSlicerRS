@@ -194,6 +194,7 @@ fn number(args: &Value, key: &str) -> Option<f64> {
 }
 
 mod add;
+pub(super) use add::nearest;
 
 impl Session {
     pub(super) fn svg_json(&self, name: &str, args: &Value) -> Result<Value, String> {

@@ -142,6 +142,19 @@ fn pick(
             .set_title("Choose SVG file for emboss:")
             .add_filter("SVG files", &["svg"])
             .blocking_pick_file(),
+        "image" => {
+            let was = suggested.map(std::path::PathBuf::from);
+            let mut dialog = dialog
+                .set_title("Choose an image")
+                .add_filter("Images", &["png", "jpg", "jpeg"]);
+            if let Some(dir) = (was.as_deref())
+                .and_then(std::path::Path::parent)
+                .filter(|dir| dir.is_dir())
+            {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog.blocking_pick_file()
+        }
         "svg_save" => dialog
             .set_title("Save SVG file")
             .add_filter("SVG files", &["svg"])

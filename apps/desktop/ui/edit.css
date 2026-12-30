@@ -582,3 +582,51 @@ dialog label.svg-field[hidden] { display: none; }
 .fill-image-preview.empty { opacity: 0.35; }
 .fill-image-filaments .swatch { width: 14px; height: 14px; }
 .fill-image-filaments { display: flex; flex-direction: column; gap: var(--space-1); max-height: 160px; overflow-y: auto; }
+
+/* "Image to object..." (image-object.js): its settings on the left, the picture and what is made of it on the right. */
+.image-object { width: min(860px, calc(100vw - 32px)); height: min(720px, calc(100vh - 32px)); }
+.image-object[open] { display: flex; flex-direction: column; }
+.io-body { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 340px); gap: var(--space-4); min-height: 0; }
+.io-fields { overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-2); padding-right: var(--space-2); }
+.io-fields section { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--line-1); }
+.io-fields section[hidden], .io-field[hidden], .io-fields .tick[hidden] { display: none; }
+.io-fields h3 { margin: 0; font-size: var(--size-label); }
+.io-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 210px); align-items: center; gap: var(--space-2); min-height: var(--control-s); }
+.io-field > span:first-child { display: flex; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--size-label); }
+.io-field .unit { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.io-field .unit input { flex: 1; min-width: 0; }
+.io-field .unit > span { flex: none; width: 20px; color: var(--text-2); font-size: var(--size-label); }
+.io-image, .io-threshold, .io-with-tick { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.io-with-tick .unit { flex: 1; }
+.io-image button { flex: none; }
+.io-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.io-threshold input[type="range"] { flex: 1; min-width: 0; }
+.io-threshold output { width: 24px; text-align: right; font-variant-numeric: tabular-nums; }
+.io-colours { display: flex; flex-direction: column; gap: var(--space-2); }
+.io-colours .swatch { flex: none; width: 14px; height: 14px; }
+.io-shown { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0; overflow-y: auto; }
+.io-source { flex: none; display: grid; place-items: center; height: 120px; border-radius: var(--radius-m); background: var(--surface-well); }
+.io-source img { max-width: 100%; max-height: 112px; }
+.io-views { flex: none; display: flex; gap: var(--space-1); }
+.io-views button { flex: 1; min-width: 0; }
+.io-well { flex: 1 1 200px; min-height: 160px; position: relative; border-radius: var(--radius-m); background: var(--surface-well); }
+.io-well > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.io-well canvas { cursor: grab; touch-action: none; }
+.io-well canvas:active { cursor: grabbing; }
+.io-well.empty > * { visibility: hidden; }
+.io-above svg { width: 100%; height: 100%; }
+.io-turn { flex: none; display: flex; align-items: center; gap: var(--space-2); }
+.io-turn[hidden] { display: none; }
+.io-turn input { flex: 1; }
+.io-info, .io-warning { flex: none; margin: 0; white-space: pre-line; font-size: var(--size-label); }
+.io-info { color: var(--text-2); }
+.io-warning { color: var(--danger); }
+.io-is-handle { fill: #8fb3e8; }
+.io-is-blade { fill: #1f3f7a; }
+.io-is-body { fill: #b8c4d6; }
+.io-is-under { fill: #000; fill-opacity: 0.25; }
+.io-is-socket { fill: #000; fill-opacity: 0.35; }
+.io-is-wrong { fill: #e03030; fill-opacity: 0.8; }
+.io-is-post { fill: #fff; fill-opacity: 0.9; }
+.io-is-removed { fill: #e03030; }
+.image-object.working .io-body { opacity: 0.6; pointer-events: none; }
