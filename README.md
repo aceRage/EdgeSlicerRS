@@ -2429,8 +2429,9 @@ Known gap: typed settings (values are text until a stage needs them).
     onto the line (GCode.cpp `height_slowdown_limits`). Bambu Lab's
     printers are not told the jerk.
   - Cooling: a layer shorter than `slow_down_layer_time`, timed with
-    acceleration, is laid out again with its fastest lines slowed, down
-    to `slow_down_min_speed` (one of supports alone by itself, where the
+    acceleration from where the layer before ended (the way to a
+    timelapse's photo and back counts), is laid out again with its fastest
+    lines slowed, down to `slow_down_min_speed` (one of supports alone by itself, where the
     reference counts it with the next); the part
     fan follows layer time. On a layer of several filaments each has its
     own time, slowest speed and `dont_slow_down_outer_wall`: all are
@@ -4363,12 +4364,15 @@ nozzle's `max_layer_height` set to the finer's it does as this does, and the
 plastic is the same). Nor does the larger nozzle, where it prints an object's
 first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
-done: Bambu Lab's prime tower in slabs for a TPU filament, under a smooth
-timelapse or with "No sparse layers" (every other tower, a U1's among them,
-stands on the layers that print and is the reference's to 0.1 mm of filament
-on five plates), a rotation template for the fill, Z contouring, ironing and
+done: Bambu Lab's prime tower in slabs for a TPU filament (every other tower,
+a U1's among them, stands on the layers that print and is the reference's to
+0.1 mm of filament on five plates), a rotation template for the fill, Z contouring, ironing and
 counterbore bridging. Refused
 there too: what else `nozzle_process.rs` and `rack.rs` list.
+Under a smooth timelapse, and with "No sparse layers", the parts are laid in
+slabs and Bambu Lab's tower is not: as in the reference each nozzle lays the
+plate's layers there, at its own width, and that they are thin for the larger
+is said.
 The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's

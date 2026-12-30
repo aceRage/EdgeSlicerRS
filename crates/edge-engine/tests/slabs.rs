@@ -692,6 +692,113 @@ fn a_tower_is_moved_before_the_first_layer_is_raised() {
     assert_eq!(placed(1), placed(2));
 }
 
+/// After the tower a line says its own height again, and after a bridge that
+/// is the first of them so does the next: what the file gives for the height
+/// and width of each fits its plastic.
+#[test]
+fn lines_after_a_bambu_tower_say_their_own_height() {
+    let dir = tempfile::tempdir().unwrap();
+    // A low block and a tall one for each nozzle: the top of the low one is
+    // bridged while the tall one's walls and fill go on.
+    let soup = [140.0, 170.0].into_iter().flat_map(|x| {
+        [(120.0, 3.0), (150.0, 6.0)]
+            .into_iter()
+            .flat_map(move |(y, tall)| cuboid([x, y, 0.0], [x + 20.0, y + 20.0, tall]))
+    });
+    let path = dir.path().join("steps.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut blocks = Model::open(&path).unwrap();
+    let object = blocks.objects()[0].id();
+    blocks.split_to_objects(None, object).unwrap();
+    let ids: Vec<u64> = (blocks.objects().iter())
+        .map(|object| object.id())
+        .collect();
+    assert_eq!(ids.len(), 4);
+    for (at, id) in ids.into_iter().enumerate() {
+        blocks.set_filament(None, id, at / 2 + 1).unwrap();
+    }
+    // Each nozzle lays every layer: no line is thicker than it but a bridge.
+    let set = r#"{"layer_height": "0.3", "enable_prime_tower": "1"}"#;
+    let text = sliced(&blocks, set).unwrap();
+    let number = |text: &str| text.trim().parse::<f64>().unwrap();
+    let filament = std::f64::consts::PI * 0.25 * 1.75 * 1.75;
+    let (mut feature, mut height, mut width) = ("", 0.0, 0.0);
+    let (mut at, mut looked, mut tower) = ([0.0, 0.0], 0, false);
+    for line in text.lines() {
+        if let Some(kind) = line.strip_prefix("; FEATURE: ") {
+            feature = kind;
+            tower |= kind == "Prime tower";
+        } else if let Some(own) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = number(own);
+        } else if let Some(own) = line.strip_prefix("; LINE_WIDTH: ") {
+            width = number(own);
+        } else if line.starts_with("G1 ") {
+            let word =
+                |axis| (line.split(' ')).find_map(|word| word.strip_prefix(axis).map(number));
+            let to = [word('X').unwrap_or(at[0]), word('Y').unwrap_or(at[1])];
+            let length = (to[0] - at[0]).hypot(to[1] - at[1]);
+            at = to;
+            let solid = [
+                "Outer wall",
+                "Inner wall",
+                "Sparse infill",
+                "Internal solid infill",
+            ];
+            let fed = word('E').unwrap_or(0.0);
+            if !tower || !solid.contains(&feature) || fed <= 0.0 || length < 3.0 {
+                continue;
+            }
+            let said = height * (width - height * (1.0 - 0.25 * std::f64::consts::PI));
+            let share = fed * filament / length / said;
+            assert!(
+                (0.6..1.5).contains(&share),
+                "{share}: {feature}, {height}, {width}"
+            );
+            looked += 1;
+        }
+    }
+    assert!(looked > 1000, "{looked}");
+}
+
+/// Under a smooth timelapse, and with "No sparse layers", the parts are laid
+/// in slabs and the tower is not: each nozzle lays the plate's layers there,
+/// which is said. What is printed after a
+/// visit says its own height again.
+#[test]
+fn a_tower_on_every_layer_stands_beside_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let apart = two_blocks(dir.path(), 2.2, true);
+    for more in [
+        r#""timelapse_type": "1""#,
+        r#""wipe_tower_no_sparse_layers": "1""#,
+    ] {
+        let set = format!("{{{THIN_WITH_TOWER}, {more}}}");
+        let (text, remarks, notes) = said(&apart, 2, &set).unwrap();
+        let weak = "The prime tower prints every filament at the layer height";
+        let mut all = remarks.iter().chain(&notes);
+        assert!(all.any(|note| note.contains(weak)), "{more}: {notes:?}");
+        // No slab of the tower: 0.2 mm is what a bridge over its grid is.
+        let lines = tower_lines(&text);
+        for tool in [0, 1] {
+            let own: Vec<_> = lines.iter().filter(|line| line.0 == tool).collect();
+            assert!(!own.is_empty(), "{more}, {tool}");
+            for (_, z, height, _) in own {
+                assert!(*height < 0.2 + 1e-6, "{more}, {tool}: {height} at {z}");
+            }
+        }
+        // The parts' slabs, by the height the file gives their outer walls.
+        let coarse = laid(&text, 0);
+        assert!(coarse.len() > 4, "{more}: {coarse:?}");
+        for (z, height, ..) in coarse.iter().skip(1) {
+            assert!((height - 0.2).abs() < 1e-6, "{more}: {height} at {z}");
+        }
+        for (z, height, ..) in laid(&text, 1) {
+            assert!((height - 0.1).abs() < 1e-6, "{more}: {height} at {z}");
+        }
+    }
+}
+
 #[test]
 fn what_is_not_done_with_slabs_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -703,17 +810,11 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
             "{set}: {said}"
         );
     };
-    for (more, why) in [
-        (
-            r#""filament_type": ["PLA", "TPU"]"#,
-            "prime tower for a TPU",
-        ),
-        (r#""timelapse_type": "1""#, "prime tower under a smooth"),
-        (r#""wipe_tower_no_sparse_layers": "1""#, "No sparse layers"),
-    ] {
-        let set = format!("{{{THIN_WITH_TOWER}, {more}}}");
-        refused(&apart, &set, why);
-    }
+    refused(
+        &apart,
+        &format!(r#"{{{THIN_WITH_TOWER}, "filament_type": ["PLA", "TPU"]}}"#),
+        "prime tower for a TPU",
+    );
     refused(
         &apart,
         r#"{"sparse_infill_rotate_template": "0,30"}"#,

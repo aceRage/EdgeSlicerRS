@@ -3124,6 +3124,10 @@ struct State {
     width: f64,
     /// The height last said in the file (`Settings::own_heights`).
     height_tag: f64,
+    /// Whether the prime tower said one since the layer began: from there
+    /// on each line whose own is another says it, a bridge's first and
+    /// what follows that (GCode.cpp `_extrude`, `m_last_height`).
+    height_of_tower: bool,
     /// The top last said at a layer change (GCode.cpp `m_last_layer_z`).
     layer_top: f64,
     summary: Summary,
@@ -5377,6 +5381,14 @@ impl<'a> Writer<'a> {
         let s = self.settings;
         let layer = &parts[0];
         let (top, mut height) = layer.reported();
+        // Where the nozzle is before anything of the layer: its text is
+        // timed from there, the way to a photo taken ahead of its lines too
+        // (CoolingBuffer.cpp `m_current_pos`).
+        let start = clock::Start {
+            tool: self.state.tool,
+            at: self.starts_at(&self.state),
+            feedrate: self.state.feedrate.abs(),
+        };
         self.begin_pass(parts)?;
         // What lies between it and the layer before: more than its own
         // height over layers that were laid with it as a slab.
@@ -5407,6 +5419,7 @@ impl<'a> Writer<'a> {
             )?;
         }
         self.state.height_tag = height;
+        self.state.height_of_tower = false;
         // Counted from 0, before the change as after it (GCode.cpp
         // `change_layer`: `m_layer_index + 1` before that goes up from -1).
         self.variables.set("layer_num", Value::Int(index as i64));
@@ -5725,11 +5738,6 @@ impl<'a> Writer<'a> {
                 Some((number, count)) => number + 1 == count,
                 None => index + 1 == self.layer_count,
             };
-        let start = clock::Start {
-            tool: before.0.tool,
-            at: self.starts_at(&before.0),
-            feedrate: before.0.feedrate.abs(),
-        };
         let all = self.all;
         let tools = fans::Tools {
             first: start.tool,
@@ -10641,7 +10649,9 @@ impl<'a> Writer<'a> {
             self.width_tag(flow.width)?;
             self.state.width = flow.width;
         }
-        if (s.own_heights || s.line_heights) && (self.state.height_tag - flow.height).abs() > 1e-4 {
+        if (s.own_heights || s.line_heights || self.state.height_of_tower)
+            && (self.state.height_tag - flow.height).abs() > 1e-4
+        {
             let tag = if s.bambu {
                 "; LAYER_HEIGHT: "
             } else {
