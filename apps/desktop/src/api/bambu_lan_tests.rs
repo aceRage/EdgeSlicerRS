@@ -27,7 +27,7 @@ use crate::ultranet::{
 const SMALL: &str = "tests/data/support_corpus/twopart_groups.3mf";
 const P1S: &str = "Bambu Lab P1S 0.4 nozzle";
 const SERIAL: &str = "01P09C470100142";
-pub(super) const CODE: &str = "12345678";
+pub(in crate::api) const CODE: &str = "12345678";
 const WRONG: &str = "87654321";
 
 fn reference(path: &str) -> std::path::PathBuf {
@@ -36,7 +36,7 @@ fn reference(path: &str) -> std::path::PathBuf {
         .join(path)
 }
 
-pub(super) fn quick() -> Timeouts {
+pub(in crate::api) fn quick() -> Timeouts {
     Timeouts {
         hello: Duration::from_secs(5),
         ask: Duration::from_secs(5),
@@ -52,8 +52,8 @@ pub(super) fn quick() -> Timeouts {
 }
 
 /// A session and every answer it gave, to search for the code.
-pub(super) struct Probe {
-    pub(super) session: Arc<Session>,
+pub(in crate::api) struct Probe {
+    pub(in crate::api) session: Arc<Session>,
     answers: Mutex<Vec<String>>,
     _dir: tempfile::TempDir,
 }
@@ -91,7 +91,7 @@ impl Probe {
         }
     }
 
-    pub(super) fn new(mock: Option<&Mock>) -> Self {
+    pub(in crate::api) fn new(mock: Option<&Mock>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let session = match mock {
             Some(mock) => {
@@ -116,17 +116,17 @@ impl Probe {
         answer
     }
 
-    pub(super) fn ask(&self, name: &str, args: Value) -> Value {
+    pub(in crate::api) fn ask(&self, name: &str, args: Value) -> Value {
         self.call(name, args.clone())
             .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
     }
 
-    pub(super) fn refused(&self, name: &str, args: Value) -> String {
+    pub(in crate::api) fn refused(&self, name: &str, args: Value) -> String {
         self.call(name, args).expect_err("should be refused")
     }
 
     /// No answer held a code: neither the right one nor a wrong one typed.
-    fn never_said_a_code(&self) {
+    pub(in crate::api) fn never_said_a_code(&self) {
         let answers = self.answers.lock().unwrap();
         assert!(!answers.is_empty());
         for answer in answers.iter() {
@@ -149,7 +149,7 @@ impl Probe {
     }
 
     /// The same on another printer's presets.
-    pub(super) fn sliced_for(&self, machine: &str, filament: &str) -> u64 {
+    pub(in crate::api) fn sliced_for(&self, machine: &str, filament: &str) -> u64 {
         let id = self.ask("project_open", json!({ "path": reference(SMALL) }))["id"]
             .as_u64()
             .unwrap();
@@ -179,7 +179,7 @@ impl Probe {
     }
 
     /// The project sliced with the settings it has now.
-    pub(super) fn sliced_again(&self, id: u64) {
+    pub(in crate::api) fn sliced_again(&self, id: u64) {
         self.ask("slice", json!({ "project": id }));
         loop {
             let status = self.ask("status", json!({ "project": id }));
@@ -191,7 +191,7 @@ impl Probe {
         }
     }
 
-    fn add_printer(&self, code: &str) -> Value {
+    pub(in crate::api) fn add_printer(&self, code: &str) -> Value {
         self.ask(
             "bambu_printer_add",
             json!({ "name": "Workshop P1S", "ip": "192.168.1.20", "access_code": code, "serial": SERIAL.to_lowercase(), "model": "C12" }),
@@ -199,7 +199,7 @@ impl Probe {
     }
 
     /// Connected, and its first report read.
-    pub(super) fn connected(&self) -> Value {
+    pub(in crate::api) fn connected(&self) -> Value {
         let state = self.ask("bambu_connect", json!({}));
         assert_eq!(state["session"], "connected", "{state}");
         self.until("the first report", || {
@@ -211,7 +211,7 @@ impl Probe {
         })
     }
 
-    pub(super) fn until<T>(&self, what: &str, ready: impl FnMut() -> Option<T>) -> T {
+    pub(in crate::api) fn until<T>(&self, what: &str, ready: impl FnMut() -> Option<T>) -> T {
         self.until_within(what, Duration::from_secs(20), ready)
     }
 
@@ -236,7 +236,7 @@ impl Probe {
         }
     }
 
-    pub(super) fn task_end(&self, task: u64) -> Value {
+    pub(in crate::api) fn task_end(&self, task: u64) -> Value {
         self.until("the send to end", || {
             let progress = self.ask("bambu_task", json!({ "task": task }));
             (progress["done"] == true).then_some(progress)

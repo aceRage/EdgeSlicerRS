@@ -368,7 +368,7 @@ $('host-form').addEventListener('submit', (event) => {
 
 // ---- the print button ----
 
-const PRINT_ACTIONS = { bambu_print: 'Print plate', send: 'Print', sliced: 'Export plate sliced file', all_sliced: 'Export all sliced file', export: 'Export G-code file', bambu_connect: 'Send to Bambu Connect' };
+const PRINT_ACTIONS = { bambu_print: 'Print plate', bambu_store: 'Send', bambu_store_all: 'Send all', send: 'Print', sliced: 'Export plate sliced file', all_sliced: 'Export all sliced file', export: 'Export G-code file', bambu_connect: 'Send to Bambu Connect' };
 
 // A Bambu Lab printer's project (its sliced file goes to Bambu Connect).
 const isBambu = () => Boolean(hostsState.info && hostsState.info.bambu);
@@ -382,7 +382,7 @@ function printAction() {
   const send = !isBambu() && canSend()[0];
   if (picked === 'send' && send) return 'send';
   if (picked === 'export' || picked === 'sliced' || picked === 'all_sliced') return picked;
-  if ((picked === 'bambu_connect' || picked === 'bambu_print') && isBambu()) return picked;
+  if (isBambu() && /^bambu_/.test(picked || '')) return picked;
   if (send) return 'send';
   // A Bambu Lab printer prints through the network plug-in ("Print plate").
   return isBambu() ? 'bambu_print' : 'export';
@@ -397,8 +397,9 @@ $('export-more').addEventListener('click', (event) => {
     // MainFrame.cpp `available_print_actions`: a Bambu Lab printer's "Print
     // plate" (through UltraNet, bambu.js), any other's "Print" to its host;
     // both sliced files for either.
-    isBambu() ? [t('Print plate'), choose('bambu_print'), { checked: action === 'bambu_print' }]
-      : [t('Print'), choose('send'), { checked: action === 'send', title: can ? 'Send the plate to the printer' : why }],
+    // The file alone put on its card, nothing started (bambu-store.js).
+    ...(isBambu() ? [['bambu_print', t('Print plate')], ['bambu_store', t('Send')], ['bambu_store_all', t('Send all')]].map(([what, words]) => [words, choose(what), { checked: action === what }])
+      : [[t('Print'), choose('send'), { checked: action === 'send', title: can ? 'Send the plate to the printer' : why }]]),
     [t('Export plate sliced file'), choose('sliced'), { checked: action === 'sliced' }],
     [t('Export all sliced file'), choose('all_sliced'), { checked: action === 'all_sliced' }],
     [t('Export G-code file'), choose('export'), { checked: action === 'export' }],

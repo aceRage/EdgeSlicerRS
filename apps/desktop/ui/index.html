@@ -1237,6 +1237,34 @@
   </form>
 </dialog>
 
+<!-- "Send to Printer SD card" (GUI/SendToPrinter.cpp, bambu-store.js): the sliced file put on a Bambu Lab
+     printer's card, nothing started. -->
+<dialog id="bambu-store-dialog" class="host-dialog bambu-send" aria-labelledby="bambu-store-title">
+  <form method="dialog" id="bambu-store-form">
+    <h2 id="bambu-store-title">Send to Printer SD card</h2>
+    <div class="bambu-head">
+      <label for="bambu-store-printer" class="colon">Printer</label>
+      <select id="bambu-store-printer"></select>
+      <button type="button" id="bambu-store-refresh">Refresh</button>
+    </div>
+    <div class="bambu-head">
+      <label for="bambu-store-name" class="colon">File name</label>
+      <input id="bambu-store-name" type="text" maxlength="100" autocomplete="off" spellcheck="false">
+    </div>
+    <button type="button" id="bambu-store-code" class="link" hidden>The printer refused the access code. Re-enter it</button>
+    <p id="bambu-store-status" role="status"></p>
+    <div id="bambu-store-progress" class="bambu-sending" hidden>
+      <div class="queue-bar"><span id="bambu-store-bar"></span></div>
+      <p id="bambu-store-message"></p>
+      <p id="bambu-store-detail" class="quiet"></p>
+    </div>
+    <div class="row end">
+      <button type="button" id="bambu-store-go" class="primary" disabled>Send</button>
+      <button type="button" id="bambu-store-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- "Print host upload queue" (PrintHostDialogs.cpp `PrintHostQueueDialog`). -->
 <dialog id="queue-dialog" aria-labelledby="queue-title">
   <h2 id="queue-title">Print host upload queue</h2>

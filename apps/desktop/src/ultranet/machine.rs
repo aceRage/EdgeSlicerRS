@@ -381,6 +381,8 @@ pub struct Machine {
     pub chamber_target: f64,
     /// `sdcard`: whether a card is in.
     pub sdcard: Option<bool>,
+    /// `support_send_to_sd`: whether it takes a file to its card.
+    pub takes_files: Option<bool>,
     /// From `fun` bit 29: Developer Mode off (DeviceManager.cpp
     /// `update_secured_mode_from_fun`).
     pub secured: Option<bool>,
@@ -1103,6 +1105,9 @@ impl Machine {
         }
         if let Some(v) = integer(&p["print_error"]) {
             self.print_error = v;
+        }
+        if let Some(v) = p["support_send_to_sd"].as_bool() {
+            self.takes_files = Some(v);
         }
         if let Some(v) = p["sdcard"].as_bool() {
             self.sdcard = Some(v);
