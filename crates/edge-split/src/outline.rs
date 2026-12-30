@@ -282,9 +282,7 @@ pub(crate) fn lines(shapes: &[ExPolygon], place: impl Fn([f64; 2]) -> [f64; 3]) 
         .iter()
         .flat_map(|shape| std::iter::once(&shape.contour).chain(&shape.holes))
     {
-        let at: Vec<[f64; 3]> = (ring.points.iter())
-            .map(|p| place(mm(*p)))
-            .collect();
+        let at: Vec<[f64; 3]> = (ring.points.iter()).map(|p| place(mm(*p))).collect();
         for (index, from) in at.iter().enumerate() {
             out.extend([*from, at[(index + 1) % at.len()]]);
         }

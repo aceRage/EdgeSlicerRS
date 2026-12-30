@@ -163,6 +163,8 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 /* ---- "Split to Fit" (split-to-fit.js): the Cut panel's rows in groups
    that fold, and what the plan comes to always in sight at the foot ---- */
 .fit-section { display: flex; flex-direction: column; border-top: 1px solid var(--line-1); padding-top: var(--space-2); }
+/* In a column that scrolls nothing gives up its height. */
+.fit-panel > *, .fit-section > * { flex: none; }
 .fit-section > summary { font-weight: 600; color: var(--text-1); }
 .fit-section[open] > summary { margin-bottom: var(--space-2); }
 .fit-section > :not(summary) { margin-bottom: var(--space-2); }
@@ -176,7 +178,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 .fit-parts { width: 100%; border-collapse: collapse; font: var(--size-small) var(--font-mono); color: var(--text-2); }
 .fit-parts tr { cursor: pointer; }
 .fit-parts tr:hover, .fit-parts tr:focus-visible { background: var(--fill-hover); }
-.fit-parts th, .fit-parts td { padding: 3px var(--space-2); text-align: left; white-space: nowrap; font-weight: 400; }
+.fit-parts th, .fit-parts td { padding: 3px 6px; text-align: left; white-space: nowrap; font-weight: 400; }
 .fit-parts th { color: var(--text-1); }
 .fit-parts .bad { color: var(--danger); }
 .fit-warning { display: block; width: 100%; height: auto; padding: var(--space-1) var(--space-2); text-align: left; white-space: normal; font-size: var(--size-small); color: var(--warn); }

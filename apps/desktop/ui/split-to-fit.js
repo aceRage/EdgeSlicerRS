@@ -474,7 +474,7 @@
       const mm = t('mm');
       const { el } = this.host;
       const set = (change) => this.set({ dowels: { ...this.options.dowels, ...change } });
-      const field = (label, key, limits, title, unit = mm, after = '') => this.row(label, title, this.number(label, d[key], limits, unit, (value) => set({ [key]: value })), after);
+      const field = (label, key, limits, title, unit = mm, after = '') => this.row(label, title, this.number(`${t('Dowels')}: ${label}`, d[key], limits, unit, (value) => set({ [key]: value })), after);
       const rows = [this.tick(t('Add dowels'), t('Put loose dowels across every cut face, with a hole for each in both parts, so the parts line up when you glue them. The dowels are added as objects to print.'), d.enabled, (enabled) => set({ enabled }))];
       if (!d.enabled) return rows;
       rows.push(

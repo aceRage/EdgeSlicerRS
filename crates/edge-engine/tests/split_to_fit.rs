@@ -69,6 +69,17 @@ fn room(x: f64, y: f64, z: f64) -> Usable {
     }
 }
 
+/// The default settings on a printer of 256 mm each way.
+fn printer() -> edge_config::Settings {
+    let settings = edge_config::Settings::from_json(
+        r#"{"printable_height": "256", "printable_area": ["0x0", "256x0", "256x256", "0x256"]}"#,
+    )
+    .unwrap();
+    let mut own = edge_config::reference_defaults().clone();
+    own.overlay(&settings);
+    own
+}
+
 fn with_dowels() -> Options {
     let mut out = Options::default();
     out.dowels.enabled = true;
@@ -525,12 +536,7 @@ fn settings_and_modifiers_go_with_the_parts() {
 #[test]
 fn each_group_is_laid_out_on_plates_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
-    let settings = edge_config::Settings::from_json(
-        r#"{"printable_height": "256", "printable_area": ["0x0", "256x0", "256x256", "0x256"]}"#,
-    )
-    .unwrap();
-    let mut own = edge_config::reference_defaults().clone();
-    own.overlay(&settings);
+    let own = printer();
     let volume = printer_volume(&own).unwrap();
     assert_eq!(volume.bed.len(), 4);
     let usable = split::usable(&volume, 5.0, 5.0, false);
@@ -560,4 +566,38 @@ fn each_group_is_laid_out_on_plates_of_its_own() {
         assert!((0..2).all(|a| low[a] >= -1e-6 && high[a] <= 256.0 + 1e-6));
         near(low[2], 0.0, 1e-6);
     }
+}
+
+/// A part no plate has room for stays off them all, also when plates are
+/// added after it was tried.
+#[test]
+fn what_does_not_fit_stands_beside_the_plates() {
+    let dir = tempfile::tempdir().unwrap();
+    // 300 x 50 x 300 mm, whole along X: the lower part stays 300 mm long.
+    let mut model = opened(dir.path(), "U", &u_shape());
+    let mut options = with_dowels();
+    options.axes = [false, true, true];
+    let plan = planned(&model, &room(246.0, 246.0, 246.0), &options);
+    let done = split(&mut model, &plan, &options, false);
+    let arranged = model
+        .arrange_split(
+            &BED,
+            Some(&printer()),
+            &ArrangeOptions::default(),
+            &done,
+            true,
+        )
+        .unwrap();
+    assert_eq!(arranged.unplaced, ["U Z1"]);
+    assert!(arranged.plates.iter().all(|plates| !plates.is_empty()));
+    let apart = &done.parts[0];
+    assert!(
+        model
+            .plates()
+            .iter()
+            .all(|plate| !plate.copies().contains(&apart.copy))
+    );
+    let copy = &object(&model, apart.object).copies()[0];
+    let [_, high] = copy.reach().unwrap();
+    near(high[0], -20.0, 1e-6);
 }

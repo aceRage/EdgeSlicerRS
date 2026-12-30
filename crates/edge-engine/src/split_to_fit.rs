@@ -871,22 +871,10 @@ impl Model {
         // All off the plates, in a row beside the first: only what is there
         // is laid out, and what no plate takes stays there.
         self.settle(Some(bed));
-        let [left, front, ..] = bed.at(bed.origin(0, self.plates.len()));
-        let mut next = left - 20.0;
-        for copy in groups.iter().flatten().copied() {
-            let Some((object, place)) = self.find(copy) else {
-                continue;
-            };
-            let mut local = self.objects[object].copies[place].local;
-            if let Some([low, high]) = self.objects[object].shape.reach(&local) {
-                local.rows[3][0] += next - high[0];
-                local.rows[3][1] += front - low[1];
-                next -= high[0] - low[0] + 20.0;
-            }
-            self.assign(copy, None);
-            self.stand((object, place), None, local);
-        }
+        let waiting: Vec<u64> = groups.iter().flatten().copied().collect();
+        let mut next = self.set_aside(bed, &waiting, None);
 
+        let mut unplaced = Vec::new();
         let mut out = SplitArranged::default();
         for (number, group) in groups
             .iter()
@@ -909,7 +897,15 @@ impl Model {
                 }
             }
             laid?;
+            // The arranger leaves what it has no place for where the next
+            // plate would be, and the next group may well add that plate.
+            let left: Vec<u64> = (group.iter().copied())
+                .filter(|copy| self.plate_of(*copy).is_none())
+                .collect();
+            next = self.set_aside(bed, &left, Some(next));
+            unplaced.extend(left);
         }
+        self.set_aside(bed, &unplaced, None);
         for (number, group) in groups.iter().enumerate() {
             for copy in group {
                 match self.plate_of(*copy) {
@@ -928,5 +924,26 @@ impl Model {
         out.unplaced.sort_unstable();
         out.unplaced.dedup();
         Ok(out)
+    }
+
+    /// Stands copies in a row to the left of the plates, off them all: from
+    /// `from` on, or from the first plate's side. Returns where the row ends.
+    fn set_aside(&mut self, bed: &Bed, copies: &[u64], from: Option<f64>) -> f64 {
+        let [left, front, ..] = bed.at(bed.origin(0, self.plates.len()));
+        let mut next = from.unwrap_or(left - 20.0);
+        for copy in copies.iter().copied() {
+            let Some((object, place)) = self.find(copy) else {
+                continue;
+            };
+            let mut local = self.objects[object].copies[place].local;
+            if let Some([low, high]) = self.objects[object].shape.reach(&local) {
+                local.rows[3][0] += next - high[0];
+                local.rows[3][1] += front - low[1];
+                next -= high[0] - low[0] + 20.0;
+            }
+            self.assign(copy, None);
+            self.stand((object, place), None, local);
+        }
+        next
     }
 }
