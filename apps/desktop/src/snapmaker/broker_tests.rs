@@ -357,7 +357,9 @@ fn a_printer_is_reached_though_the_first_tries_fail() {
     assert!(ask(&silent, list).is_err());
     assert!(ask(&silent, list).is_err());
     assert_eq!(ask(&silent, list), Ok(json!(1)));
-    assert!(began.elapsed() < Duration::from_secs(6));
+    // The first two give up after their short time, not after `ask`'s 8 s
+    // each. Three connections alone can take a busy Windows machine 6 s.
+    assert!(began.elapsed() < Duration::from_secs(15));
     assert_eq!(tries.load(Ordering::Relaxed), 3);
     assert_eq!(mock.connections.load(Ordering::Relaxed), 3);
 }
