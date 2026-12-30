@@ -9,7 +9,8 @@ a **separate process**, a small executable (the *bridge*) that loads the
 plug-in, built and kept in UltraNet's own repository; this app talks to it
 over a local connection. This document is that connection. Someone who has
 UltraNet's source and this file should be able to write the bridge without
-reading this app.
+reading this app. (Its side of the connection, `src/ultranet` and
+`src/secrets.rs` below, is in `crates/edge-devices`.)
 
 Everything below that names the reference means the C++ EdgeSlicer at the
 pin in `reference/EdgeSlicer` (156e9591fe): `src/slic3r/Utils/NetworkAgent.hpp`
