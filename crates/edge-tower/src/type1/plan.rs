@@ -138,6 +138,10 @@ pub struct Change {
     /// left bottom and right top, 2 and 3 right bottom and left top; the
     /// layer's number, or its block's visits in turn (`plan_entry_phases`).
     pub phase: usize,
+    /// It is an interface, which Edge's own options act on, and its purge
+    /// runs in from outside the tower (`is_interface`, `run_in`).
+    pub is_interface: bool,
+    pub run_in: bool,
 }
 
 /// A layer as planned (`WipeTowerInfo`).
@@ -282,6 +286,12 @@ pub struct Plan {
     pub y_shifts: Vec<f32>,
     /// Where each layer's wall is left open (`m_wall_skip_points`).
     pub skip_points: Vec<Vec<(f32, f32)>>,
+    /// Where an interface's run-in crosses each layer's wall and the brim
+    /// round it (`m_interface_gaps`).
+    pub run_in_gaps: Vec<Vec<(f32, f32)>>,
+    /// The room the run-ins need round the tower, in the place of a brim
+    /// that is narrower (`m_run_in_reserve`).
+    pub run_in_room: f32,
     /// With ribs: how far the tower's frame is moved so that the box round
     /// its first layer's wall starts at the place set, and that box's size
     /// (`m_rib_offset`, `m_rib_footprint`).
@@ -1225,6 +1235,64 @@ impl Planner<'_> {
         }
     }
 
+    /// `mark_interfaces`: which changes are interfaces, none on the tower's
+    /// first layer, and which of them run in from outside. Answers the room
+    /// they need round the tower.
+    fn mark_interfaces(&mut self) -> f32 {
+        let own = &self.settings.interfaces;
+        if !own.any() {
+            return 0.0;
+        }
+        let mut filaments: Vec<usize> = Vec::new();
+        for (index, layer) in self.plan.iter_mut().enumerate() {
+            for change in &mut layer.changes {
+                filaments.extend([change.old, change.new]);
+                change.is_interface =
+                    self.first_layer != Some(index) && own.between(change.old, change.new);
+                change.run_in = change.is_interface && own.distance(change.new).is_some();
+            }
+        }
+        own.reserve(&filaments, f64::from(self.line)) as f32
+    }
+
+    /// `reserve_entry_run_in`: the room the run-ins after a change of nozzle
+    /// need round the tower.
+    fn entry_room(&self) -> f32 {
+        if !self.settings.entry_run_in {
+            return 0.0;
+        }
+        let longest = (self.plan.iter().flat_map(|layer| &layer.changes))
+            .filter(|change| self.settings.changes_nozzle(change))
+            .filter_map(|change| self.settings.filaments.get(change.new))
+            .map(|own| own.run_in_distance)
+            .fold(0.0, f32::max);
+        if longest > EPSILON {
+            longest + self.line / 2.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Where the interfaces' run-ins cross the walls: each at its purge's
+    /// start, on its layer and those below it, at one place on the bed
+    /// (`get_wall_skip_points`, `m_interface_gaps`). Not moved with the wall
+    /// where one above draws that, as the purges' own gaps are.
+    fn run_in_gaps(&self, y_shifts: &[f32]) -> Vec<Vec<(f32, f32)>> {
+        let mut gaps = vec![Vec::new(); self.plan.len()];
+        for (index, layer) in self.plan.iter().enumerate() {
+            if self.merged.is_skipped(index) {
+                continue;
+            }
+            for change in layer.changes.iter().filter(|change| change.run_in) {
+                let (x, y) = change.start_point;
+                for lower in (0..=index).rev().take(crate::interface::GAP_LAYERS) {
+                    gaps[lower].push((x, y + y_shifts[index] - y_shifts[lower]));
+                }
+            }
+        }
+        gaps
+    }
+
     /// `get_all_wall_skip_points` / `get_wall_skip_points`: each purge
     /// starts on the outer wall, by layer at the left front, the right
     /// back, the right front or the left back of its rows (after the
@@ -1423,13 +1491,6 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             "the Type 1 tower is not supported on {what} yet; {instead}"
         )));
     }
-    if settings.edge_interface {
-        return Err(PlanError::Unsupported(
-            "the tower interface options (wipe_tower_interface_temp, _run_in, _extra_prime) are \
-             not planned yet"
-                .to_owned(),
-        ));
-    }
     let line = settings.line_width;
     let mut planner = Planner {
         settings,
@@ -1497,6 +1558,8 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 nozzle_change_depth: 0.0,
                 start_point: (0.0, 0.0),
                 phase: index % 4,
+                is_interface: false,
+                run_in: false,
             };
             planner.replan(&mut change, index, layer.height);
             planner.plan[index].changes.push(change);
@@ -1518,6 +1581,8 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             start_tool,
             y_shifts: Vec::new(),
             skip_points: Vec::new(),
+            run_in_gaps: Vec::new(),
+            run_in_room: 0.0,
             rib_offset: (0.0, 0.0),
             rib_footprint: (0.0, 0.0),
             skip_sparse: settings.skip_sparse,
@@ -1543,6 +1608,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     if settings.combine_sparse && settings.merging().is_none() {
         planner.combine_sparse();
     }
+    let run_in_room = planner.mark_interfaces().max(planner.entry_room());
     // The tower is as tall as its last layer.
     planner.height = planner.plan.last().map_or(0.0, |layer| layer.z);
 
@@ -1654,6 +1720,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
         planner.stagger_entries();
     }
     let mut skip_points = planner.wall_skip_points(&last_layers, &y_shifts);
+    let run_in_gaps = planner.run_in_gaps(&y_shifts);
     // A gap goes with the wall it is in, where one above draws that.
     for layer in (0..skip_points.len()).filter(|layer| planner.merged.wall_is_reserved(*layer)) {
         let drawn = (layer + 1..skip_points.len()).find(|above| {
@@ -1712,6 +1779,8 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
         start_tool: planner.current_tool,
         y_shifts,
         skip_points,
+        run_in_gaps,
+        run_in_room,
         rib_offset: (0.0, 0.0),
         rib_footprint: (0.0, 0.0),
         skip_sparse: settings.skip_sparse,
@@ -2037,8 +2106,13 @@ impl Plan {
     }
 
     /// How far the brim goes out as laid: whole loops and half a spacing
-    /// (`m_wipe_tower_brim_width_real`).
+    /// or what the run-ins need, if more (`get_brim_width`).
     pub fn laid_brim(&self) -> f32 {
+        self.brim_loops_width().max(self.run_in_room)
+    }
+
+    /// The brim's own loops (`m_wipe_tower_brim_width_real`).
+    pub fn brim_loops_width(&self) -> f32 {
         let Some(on) = self.base_wall() else {
             return 0.0;
         };
@@ -2107,7 +2181,7 @@ impl Plan {
     /// `wipe_tower_mesh_data->bottom`): the first layer's ribbed wall
     /// moved to start at the tower's corner, or the tower's width and
     /// depth from it, grown by the brim as laid (whole loops and half a
-    /// spacing, `m_wipe_tower_brim_width_real`). In the tower's frame from
+    /// spacing) or what the run-ins need, if more. In the tower's frame from
     /// its set corner, in mm.
     pub fn mesh_bottom(&self) -> Result<Vec<(f64, f64)>, ClipError> {
         let first = self.first_layer.min(self.layers.len().saturating_sub(1));

@@ -60,13 +60,23 @@ struct Settled {
 struct Seams {
     frames: Vec<(Point2, Point2, Point2)>,
     parts: Vec<edge_3mf::InstanceParts>,
-    /// Where each object's seams go, whether to where its parts meet and
-    /// whether off overhangs, where it sets that for itself.
-    own: Vec<(Option<edge_gcode::Seam>, Option<bool>, Option<bool>)>,
+    /// What each object sets of its seams for itself.
+    own: Vec<OwnSeams>,
     bare: Option<edge_3mf::Surface>,
     /// How far each object's raft lifts it, in mm.
     lifts: Vec<f64>,
     floor: f64,
+}
+
+/// What an object sets of its seams for itself: where they go, whether to
+/// where its parts meet, whether off overhangs, and whether a wall behind
+/// another starts on round from it.
+#[derive(Clone, Copy, Default)]
+struct OwnSeams {
+    seam: Option<edge_gcode::Seam>,
+    part_joints: Option<bool>,
+    off_overhangs: Option<bool>,
+    staggered: Option<bool>,
 }
 
 impl Seams {
@@ -133,8 +143,10 @@ impl Seams {
                     .collect()
             })
             .collect();
+        let own = |object: usize| self.own.get(object).copied().unwrap_or_default();
         let objects: Vec<edge_gcode::SeamObject<'_>> = (self.frames.iter().enumerate())
-            .map(|(object, &(min, max, centre))| edge_gcode::SeamObject {
+            .map(|(object, &(min, max, centre))| (object, (min, max, centre), own(object)))
+            .map(|(object, (min, max, centre), own)| edge_gcode::SeamObject {
                 min,
                 max,
                 centre,
@@ -149,9 +161,10 @@ impl Seams {
                 enforcers: (self.parts.get(object)).map_or(&[], |object| &object.enforcers),
                 blockers: (self.parts.get(object)).map_or(&[], |object| &object.blockers),
                 helpers: &helpers[object],
-                seam: self.own.get(object).and_then(|own| own.0),
-                part_joints: self.own.get(object).and_then(|own| own.1),
-                off_overhangs: self.own.get(object).and_then(|own| own.2),
+                seam: own.seam,
+                part_joints: own.part_joints,
+                off_overhangs: own.off_overhangs,
+                staggered: own.staggered,
             })
             .collect();
         then(&edge_gcode::SeamScene {
@@ -1846,9 +1859,9 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
     let bare = (objects.is_empty() && bodies.len() == 1).then(|| {
         bare_surface.unwrap_or_else(|| edge_3mf::Surface::lone(&bodies[0].solid, [0.0; 3]))
     });
-    // An object's own seams (SeamPlacer.cpp `init` reads both from the
-    // object's config).
-    let mut own_seams = vec![(None, None, None); objects.len()];
+    // An object's own seams (SeamPlacer.cpp `init` and `place_seam` read
+    // them from the object's config).
+    let mut own_seams = vec![OwnSeams::default(); objects.len()];
     for object in &own {
         let set = |key: &str| {
             (object.settings.iter().rev())
@@ -1857,8 +1870,8 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         };
         let flag = |key: &str| set(key).map(|value| matches!(value, "1" | "true"));
         if let Some(theirs) = own_seams.get_mut(object.object) {
-            *theirs = (
-                match set("seam_position") {
+            *theirs = OwnSeams {
+                seam: match set("seam_position") {
                     Some(name) => Some(edge_gcode::Seam::named(name).ok_or_else(|| {
                         format!(
                             "seam_position \"{name}\", set on object \"{}\": not a seam position",
@@ -1867,9 +1880,10 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     })?),
                     None => None,
                 },
-                flag("seam_prefer_part_joints"),
-                flag("seam_placement_away_from_overhangs"),
-            );
+                part_joints: flag("seam_prefer_part_joints"),
+                off_overhangs: flag("seam_placement_away_from_overhangs"),
+                staggered: flag("staggered_inner_seams"),
+            };
         }
     }
     let seams = Arc::new(Seams {
@@ -2999,6 +3013,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     together.add((*number, None), laying, &tops, &thick);
                 }
             }
+            let indented = crate::mix_indent::asked(settings)?;
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
@@ -3062,6 +3077,10 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     let refitted = !least.is_empty()
                         && edge_paint::refit(&outlines, &mut shares, least, same, &beside)
                             .map_err(|e| e.to_string())?;
+                    if let Some(by) = indented {
+                        crate::mix_indent::apply(&mixed, by, &outlines, &mut shares)
+                            .map_err(|e| e.to_string())?;
+                    }
                     for (layer, shares) in
                         shares.iter().enumerate().filter(|_| !two_sized.is_empty())
                     {

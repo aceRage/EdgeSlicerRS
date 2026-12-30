@@ -101,7 +101,7 @@ impl Request {
 }
 
 /// Reads some bytes, by `until` at the latest.
-fn read_by(stream: &mut TcpStream, into: &mut [u8], until: Instant) -> Result<usize, Refusal> {
+pub fn read_by(stream: &mut TcpStream, into: &mut [u8], until: Instant) -> Result<usize, Refusal> {
     loop {
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {

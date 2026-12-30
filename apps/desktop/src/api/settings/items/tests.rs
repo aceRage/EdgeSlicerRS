@@ -7,6 +7,9 @@ use std::{path::Path, sync::Arc};
 
 use serde_json::{Value, json};
 
+use edge_config::Settings;
+
+use super::{Following, ItemKind, item_followed};
 use crate::api::Session;
 
 const SMALL: &str = "tests/data/support_corpus/twopart_groups.3mf";
@@ -147,6 +150,20 @@ fn each_kind_of_item_offers_the_references_options() {
         assert!(has(&on_part["keys"], key), "{key} offered");
         assert!(has(&on_part["unread"], key), "{key} the object's");
     }
+}
+
+/// A part's gap over supports is its object's, but for none at all, which
+/// the whole object then has (PrintObject.cpp `support_groups_want_soluble`).
+#[test]
+fn no_gap_over_supports_counts_on_a_part() {
+    let key = "support_top_z_distance";
+    let with = |gap: &str| {
+        let mut settings = Settings::default();
+        settings.insert(key, edge_config::Value::One(gap.to_owned()));
+        item_followed(ItemKind::Part, key, &settings)
+    };
+    assert_eq!(with("0"), Following::Followed);
+    assert!(matches!(with("0.2"), Following::NotFollowed(_)));
 }
 
 #[test]

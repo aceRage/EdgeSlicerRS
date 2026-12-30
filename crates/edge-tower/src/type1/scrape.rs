@@ -156,7 +156,7 @@ impl Walls {
     }
 
     /// The further out of the walls of the layer and the one below it.
-    fn reach(&self, tower: &Tower, across_x: bool, positive: bool, along: f32) -> Option<f32> {
+    pub fn reach(&self, tower: &Tower, across_x: bool, positive: bool, along: f32) -> Option<f32> {
         [tower.z - tower.height, tower.z]
             .into_iter()
             .filter_map(|z| self.reach_at(z, tower, across_x, positive, along))

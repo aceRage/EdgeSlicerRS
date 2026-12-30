@@ -841,13 +841,15 @@ mod tests {
             "unload_filaments_at_end",
             "upward_compatible_machine",
         ];
-        /// The prime / wipe tower: on hold, listed only.
-        pub const TOWER: &[&str] = &["local_z_wipe_tower_purge_lines"];
         /// Read by nothing in the reference either.
         pub const DEAD: &[&str] = &[
             "brim_ears",
             "filament_grouping_mode",
             "has_scarf_joint_seam",
+            // What it widens is planned nowhere (WipeTower2.cpp
+            // `plan_local_z_reserve` is never called): there as here each
+            // change within a layer has the room its purge takes.
+            "local_z_wipe_tower_purge_lines",
             "mixed_filament_auto_gradient_choice",
             "mixed_filament_auto_gradient_physical_count",
             // The way of laying they are for is turned off in every row that is
@@ -1046,7 +1048,6 @@ mod tests {
         let allowed: BTreeSet<&str> = [
             allowed::NOTED,
             allowed::GUI,
-            allowed::TOWER,
             allowed::DEAD,
             allowed::PLACEHOLDER,
             allowed::IN_HAND,
