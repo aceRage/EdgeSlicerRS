@@ -144,7 +144,9 @@ impl Settings {
             port: read["port"].as_u64().and_then(|port| port.try_into().ok()),
             file,
         };
-        if made.kept() != read {
+        // Looked at, a hub leaves nothing behind: the first is written when
+        // it is turned on.
+        if !read.is_null() && made.kept() != read {
             made.save()?;
         }
         Ok(made)
@@ -207,6 +209,8 @@ mod tests {
         assert!(is_token(&first.token) && first.token.len() == TOKEN);
         assert_eq!((first.hubid.len(), first.instance.len()), (16, 32));
         assert_eq!(first.token_version, 1);
+        assert!(!folder.path().join("settings.json").exists());
+        first.save().unwrap();
         let again = Settings::open(folder.path()).unwrap();
         assert_eq!(
             (&again.token, &again.instance, &again.hubid),
@@ -237,7 +241,7 @@ mod tests {
     fn only_its_owner_may_read_it() {
         use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
-        Settings::open(folder.path()).unwrap();
+        Settings::open(folder.path()).unwrap().save().unwrap();
         let file = folder.path().join("settings.json");
         let mode = std::fs::metadata(file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);

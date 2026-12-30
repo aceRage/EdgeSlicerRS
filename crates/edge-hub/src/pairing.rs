@@ -134,6 +134,7 @@ pub struct Requests {
     records: Vec<Record>,
     by_address: HashMap<IpAddr, Vec<i64>>,
     from_all: Vec<i64>,
+    from_known: Vec<i64>,
 }
 
 /// Six digits, each code as likely as the next.
@@ -154,6 +155,7 @@ impl Requests {
         self.records
             .retain(|r| r.state == State::Pending || now - r.decided < KEPT_MS);
         self.from_all.retain(|at| now - at < WINDOW_MS);
+        self.from_known.retain(|at| now - at < WINDOW_MS);
         self.by_address.retain(|_, stamps| {
             stamps.retain(|at| now - at < WINDOW_MS);
             !stamps.is_empty()
@@ -172,6 +174,15 @@ impl Requests {
     ) -> Created {
         self.expire(now);
         let wait = |stamps: &[i64]| (WINDOW_MS - (now - stamps[0])).max(1000);
+        // Strangers' requests are no reason to turn away a phone that
+        // proved its key; those of such phones are counted by themselves.
+        if known {
+            if self.from_known.len() >= FROM_ALL {
+                return Created::TooMany(wait(&self.from_known));
+            }
+            self.from_known.push(now);
+            return self.make(ip, device, secret, true, now);
+        }
         if let Some(mine) = self.by_address.get(&ip)
             && mine.len() >= PER_ADDRESS
         {
@@ -180,16 +191,19 @@ impl Requests {
         if self.from_all.len() >= FROM_ALL {
             return Created::TooMany(wait(&self.from_all));
         }
-        self.from_all.push(now);
         if self.by_address.len() >= ADDRESSES && !self.by_address.contains_key(&ip) {
             return Created::TooMany(WINDOW_MS);
         }
         self.by_address.entry(ip).or_default().push(now);
-        if let Some(asked) = self.records.iter().find(|r| r.state == State::Pending)
-            && !known
-        {
+        if let Some(asked) = self.records.iter().find(|r| r.state == State::Pending) {
             return Created::Busy((asked.until - now).max(1000));
         }
+        // Only what the person is asked about counts for everybody.
+        self.from_all.push(now);
+        self.make(ip, device, secret, false, now)
+    }
+
+    fn make(&mut self, ip: IpAddr, device: &str, secret: &str, known: bool, now: i64) -> Created {
         let (Ok(id), Some(code)) = (random::<16>(), code()) else {
             return Created::Failed;
         };
@@ -344,19 +358,27 @@ mod tests {
         // One paired before waits for nobody.
         let known = requests.create(ip(2), "x", OTHER, true, 1000);
         assert!(matches!(known, Created::Yes { .. }));
-        for _ in 0..3 {
+        for _ in 0..4 {
             requests.create(ip(2), "x", OTHER, false, 2000);
         }
         assert_eq!(
             requests.create(ip(2), "x", OTHER, false, 3000),
             Created::TooMany(WINDOW_MS - 2000)
         );
-        for last in 10..24 {
-            requests.create(ip(last), "x", OTHER, false, 3000);
+        // Twenty the person was asked about, one after another.
+        requests.drop_all();
+        for last in 10..29 {
+            let made = requests.create(ip(last), "x", OTHER, false, 3000);
+            assert!(matches!(made, Created::Yes { .. }), "{last}: {made:?}");
+            requests.drop_all();
         }
         assert!(matches!(
             requests.create(ip(99), "x", OTHER, false, 3000),
             Created::TooMany(_)
+        ));
+        assert!(matches!(
+            requests.create(ip(99), "x", OTHER, true, 3000),
+            Created::Yes { .. }
         ));
         assert!(matches!(
             requests.create(ip(2), "x", OTHER, false, 3000 + WINDOW_MS),
