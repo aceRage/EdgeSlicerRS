@@ -251,7 +251,6 @@ use Node::{Item as I, Line};
 // What some entries wait for: this app's own words.
 const NO_HUB: &str = "not yet: there is no Home tab";
 const ONE_WINDOW: &str = "not yet: the app has one window";
-const NO_ZIP: &str = "not yet: models are not read from a ZIP archive";
 const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has not";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
@@ -294,8 +293,7 @@ static IMPORT: &[Node] = &[
         "Load models contained within a zip archive",
         When::Always,
     )
-    .dots()
-    .waits(NO_ZIP)),
+    .dots()),
     I(item(
         "import.configs",
         "Import Configs",
@@ -1785,6 +1783,10 @@ impl Session {
             path.extension()
                 .is_some_and(|ext| wanted.iter().any(|one| ext.eq_ignore_ascii_case(one)))
         };
+        // One taken out of an archive is gone before long.
+        if self.is_unzipped(path) {
+            return;
+        }
         let mut state = lock(&self.state);
         let prefs = &state.store.data.prefs;
         let models = super::prefs::on(prefs, "recent_models");

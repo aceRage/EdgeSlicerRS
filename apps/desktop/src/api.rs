@@ -72,6 +72,7 @@ mod svg;
 mod texture;
 mod ticks;
 mod touching;
+mod zipped;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -1693,6 +1694,8 @@ impl Session {
             }
             "unsaved" => Ok(self.unsaved()),
             "project_keep_values" => self.keep_values(args),
+            "zip_list" => self.zip_list(args),
+            "zip_take" => self.zip_take(args),
             "config_from_gcode" => self.config_from_gcode(args),
             "project_removed_pause_seen" => self.removed_pause_seen(args),
             "project_set" => {
@@ -2036,6 +2039,7 @@ impl Session {
         let crossed = model.drop_invalid_excluded();
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
+        let unzipped = self.is_unzipped(path);
         let mut state = lock(&self.state);
         if let Some(answer) = place(&mut state) {
             return Ok(answer);
@@ -2052,6 +2056,17 @@ impl Session {
         state.projects[at].removed_pause = removed_pause;
         if changed {
             state.projects[at].opened = None;
+        }
+        if unzipped {
+            // Named as its file is, and saved where the person says.
+            let project = &mut state.projects[at];
+            if let Some(file) = project.file.take() {
+                project.file = Some(Arc::new(File {
+                    path: None,
+                    ..File::of(file.model.clone())
+                }));
+            }
+            project.opened = None;
         }
         let mut notices: Vec<Value> = notice.into_iter().collect();
         if repaired || crossed {

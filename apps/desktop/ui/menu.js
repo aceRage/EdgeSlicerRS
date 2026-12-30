@@ -431,6 +431,7 @@ const Menu = (() => {
       case 'import.model':
         if (!edit || state.tab !== 'prepare') return false;
         return go(() => edit.add());
+      case 'import.zip': return go(() => window.ZipImport.open());
       case 'import.gcode_config': return go(configFromGcode);
       case 'import.configs': return go(() => presets('import'));
       case 'export.preset_bundle': return go(() => presets('export'));
