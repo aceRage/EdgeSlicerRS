@@ -9,6 +9,11 @@
 //! Before the patches are given to the filaments of each layer, so a mix has
 //! the same place on all its layers. A part in a mixed filament that is not
 //! painted keeps its size, as in the reference.
+//!
+//! What the reference means to do. As it is there, the paint has a place of its
+//! own for what is not painted, which `apply_mixed_surface_indentation` does
+//! not count with: it takes each filament for the one after it, so that a mix
+//! stays as it is and paint of the last loaded filament is drawn in instead.
 
 use edge_clip::{ClipError, Join};
 use edge_config::mixed::Mixed;
