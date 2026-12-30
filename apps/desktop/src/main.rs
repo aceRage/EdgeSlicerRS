@@ -537,6 +537,7 @@ fn main() {
         Some(_) => None,
     };
     let session = Arc::new(Session::new(model.map(std::path::PathBuf::from)));
+    session.share_printers();
     if let Some(at) = serving {
         let port = args.get(at + 1).and_then(|port| port.parse().ok());
         if let Err(error) = serve::run(session, port.unwrap_or(4710)) {

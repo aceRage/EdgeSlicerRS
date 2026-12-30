@@ -9,14 +9,17 @@
 //! under `/r/<token>/`, and a request without the token learns nothing.
 
 pub mod announce;
+mod cameras;
+mod events;
 mod http;
 mod hub;
 mod known;
 mod net;
 mod pairing;
+pub mod printers;
 pub mod qr;
 mod server;
 mod settings;
 
-pub use hub::{Config, Hub};
+pub use hub::{Config, Hub, secret};
 pub use server::{Ports, Reach};

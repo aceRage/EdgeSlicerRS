@@ -59,3 +59,76 @@ fn a_session_without_a_folder_has_no_mobile_hub() {
     session.mobile_hub.start();
     assert!(ask(&session, "hub_turn", json!({ "on": true })).is_err());
 }
+
+/// Asks the hub as a phone does.
+fn phone(link: &str, path: &str) -> String {
+    use std::io::{Read, Write};
+    let (host, token) = (link.strip_prefix("http://").unwrap())
+        .split_once('/')
+        .unwrap();
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    let token = token.trim_end_matches('/');
+    write!(
+        stream,
+        "GET /{token}{path} HTTP/1.1\r\nHost: {host}\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+#[test]
+fn a_phone_is_shown_the_printers_of_the_app_and_none_of_their_secrets() {
+    use crate::hosts::kept::{Device, key_id, model_key};
+    let folder = tempfile::tempdir().unwrap();
+    let session = Session::with_settings(None, Some(folder.path().to_owned()));
+    let session = Arc::new(session);
+    let (printer, _state) = crate::hosts::mock::octoprint("octo-key-9034");
+    let id = lock(&session.hosts.kept).new_id();
+    lock(&session.bambu.kept)
+        .set_host_secret(&key_id(&id), Some("octo-key-9034"))
+        .unwrap();
+    let device = Device {
+        id: id.clone(),
+        name: "Shed".into(),
+        host_type: "octoprint".into(),
+        print_host: printer.address(),
+        printer_model: "Generic Printer".into(),
+        has_key: true,
+        ..Device::default()
+    };
+    lock(&session.hosts.kept)
+        .put(&model_key("Generic Printer", ""), device)
+        .unwrap();
+    session.share_printers();
+    let state = ask(&session, "hub_turn", json!({ "on": true })).unwrap();
+    let link = state["link"].as_str().unwrap();
+    let mut said = String::new();
+    for _ in 0..200 {
+        said = phone(link, "/summary");
+        let summary: Value = serde_json::from_str(&said).unwrap();
+        if summary["printers"][0]["online"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let summary: Value = serde_json::from_str(&said).unwrap();
+    let row = &summary["printers"][0];
+    assert_eq!(
+        (&row["id"], &row["name"], &row["online"]),
+        (&json!(id), &json!("Shed"), &json!(true))
+    );
+    for secret in ["octo-key-9034", &printer.address()] {
+        assert!(!said.contains(secret));
+    }
+    session.stop_mobile_hub();
+}
+
+#[test]
+fn a_bambu_printers_serial_number_is_not_what_a_phone_is_told() {
+    let id = hidden("00M00A000000000");
+    assert!(id.starts_with("bambu-") && !id.contains("00M00A"));
+    assert_eq!(id, hidden("00M00A000000000"));
+    assert_ne!(id, hidden("00M00A000000001"));
+}

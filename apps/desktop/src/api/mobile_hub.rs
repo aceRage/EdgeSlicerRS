@@ -5,11 +5,15 @@
 //! for the dialog; it is written to no log.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use serde_json::{Value, json};
 
-use super::{Session, i18n::tr, lock};
+use edge_devices::desk::{Desk, Found};
+use edge_hub::printers::{Listed, Printers};
+
+use super::{Session, all_printers::BAMBU, i18n::tr, lock};
+use crate::ultranet::client::Session as Link;
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 7] = [
@@ -27,6 +31,81 @@ pub(super) const JSON: [&str; 7] = [
 pub(super) struct MobileHub {
     folder: Option<PathBuf>,
     hub: Mutex<Option<edge_hub::Hub>>,
+    /// The session, whose printers the phones are shown.
+    session: Arc<OnceLock<Weak<Session>>>,
+}
+
+/// The app's printers for the phones: those of "Printers"
+/// (`all_printers`), through the same connections.
+struct Shown(Arc<OnceLock<Weak<Session>>>);
+
+/// What stands for a Bambu Lab printer's serial number on a phone.
+fn hidden(dev_id: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, dev_id.as_bytes());
+    let hex: String = (digest.as_ref().iter().take(8))
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("bambu-{hex}")
+}
+
+impl Shown {
+    fn session(&self) -> Option<Arc<Session>> {
+        self.0.get()?.upgrade()
+    }
+}
+
+impl Printers for Shown {
+    fn list(&self) -> Vec<Listed> {
+        let Some(session) = self.session() else {
+            return Vec::new();
+        };
+        let mut out: Vec<Listed> = (lock(&session.hosts.kept).all())
+            .map(|(_, device)| Listed::of(device))
+            .collect();
+        // One that has a session is live; the account's others only say so
+        // in the app.
+        let listed = session.bambu_printers().unwrap_or_default();
+        for printer in listed["printers"].as_array().into_iter().flatten() {
+            let text = |key: &str| printer[key].as_str().unwrap_or_default().to_owned();
+            out.push(Listed {
+                id: hidden(&text("dev_id")),
+                name: text("name"),
+                model: text("model_name"),
+                kind: "bambu",
+                ip: text("ip"),
+            });
+        }
+        out
+    }
+
+    fn found(&self, _: &Desk, id: &str) -> Result<Option<Found>, String> {
+        let session = self.session().ok_or("The app is closing.")?;
+        if !id.starts_with("bambu-") {
+            // The system may ask the person before it hands out a key, and
+            // nobody is asked for a phone's sake.
+            let chosen = session.chosen_of_all(id)?;
+            let locked = (chosen.device.as_ref()).is_some_and(|d| d.has_key || d.has_login);
+            if locked && !lock(&session.bambu.kept).codes_at_hand() {
+                return Err(
+                    "Open \"Printers\" in the app first: this printer's key is locked.".into(),
+                );
+            }
+            return session.devices.page(session.reach(&chosen)?);
+        }
+        let dev_id = (lock(&session.bambu.kept).printers.iter())
+            .map(|printer| printer.dev_id.clone())
+            .find(|dev_id| hidden(dev_id) == id)
+            .ok_or("no such printer")?;
+        // UltraNet holds one printer's session at a time, which is the
+        // app's to choose.
+        if !matches!(
+            session.bambu.client.remote(&dev_id).session,
+            Link::Connected
+        ) {
+            return Err("The app is not connected to this printer.".into());
+        }
+        session.found(&json!({ "row": format!("{BAMBU}{dev_id}") }))
+    }
 }
 
 impl MobileHub {
@@ -35,6 +114,7 @@ impl MobileHub {
         Self {
             folder: settings.map(|folder| folder.join("hub")),
             hub: Mutex::default(),
+            session: Arc::default(),
         }
     }
 
@@ -61,6 +141,8 @@ impl MobileHub {
                 ports,
                 reach,
                 announce: true,
+                printers: Arc::new(Shown(self.session.clone())),
+                control: None,
             })?);
         }
         Ok(hub)
@@ -77,6 +159,11 @@ impl MobileHub {
 }
 
 impl Session {
+    /// The hub's phones are shown this session's printers.
+    pub fn share_printers(self: &Arc<Self>) {
+        let _ = self.mobile_hub.session.set(Arc::downgrade(self));
+    }
+
     /// The hub that was left on, when the app's window opens.
     pub fn start_mobile_hub(&self) {
         self.mobile_hub.start();

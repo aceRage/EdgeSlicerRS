@@ -236,7 +236,10 @@ impl Session {
                 && listed["secrets"]["at_hand"] == true
                 && listed["bridge"]["state"] != "absent";
             let answer = if connected {
-                Some(self.devices.read(self.found(&json!({ "row": row })), true))
+                Some(
+                    self.devices
+                        .answer(self.found(&json!({ "row": row })), true),
+                )
             } else {
                 None
             };

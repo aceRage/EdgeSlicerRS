@@ -9,7 +9,12 @@ use std::{
 };
 
 use super::*;
-use crate::{http, known::tests::Phone};
+use crate::{
+    http,
+    known::tests::Phone,
+    printers::tests::{Mocks, listed},
+};
+use edge_devices::hosts::mock;
 
 pub(crate) const SECRET: &str = crate::known::tests::SECRET;
 /// A phone at home (an address for documents would be refused as foreign).
@@ -29,13 +34,24 @@ pub(crate) fn config(folder: &std::path::Path) -> Config {
         ports: Ports::Any,
         reach: Reach::Here,
         announce: false,
+        printers: Arc::new(Mocks(Vec::new())),
+        control: None,
     }
 }
 
 impl Up {
     pub(crate) fn new() -> Self {
+        Self::with(Mocks(Vec::new()), None)
+    }
+
+    pub(crate) fn with(printers: Mocks, control: Option<String>) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let hub = Hub::open(config(folder.path())).unwrap();
+        let hub = Hub::open(Config {
+            printers: Arc::new(printers),
+            control,
+            ..config(folder.path())
+        })
+        .unwrap();
         hub.turn(true).unwrap();
         let port = hub.0.port().unwrap();
         let token = lock(&hub.0.settings).token.clone();
@@ -442,4 +458,149 @@ fn a_phone_paired_before_comes_back_by_its_key() {
         up.discover("pair/challenge", PHONE, "", &json!({})).1["error"],
         "reconnect_off"
     );
+}
+
+/// What the apps do on their Devices screens, as they do it.
+#[test]
+fn a_phone_sees_its_printers_and_pauses_one() {
+    let (printer, state) = mock::u1(mock::U1Setup {
+        state: "printing",
+        // The U1's own camera, picture by picture.
+        webcam: None,
+        ..mock::U1Setup::default()
+    });
+    let up = Up::with(
+        Mocks(vec![listed("a/b", "Left", "Snapmaker U1", &printer)]),
+        None,
+    );
+    let mut summary = Value::Null;
+    for _ in 0..200 {
+        summary = up.get("/summary").1;
+        if summary["printers"][0]["online"] == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let row = &summary["printers"][0];
+    assert_eq!(
+        (&row["name"], &row["state"]),
+        (&json!("Left"), &json!("printing"))
+    );
+    assert_eq!(
+        (&row["camera"], up.get("/state").1["hosts"][0]["id"].clone()),
+        (&json!("a/b"), json!("a/b"))
+    );
+
+    let (_, windows) = up.get("/api/instances");
+    let pid = &windows["instances"][0]["pid"];
+    assert_eq!(pid, &row["instance"]);
+    let (status, list) = up.get(&format!("/i/{pid}/api/printers"));
+    assert_eq!((status, &list["printers"][0]["id"]), (200, &json!("a/b")));
+    assert_eq!(
+        up.get("/i/1/api/printers"),
+        (404, json!({ "error": "no such slicer instance" }))
+    );
+    assert_eq!(up.get(&format!("/i/{pid}/api/plates")).0, 404);
+
+    let control = format!("/r/{}/i/{pid}/api/printers/a%2Fb/control", up.token);
+    let kind = "Content-Type: application/x-www-form-urlencoded\r\n";
+    let tell = |form: &str, more: &str| {
+        let (status, _, body) = up.ask("POST", &control, &format!("{kind}{more}"), form);
+        (status, serde_json::from_str::<Value>(&body).unwrap())
+    };
+    assert_eq!(
+        tell("action=stop", ""),
+        (400, json!({ "error": "stop needs confirm=1" }))
+    );
+    assert_eq!(tell("action=resume", "").0, 409);
+    assert_eq!(
+        tell("action=pause", "Origin: http://evil.example\r\n").0,
+        403
+    );
+    assert_eq!(
+        up.ask("GET", &format!("{control}?action=pause"), "", "").0,
+        404
+    );
+    assert!(state.lock().unwrap().commands.is_empty());
+    let (status, job) = tell("action=pause", "");
+    assert_eq!(
+        (status, &job["printer"], &job["mode"]),
+        (200, &json!("a/b"), &json!("pause"))
+    );
+    let mut done = Value::Null;
+    for _ in 0..200 {
+        done = up.get(&format!("/i/{pid}/api/jobs/{}", job["job"])).1;
+        if done["state"] != "running" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        (&done["state"], &done["text"]),
+        (&json!("done"), &json!("Paused."))
+    );
+    assert_eq!(up.get(&format!("/i/{pid}/api/jobs/99")).0, 404);
+
+    let mut events = Value::Null;
+    for _ in 0..200 {
+        events = up.get("/events?since=0").1;
+        if events["last_id"] != 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let event = &events["events"][0];
+    assert_eq!(
+        (&event["kind"], &event["severity"]),
+        (&json!("paused"), &json!("warning"))
+    );
+    assert_eq!(
+        event["printer"],
+        json!({ "id": "a/b", "name": "Left", "kind": "snapmaker" })
+    );
+    assert_eq!(up.get("/events?since=1").1["events"], json!([]));
+
+    // Its camera, until the phone hangs up.
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, up.port)).unwrap();
+    write!(
+        stream,
+        "GET /r/{}/bambu?id=a%2Fb&fps=5 HTTP/1.1\r\nHost: h\r\n\r\n",
+        up.token
+    )
+    .unwrap();
+    let mut start = [0; 400];
+    stream.read_exact(&mut start).unwrap();
+    let start = String::from_utf8_lossy(&start).into_owned();
+    assert!(
+        start.starts_with("HTTP/1.1 200 OK") && start.contains("--frame"),
+        "{start}"
+    );
+    assert_eq!(up.get("/bambu?id=x").0, 404);
+    // Nothing the phones are told holds a printer's address with its port.
+    for text in [&summary, &list, &events] {
+        assert!(!text.to_string().contains(&printer.address()));
+    }
+}
+
+#[test]
+fn the_commands_of_the_same_person_need_the_secret() {
+    let secret = "ab".repeat(32);
+    let up = Up::with(Mocks(Vec::new()), Some(secret.clone()));
+    let ask = |headers: &str| up.ask("POST", "/hub/state", headers, "{}").0;
+    assert_eq!(ask(""), 404);
+    assert_eq!(ask("X-Hub-Secret: no\r\n"), 404);
+    let own = format!("X-Hub-Secret: {secret}\r\n");
+    assert_eq!(ask(&own), 200);
+    assert_eq!(
+        ask(&format!("{own}Origin: http://127.0.0.1:{}\r\n", up.port)),
+        404
+    );
+    assert_eq!(ask(&format!("{own}X-Forwarded-For: 1.1.1.1\r\n")), 404);
+    let head = format!("POST /hub/state HTTP/1.1\r\nHost: h\r\nX-Hub-Secret: {secret}");
+    let Reply::Answer(answer) = up.hub.0.answer(&http::request(&head, PHONE), b"{}") else {
+        panic!("no answer");
+    };
+    assert_eq!(answer.status, 404, "not from the network");
+    // Without one there is no such door.
+    assert_eq!(Up::new().ask("POST", "/hub/state", &own, "{}").0, 404);
 }

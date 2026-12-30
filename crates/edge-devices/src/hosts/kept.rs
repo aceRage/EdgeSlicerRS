@@ -53,7 +53,7 @@ use serde_json::{Map, Value, json};
 
 use super::Address;
 
-const FILE: &str = "print_host_devices.json";
+pub const FILE: &str = "print_host_devices.json";
 /// The older build's files.
 const OLD_FILE: &str = "print_hosts.json";
 const OLD_SECRETS: &str = "print_host_secrets.json";
