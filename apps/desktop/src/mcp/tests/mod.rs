@@ -8,6 +8,7 @@ use super::{Mcp, guard::Launch};
 use crate::api::Session;
 
 mod page;
+mod pretend;
 mod tools;
 
 pub struct Copy {

@@ -131,6 +131,14 @@ list its elements and click, fill and answer them, open its menus, set the
 view, click and drag in the 3D view, and picture the window, a dialog or one
 element: the page draws the picture itself, so nothing is read from the
 screen and the window stays out of sight.
+A pretend Bambu Lab printer (X1C, A1, H2D or H3C) can stand in the Device
+tab: it lives inside the copy, reports what a tool gives it, and notes what
+the app would have sent. Four of the reference's 80 tools are left out, as
+the app has no phone hub and no Skip Objects window.
+
+`tools/mcp/agent_copy.py` starts such a copy, calls its tools and ends it,
+on a Mac, Windows or Linux; `agent_copy.py check` drives a copy of its own
+through a whole round and says what held.
 
 On a Mac, `tools/make_app.sh` builds the release app and wraps it in
 `target/EdgeSlicerRS.app` (or the path given), which opens as a window with

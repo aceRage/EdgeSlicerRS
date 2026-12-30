@@ -7,6 +7,10 @@ use edge_engine::MoveKind;
 use serde_json::{Map, Value, json};
 
 use super::{Session, lock, scene::Shown, settings::Book};
+use crate::{
+    mcp::pretend,
+    ultranet::{machine::Tray, printers::Printer},
+};
 
 /// The line (from 1) a layer of a G-code begins at, and its height.
 pub type LayerStart = (u32, f32);
@@ -119,5 +123,102 @@ impl Session {
     pub fn agent_setting(kind: &str, key: &str) -> Option<bool> {
         let book = Book::of(&json!({ "kind": kind })).ok()?;
         super::settings::known(book, key)
+    }
+}
+
+// ---- the pretend printer (PretendPrinter.hpp) ----
+
+impl Session {
+    /// Puts a sample in the place of the pretend printer there was, chosen
+    /// and connected. A test copy's only.
+    pub fn agent_pretend_load(
+        self: &std::sync::Arc<Self>,
+        sample: &'static pretend::Sample,
+    ) -> Result<Value, String> {
+        self.agent_pretend_remove()?;
+        pretend::printer().load(sample);
+        {
+            let mut kept = lock(&self.bambu.kept);
+            kept.put(
+                Printer {
+                    dev_id: sample.dev_id.into(),
+                    name: sample.name.into(),
+                    ip: sample.ip.into(),
+                    model: sample.model.into(),
+                },
+                Some(pretend::CODE.into()),
+            )?;
+            kept.select(sample.dev_id)?;
+        }
+        self.bambu.client.forget(sample.dev_id);
+        self.call("bambu_connect", &json!({ "dev_id": sample.dev_id }))
+    }
+
+    /// Takes the pretend printer away, and any left by an earlier run.
+    pub fn agent_pretend_remove(&self) -> Result<bool, String> {
+        let was = pretend::printer().loaded().is_some();
+        pretend::printer().remove();
+        let mut kept = lock(&self.bambu.kept);
+        for sample in &pretend::SAMPLES {
+            if kept.get(sample.dev_id).is_some() {
+                kept.remove(sample.dev_id)?;
+                self.bambu.client.forget(sample.dev_id);
+            }
+        }
+        Ok(was)
+    }
+
+    /// The pretend printer as the app understood its reports; null without
+    /// one.
+    pub fn agent_pretend(&self) -> Value {
+        let Some(sample) = pretend::printer().loaded() else {
+            return Value::Null;
+        };
+        let machine = self.bambu.client.remote(sample.dev_id).machine;
+        // An external spool has no sensor: it counts as loaded once a
+        // filament was named for it.
+        let tray = |tray: &Tray, external: bool| {
+            let loaded = if external {
+                !tray.kind.is_empty()
+            } else {
+                tray.exists
+            };
+            let mut told = json!({ "slot_id": tray.id, "loaded": loaded });
+            for (key, text) in [
+                ("type", &tray.kind),
+                ("color", &tray.color),
+                ("tray_info_idx", &tray.setting_id),
+            ] {
+                if !text.is_empty() {
+                    told[key] = json!(text);
+                }
+            }
+            told
+        };
+        let units: Vec<Value> = (machine.ams.iter())
+            // An AMS HT is there as its tray says (machine.rs `unit_bit`).
+            .filter(|unit| unit.exists || unit.kind == 4)
+            .map(|unit| {
+                let slots: Vec<Value> = unit.trays.iter().map(|one| tray(one, false)).collect();
+                json!({ "ams_id": unit.id, "type": unit.kind, "extruder": unit.extruder, "slots": slots })
+            })
+            .collect();
+        let external = machine.external.iter().chain(&machine.holders);
+        let spools: Vec<Value> = external.map(|one| tray(one, true)).collect();
+        let selected = lock(&self.bambu.kept).selected.as_deref() == Some(sample.dev_id);
+        json!({
+            "sample": sample.key,
+            "origin": sample.origin,
+            "name": sample.name,
+            "dev_id": sample.dev_id,
+            "printer_type": sample.model,
+            "selected": selected,
+            "developer_mode": machine.secured != Some(true),
+            "extruders": machine.extruders.unwrap_or(1),
+            "nozzle_temps": machine.nozzle.iter().map(|(now, target)| json!({ "now": now, "target": target })).collect::<Vec<_>>(),
+            "print_status": machine.print_status,
+            "ams": units,
+            "external_spools": spools,
+        })
     }
 }

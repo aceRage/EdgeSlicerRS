@@ -9,6 +9,7 @@ mod objects;
 mod painting;
 mod plates;
 mod presets;
+mod pretend;
 mod projects;
 mod settings;
 mod views;
@@ -36,6 +37,7 @@ pub const ALL: &[&[Entry]] = &[
     painting::TOOLS,
     widgets::TOOLS,
     views::TOOLS,
+    pretend::TOOLS,
 ];
 
 /// How long the page may take to put up what a tool changed.

@@ -291,7 +291,7 @@ fn a_part_is_painted_by_a_rule() {
     assert_eq!(kinds, ["seam", "supports"]);
     assert_eq!(
         copy.done("object_list", json!({}))["objects"][0]["painting"],
-        json!(["supports", "seam"])
+        json!({ "supports": true, "seam": true, "multi_material": false, "fuzzy_skin": false })
     );
     let clear = copy.done("clear_painting", json!({ "object": 0, "kind": "seam" }));
     assert_eq!(clear["undo_label"], "MCP clear painting");
@@ -356,6 +356,10 @@ fn a_plate_is_sliced_read_and_exported() {
     let file = copy.done("export_gcode", json!({ "name": "cube" }));
     let path = std::path::PathBuf::from(file["path"].as_str().unwrap());
     assert!(path.starts_with(copy.dir.path()) && path.is_file());
+    assert_eq!(file["name"], "cube.gcode");
+    let plates = copy.done("plate_list", json!({}));
+    let history = &plates["plates"][0]["print_history"];
+    assert_eq!(history[0]["action"], "exported");
     assert_eq!(
         copy.code("export_gcode", json!({ "name": "cube.gcode" })),
         "exists"

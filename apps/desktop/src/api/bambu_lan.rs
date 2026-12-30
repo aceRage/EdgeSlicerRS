@@ -106,6 +106,10 @@ impl Bambu {
     /// The bridge for this app: found where ULTRANET_BRIDGE.md section 2
     /// says, never started here. A test build finds none.
     pub(super) fn found(settings: Option<&std::path::Path>) -> Launcher {
+        // No bridge is started in an agent's test copy.
+        if crate::test_mode::enabled() {
+            return Launcher::Made(Arc::new(|| crate::mcp::pretend::printer().start()));
+        }
         if cfg!(test) {
             return Launcher::Absent;
         }
@@ -234,7 +238,9 @@ impl Status {
 /// A folder of its own for the files of one send, made.
 pub(super) fn bambu_folder() -> Result<std::path::PathBuf, String> {
     static FOLDERS: AtomicU64 = AtomicU64::new(1);
-    let folder = std::env::temp_dir()
+    // An agent's test copy writes to its own folder alone.
+    let folder = crate::test_mode::scratch()
+        .map_or_else(std::env::temp_dir, |folder| folder.join("mcp"))
         .join("EdgeSlicerRS")
         .join("ultranet")
         .join(format!(

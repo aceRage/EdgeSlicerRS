@@ -18,7 +18,8 @@ pub const TOOLS: &[Entry] = &[
         guard: Guard::Look,
         run: plate_list,
         here: "Different here: `problems` are what the page says of the plate, all told as `source` check, slice or \
-               gcode without what they lead to; no flushed grams, filament maps or `gcode_file` (get_gcode_text reads it).",
+               gcode without what they lead to; no flushed grams, filament maps or `gcode_file` (get_gcode_text \
+               reads it); `print_history` has action, time and what the plate's history shows as `lines`.",
     },
     Entry {
         name: "plate_select",
@@ -183,7 +184,7 @@ fn plate_list(mcp: &Arc<Mcp>, _: &Value, _: &Job) -> Result<Reply, Fail> {
             plate["layer_commands"] = json!(commands(mcp, &id, &tops(mcp, &id))?);
             plate["print_history"] = mcp
                 .ask("print_history", json!({ "plate": id }))
-                .map(|history| history.get("prints").cloned().unwrap_or(history))
+                .map(|history| json!(list(&history, "entries")))
                 .unwrap_or_else(|_| json!([]));
         }
         plates.push(plate);

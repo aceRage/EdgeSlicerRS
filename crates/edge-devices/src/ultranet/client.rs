@@ -22,9 +22,8 @@ use std::{
 
 use serde_json::{Value, json};
 
-#[cfg(any(test, feature = "mock"))]
-use super::link::Link;
 use super::{
+    link::Link,
     live::{Job, Live, Plates},
     machine::Machine,
 };
@@ -121,9 +120,9 @@ pub enum Launcher {
     Absent,
     /// The bridge's executable.
     Program(PathBuf),
-    /// A bridge made by a test.
-    #[cfg(any(test, feature = "mock"))]
-    Test(Arc<dyn Fn() -> Link + Send + Sync>),
+    /// A bridge in this process: a test's, or the pretend printer's of an
+    /// agent's test copy.
+    Made(Arc<dyn Fn() -> Link + Send + Sync>),
 }
 
 /// What `hello` was answered.
@@ -412,8 +411,7 @@ impl Client {
         match &self.launcher {
             Launcher::Program(path) => Some(path.to_string_lossy().into_owned()),
             Launcher::Absent => None,
-            #[cfg(any(test, feature = "mock"))]
-            Launcher::Test(_) => Some("(test)".into()),
+            Launcher::Made(_) => Some("(made)".into()),
         }
     }
 
@@ -506,8 +504,7 @@ impl Client {
                     return Err(why);
                 }
             },
-            #[cfg(any(test, feature = "mock"))]
-            Launcher::Test(make) => make(),
+            Launcher::Made(make) => make(),
         };
         let conn = Arc::new(Conn {
             writer: Mutex::new(link.writer),
