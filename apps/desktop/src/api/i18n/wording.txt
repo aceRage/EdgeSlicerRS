@@ -288,7 +288,6 @@ In use in this project
 not yet: 3D mice are not read
 not yet: Bambu Lab printers are not sent to
 not yet: STEP needs a CAD kernel, which the engine has not
-not yet: folders are not shown in the system's file manager
 not yet: models are not read from a ZIP archive
 not yet: no network test
 not yet: no prices or rates of your own are kept

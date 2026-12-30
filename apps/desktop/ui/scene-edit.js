@@ -857,6 +857,16 @@
       return this.commit(this.partMode() ? { op: 'drop', copies: [copies[0].copy.id], parts: ids } : { op: 'drop', copies: ids });
     },
 
+    // The objects selected, not their parts: one copy of each, `{ id, name }`
+    // (CustomModelsMenu.cpp `selected_sources`).
+    wholeObjects() {
+      const data = this.data();
+      if (!data || this.partMode()) return [];
+      const chosen = data.placings.filter((placing) => this.stage.selection().has(placing.id));
+      return chosen.filter((copy, at) => chosen.findIndex((other) => other.object === copy.object) === at)
+        .map((copy) => ({ id: copy.id, name: data.objects[copy.object].name }));
+    },
+
     // "Visibility" (GUI_Factories.cpp `append_menu_items_visibility`), for
     // objects or parts by their keys (stage.js `setView`).
     visibility(keys) {
@@ -996,6 +1006,8 @@
           disabled: !this.hasPrinter() || copies.some((copy) => data.objects[copy.object].cut), title: t('Scale an object to fit the build volume'),
         }],
         // GUI_Factories.cpp `append_menu_item_export_stl`.
+        // `append_menu_item_save_custom_model`.
+        [`${t('Save to Custom Models')}...`, () => attempt(() => window.CustomModels.save(this.wholeObjects())), window.CustomModels.saves(copies)],
         [`${t('Export as one STL')}...`, () => attempt(() => Menu.exportStl({ copies: copies.map((copy) => copy.id) }))],
         ...(copies.length > 1 ? [[`${t('Export as STLs')}...`, () => attempt(() => Menu.exportStls({ copies: copies.map((copy) => copy.id) }))]] : []),
       ];
