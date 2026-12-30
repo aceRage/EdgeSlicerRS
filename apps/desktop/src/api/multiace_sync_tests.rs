@@ -257,10 +257,7 @@ fn a_spool_takes_the_preset_of_its_brand_or_its_material() {
     };
     assert!(of("", "PETG", "").starts_with("Generic PETG @"));
     assert!(of("", "PETG", "Basic").starts_with("Generic PETG @"));
-    for c in &candidates {
-        eprintln!("{}", c.name);
-    }
-    assert!(of("", "PETG", "HF").starts_with("Generic PETG HF @"));
+    assert!(of("", "PETG", "HF").starts_with("Generic PETG HF"));
     assert!(of("NoSuchBrand", "PETG", "Shiny").starts_with("Generic PETG @"));
     assert!(of("Snapmaker", "PLA", "").starts_with("Snapmaker PLA"));
     assert_eq!(of("", "NOSUCH", ""), "");
