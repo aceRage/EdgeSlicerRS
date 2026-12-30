@@ -48,6 +48,7 @@ mod memory;
 mod menu;
 mod mesh;
 mod mixed;
+mod multiace_sync;
 mod nozzles;
 mod older_projects;
 mod paint;
@@ -2488,6 +2489,8 @@ impl Session {
                 "print_host": text("print_host"),
                 "print_host_webui": text("print_host_webui"),
                 "has_api_key": text("printhost_apikey").is_some(),
+                // Tools that multiACE feeds: their spools are read from it.
+                "virtual_tools": print_host::has_virtual_tools(&settings),
                 "bed_types": bed_types(&settings, vendor, choices.bed_type.as_deref()),
             })
         });

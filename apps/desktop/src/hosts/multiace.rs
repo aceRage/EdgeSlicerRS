@@ -10,6 +10,8 @@
 //!
 //! No key is sent: the inbox wants none.
 
+pub mod loadout;
+
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
@@ -22,24 +24,16 @@ const INBOX: &str = "multiace/api/preflight/inbox";
 const PAGE: &str = "/multiace/";
 
 /// The web origin multiACE is served on, from what the person typed
-/// (`origin_of`, and the dialog's `validate`). Moonraker's port 7125 is
+/// (`origin_of`); none where there is no usable host. Moonraker's port 7125 is
 /// dropped, as `typed_address` drops it: multiACE is never served there.
-pub fn origin(typed: &str) -> Result<String, String> {
-    let bad = || {
-        tr(
-            "This is not an address EdgeSlicer can send to. Enter the printer's IP address or host name, for example 192.168.1.50.",
-        )
-    };
+pub fn origin_of(typed: &str) -> Option<String> {
     let typed = typed.trim();
-    if typed.is_empty() {
-        return Err(tr("Enter the printer's IP address or host name."));
-    }
     let (scheme, rest) = match typed.split_once("://") {
         Some((scheme, rest)) => (scheme.to_lowercase(), rest),
         None => ("http".to_owned(), typed),
     };
     if scheme != "http" && scheme != "https" {
-        return Err(bad());
+        return None;
     }
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
@@ -48,7 +42,7 @@ pub fn origin(typed: &str) -> Result<String, String> {
         || authority.starts_with(':')
         || authority.contains([' ', '\t', '\\', '"', '<', '>'])
     {
-        return Err(bad());
+        return None;
     }
     // A bare IPv6 address gets its brackets.
     let mut authority = authority.to_owned();
@@ -60,7 +54,20 @@ pub fn origin(typed: &str) -> Result<String, String> {
     {
         authority = host.to_owned();
     }
-    Ok(format!("{scheme}://{authority}"))
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// The origin a file is sent to, or why there is none (the dialog's
+/// `validate`).
+pub fn origin(typed: &str) -> Result<String, String> {
+    if typed.trim().is_empty() {
+        return Err(tr("Enter the printer's IP address or host name."));
+    }
+    origin_of(typed).ok_or_else(|| {
+        tr(
+            "This is not an address EdgeSlicer can send to. Enter the printer's IP address or host name, for example 192.168.1.50.",
+        )
+    })
 }
 
 /// The name a file is sent under (`inbox_file_name`): no folder, none of the
@@ -165,10 +172,14 @@ impl MultiAce {
     }
 
     fn unreachable(&self, why: &str) -> String {
+        Self::unreachable_at(&self.origin, why)
+    }
+
+    fn unreachable_at(origin: &str, why: &str) -> String {
         let said = tr(
             "Could not reach multiACE at %s. Check that the printer is on and on the same network as this computer.",
         );
-        format!("{}\n\n{why}", said.replace("%s", &self.origin))
+        format!("{}\n\n{why}", said.replace("%s", origin))
     }
 
     /// The name of the file waiting in the inbox, if one is. Another answer

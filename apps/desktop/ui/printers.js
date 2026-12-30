@@ -116,16 +116,20 @@ function showPrinterBlock() {
   // The printers that say what they hold: a U1's toolheads, a Bambu Lab
   // printer's AMS (Plater.cpp `update_filament_sync_button`).
   const ams = Boolean(onModel && onModel.vendor === 'BBL');
+  // A U1 with multiACE: the spools loaded on that.
   const sync = $('filament-sync');
-  sync.hidden = !(ams || (onModel && onModel.model === 'Snapmaker U1'));
-  sync.dataset.from = ams ? 'ams' : 'heads';
-  sync.title = ams ? t('Synchronize filament list from AMS') : t('Sync Filament Information');
+  const heads = Boolean(onModel && onModel.model === 'Snapmaker U1');
+  const multiace = Boolean(onModel && state.settled.printer && state.settled.printer.virtual_tools);
+  sync.hidden = !(ams || heads || multiace);
+  sync.dataset.from = ams ? 'ams' : (multiace ? 'multiace' : 'heads');
+  if (ams) sync.title = t('Synchronize filament list from AMS');
+  else sync.title = multiace ? t('Read from multiACE') : t('Sync Filament Information');
   sync.setAttribute('aria-label', sync.title);
   // "Synchronize nozzle information": the same printers' (Plater.cpp
   // `m_printerinfo_syncbtn`).
   const nozzleSync = $('nozzle-sync');
-  nozzleSync.hidden = sync.hidden;
-  nozzleSync.dataset.from = sync.dataset.from;
+  nozzleSync.hidden = !(ams || heads);
+  nozzleSync.dataset.from = ams ? 'ams' : 'heads';
   nozzleSync.title = t('Synchronize nozzle information');
   nozzleSync.setAttribute('aria-label', nozzleSync.title);
 
