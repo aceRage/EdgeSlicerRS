@@ -105,6 +105,7 @@ const asking = {
   gcode: 'Save the G-code as (a full path)',
   gcode3mf: 'Save the sliced file as (a full path)',
   compare: t('Select a G-code or 3MF file'),
+  gcode_config: t('Select a sliced G-code file to import settings from:'),
   project: 'Save the project as (a full path)',
   csv_open: 'Path of the CSV file of points',
   csv_save: 'Export the points as (a full path)',

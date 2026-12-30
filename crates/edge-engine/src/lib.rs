@@ -203,7 +203,7 @@ pub use model::image_fill::{
 };
 pub use model::import_mode::MadeFit;
 pub use model::measure;
-pub use model::printed::settings_in;
+pub use model::printed::{block as settings_block, settings_in};
 pub use model::sculpted;
 pub use model::textured;
 pub use model::{

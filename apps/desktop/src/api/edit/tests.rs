@@ -570,7 +570,7 @@ fn geometry_is_added_to_the_project_shown_cloned_and_arranged() {
 
 /// Boxes, each `(corner, size)`, as one mesh in a binary STL file: the
 /// separate shells a model of several pieces is made of.
-fn boxes(path: &Path, boxes: &[([f32; 3], [f32; 3])]) -> String {
+pub(in crate::api) fn boxes(path: &Path, boxes: &[([f32; 3], [f32; 3])]) -> String {
     let mut triangles: Vec<[[f32; 3]; 3]> = Vec::new();
     for (at, size) in boxes {
         let corner = |i: usize| -> [f32; 3] {

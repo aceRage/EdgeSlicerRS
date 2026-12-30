@@ -240,6 +240,11 @@ fn pick(
             .set_file_name("curve.csv")
             .blocking_save_file(),
         // "Compare Slices"'s "Browse..." (SliceCompareFrame.cpp l.462).
+        // "Import Config from G-code" (MainFrame.cpp).
+        "gcode_config" => dialog
+            .set_title("Select a sliced G-code file to import settings from:")
+            .add_filter("G-code files", &["gcode", "g", "ngc"])
+            .blocking_pick_file(),
         "compare" => dialog
             .set_title("Select a G-code or 3MF file")
             .add_filter("G-code/3MF files", &["gcode", "3mf"])

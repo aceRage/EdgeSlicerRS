@@ -1693,6 +1693,7 @@ impl Session {
             }
             "unsaved" => Ok(self.unsaved()),
             "project_keep_values" => self.keep_values(args),
+            "config_from_gcode" => self.config_from_gcode(args),
             "project_removed_pause_seen" => self.removed_pause_seen(args),
             "project_set" => {
                 let before = {

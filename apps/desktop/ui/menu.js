@@ -144,6 +144,17 @@ const Menu = (() => {
     uncut(answer.uncut);
   }
 
+  // What a G-code file was sliced with, for the project shown
+  // (src/api/gcode_file.rs `config_from_gcode`).
+  async function configFromGcode() {
+    const path = await pick('gcode_config');
+    if (!path) return;
+    const listing = await call('config_from_gcode', { project: activeId(), path });
+    state.project = null;
+    await applyListing(listing);
+    say([listing.said, listing.removed].filter(Boolean).join('\n'));
+  }
+
   // One of the app's own folders in the system's file manager; in a browser
   // its path is said.
   async function showFolder(name) {
@@ -420,6 +431,7 @@ const Menu = (() => {
       case 'import.model':
         if (!edit || state.tab !== 'prepare') return false;
         return go(() => edit.add());
+      case 'import.gcode_config': return go(configFromGcode);
       case 'import.configs': return go(() => presets('import'));
       case 'export.preset_bundle': return go(() => presets('export'));
       case 'export.stl': return go(() => exportStl());

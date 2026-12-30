@@ -291,7 +291,6 @@ not yet: STEP needs a CAD kernel, which the engine has not
 not yet: models are not read from a ZIP archive
 not yet: no network test
 not yet: no prices or rates of your own are kept
-not yet: settings are not read from a G-code file
 not yet: the app follows the system's dark or light
 not yet: the app has one window
 not yet: the app keeps no logs

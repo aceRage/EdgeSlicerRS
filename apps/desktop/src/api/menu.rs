@@ -252,7 +252,6 @@ use Node::{Item as I, Line};
 const NO_HUB: &str = "not yet: there is no Home tab";
 const ONE_WINDOW: &str = "not yet: the app has one window";
 const NO_ZIP: &str = "not yet: models are not read from a ZIP archive";
-const NO_GCODE_CONFIG: &str = "not yet: settings are not read from a G-code file";
 const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has not";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
@@ -310,8 +309,7 @@ static IMPORT: &[Node] = &[
         "Load print/filament/printer settings embedded in a sliced G-code file",
         When::Always,
     )
-    .dots()
-    .waits(NO_GCODE_CONFIG)),
+    .dots()),
 ];
 
 static EXPORT: &[Node] = &[

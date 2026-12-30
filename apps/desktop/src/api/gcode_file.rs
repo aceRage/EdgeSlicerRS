@@ -214,6 +214,69 @@ impl Session {
         self.gcode_place(path, model, BTreeMap::from([(0, Arc::new(printed))]))
     }
 
+    /// `config_from_gcode { project?, path }`: the settings a G-code file
+    /// was sliced with become the project's own (MainFrame.cpp
+    /// `import_config_from_gcode`). Its objects stay. A step that can be
+    /// taken back, which the reference's is not.
+    pub(super) fn config_from_gcode(&self, args: &Value) -> Result<Value, String> {
+        let path = Path::new(super::needed(args, "path")?);
+        let about = std::fs::metadata(path).map_err(|e| format!("{}: {e}", shown(path)))?;
+        if about.len() > MOST_BYTES {
+            return Err(format!("{}: the file is too large", shown(path)));
+        }
+        let text = std::fs::read(path).map_err(|e| format!("{}: {e}", shown(path)))?;
+        let (settings, left_out) = edge_engine::settings_block(&text).ok_or_else(|| {
+            format!(
+                "{}: the file does not say which settings it was sliced with",
+                shown(path)
+            )
+        })?;
+        drop(text);
+        let stage = self.stage_of(args)?;
+        let bed = stage.bed();
+        let mut state = lock(&self.state);
+        let at = state.target(args)?;
+        let project = &mut state.projects[at];
+        if project.preview_only() {
+            return Err("a G-code file is only looked at: open a project first".into());
+        }
+        let mut model = (project.file.as_ref()).map_or_else(Model::new, |file| file.model.clone());
+        model.take_settings(bed.as_ref(), settings);
+        let file = Arc::new(File {
+            path: (project.file.as_ref()).and_then(|file| file.path.clone()),
+            ..File::of(model)
+        });
+        let choices = super::Choices {
+            from_presets: false,
+            bed_type: None,
+            over: BTreeMap::new(),
+            filament_over: Vec::new(),
+            printer_over: BTreeMap::new(),
+            flushing: super::flushing::Multiplier::Own,
+            nozzles: super::nozzles::Nozzles::default(),
+            ..project.choices.clone()
+        };
+        let choices = std::mem::replace(&mut project.choices, choices);
+        let was = project.file.replace(file);
+        project.taken = super::printers::taken::Taken::default();
+        project.dropped.clear();
+        project.replaced = None;
+        project.put_back = None;
+        super::edit::push_settings(project, "Import Config from G-code", was, choices);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let removed = (left_out > 0).then(|| {
+            i18n::fill(
+                &i18n::tr("Post-processing scripts and similar settings from \"%1%\" were removed. Your own settings are used instead."),
+                &[&name],
+            )
+        });
+        Ok(state.listing_with(json!({
+            "title": i18n::tr("Import result"),
+            "said": i18n::tr("Settings imported from the G-code file as modified presets."),
+            "removed": removed,
+        })))
+    }
+
     /// The G-code of a project file that holds no objects; nothing for any
     /// other.
     pub(super) fn gcode_within(

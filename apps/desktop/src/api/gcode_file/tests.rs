@@ -182,3 +182,64 @@ fn a_file_that_is_no_print_is_refused() {
     assert_eq!(summary["gcode"]["grams"], Value::Null);
     assert_eq!(summary["remarks"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn what_a_file_was_sliced_with_is_taken_into_a_project() {
+    let session = Arc::new(Session::new(None));
+    let id = sliced(&session);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.gcode");
+    ask(&session, "export", json!({ "project": id, "path": path }));
+    // As another computer wrote it, with a program to run.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text
+        .lines()
+        .filter(|line| !line.starts_with("; post_process") && !line.starts_with("; wall_loops"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace(
+            "; CONFIG_BLOCK_START",
+            "; CONFIG_BLOCK_START\n; post_process = /usr/bin/tidy\n; wall_loops = 7",
+        );
+    std::fs::write(&path, text).unwrap();
+
+    let block =
+        crate::api::edit::tests::boxes(&dir.path().join("block.stl"), &[([0.0; 3], [20.0; 3])]);
+    let project = ask(&session, "project_open", json!({ "path": block }))["id"].clone();
+    let detail = |project: &Value| ask(&session, "project", json!({ "project": project }));
+    let before = detail(&project)["choices"].clone();
+    assert_eq!(before["source"], "presets");
+    let take = json!({ "project": project, "path": path });
+    let answer = ask(&session, "config_from_gcode", take.clone());
+    assert!(
+        answer["removed"].as_str().unwrap().contains("small.gcode"),
+        "{answer}"
+    );
+    assert_eq!(detail(&project)["choices"]["source"], "project");
+    let loops = |project: &Value| {
+        let args = json!({ "project": project, "kind": "process" });
+        ask(&session, "settings", args)["values"]["wall_loops"].clone()
+    };
+    assert_eq!(loops(&project), "7");
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    assert_eq!(scene["placings"].as_array().unwrap().len(), 1);
+    // It is a step like any other, with what was chosen before.
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(detail(&project)["choices"], before);
+    ask(&session, "redo", json!({ "project": project }));
+    assert_eq!(detail(&project)["choices"]["source"], "project");
+    assert_eq!(loops(&project), "7");
+    // Saved, it holds them.
+    let saved = dir.path().join("saved.3mf");
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": project, "path": saved }),
+    );
+    let again = Model::open(&saved).unwrap();
+    assert_eq!(again.settings().unwrap().text("wall_loops"), Some("7"));
+
+    // A file that says nothing of its settings changes nothing.
+    std::fs::write(&path, "G1 X1 Y1 E1\n").unwrap();
+    assert!(session.call("config_from_gcode", &take).is_err());
+}
