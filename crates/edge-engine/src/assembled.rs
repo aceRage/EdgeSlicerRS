@@ -28,7 +28,7 @@ impl ModelObject {
 
 /// What stands at least this high over the bed floats (AutoDrop.hpp
 /// `AUTO_DROP_FLOATING_Z`).
-const FLOATING: f64 = 0.05;
+pub(super) const FLOATING: f64 = 0.05;
 
 impl Model {
     /// Sets "Auto-Drop" of objects (Selection.cpp `set_auto_drop`): with it

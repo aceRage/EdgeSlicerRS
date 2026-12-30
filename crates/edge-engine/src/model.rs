@@ -114,9 +114,12 @@ mod face_under;
 mod fit_volume;
 #[path = "sunk.rs"]
 mod sunk;
+#[path = "surface_under.rs"]
+mod surface_under;
 pub use align::{AlignTo, Aligned, Side};
 pub use face_under::{FaceUnder, Neighbours};
 pub use fit_volume::{BuildVolume, FitVolume, GAP_MOST};
+pub use surface_under::{SnapHeld, SurfaceUnder};
 
 #[path = "edited.rs"]
 pub mod edited;

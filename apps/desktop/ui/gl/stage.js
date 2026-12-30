@@ -1219,6 +1219,7 @@
         const painter = this.brush();
         if (painter && painter.wheel(event)) return;
         if (this.model.tab === 'prepare' && GL.ears && GL.ears.active() && GL.ears.wheel(event)) return;
+        if (this.model.tab === 'prepare' && GL.snap && GL.snap.wheel(event)) { this.frame(); return; }
         // A notch of a wheel is a step; a pad sends many small ones, and
         // a pinch comes as a wheel with Ctrl.
         const notch = event.deltaMode === 1 ? 3 : event.ctrlKey ? 10 : 100;

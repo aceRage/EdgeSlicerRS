@@ -591,7 +591,7 @@ pub(super) const PRICES: &str = "gcode_include_filament_prices";
 /// (GLGizmoPainterBase.cpp `save_spread_settings`) and what the Move
 /// tool's "Align" goes by (GizmoObjectManipulation.cpp `save_align_origin`), and which
 /// faces "Lay on face" takes (GLGizmoFlatten.cpp `set_mode`).
-const KEPT_QUIETLY: [&str; 15] = [
+const KEPT_QUIETLY: [&str; 18] = [
     "preview_last_view_type",
     "print_action_last",
     "support_paint_highlight_mode",
@@ -607,6 +607,9 @@ const KEPT_QUIETLY: [&str; 15] = [
     "align_origin_z",
     "align_anchor_mode",
     "lay_on_face_mode",
+    "move_snap_spin_fine",
+    "move_snap_spin_coarse",
+    "move_snap_spin_always_fine",
 ];
 
 fn every() -> impl Iterator<Item = &'static Pref> {

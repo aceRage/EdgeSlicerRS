@@ -16,7 +16,7 @@ type Vec3 = [f64; 3];
 /// (`FLATTEN_FACE_MAX_ANGLE_DEG`).
 const TURN: f64 = 0.5;
 /// A larger face is not drawn whole (`FLATTEN_FACE_MAX_DRAWN_FACETS`).
-const MOST_DRAWN: usize = 200_000;
+pub(super) const MOST_DRAWN: usize = 200_000;
 /// The meshes whose neighbours are kept.
 const KEPT: usize = 4;
 
@@ -28,7 +28,7 @@ type Around = Arc<Vec<[Option<u32>; 3]>>;
 pub struct Neighbours(Mutex<Vec<(Weak<Mesh>, Around)>>);
 
 impl Neighbours {
-    fn of(&self, mesh: &Arc<Mesh>) -> Around {
+    pub(super) fn of(&self, mesh: &Arc<Mesh>) -> Around {
         let held = |weak: &Weak<Mesh>| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(mesh));
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         known.retain(|(weak, _)| weak.strong_count() > 0);
@@ -58,11 +58,11 @@ pub struct FaceUnder {
     pub corners: Vec<Vec3>,
 }
 
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
+pub(super) fn sub(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|k| a[k] - b[k])
 }
 
-fn dot(a: Vec3, b: Vec3) -> f64 {
+pub(super) fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -74,11 +74,11 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
     ]
 }
 
-fn long(a: Vec3) -> f64 {
+pub(super) fn long(a: Vec3) -> f64 {
     dot(a, a).sqrt()
 }
 
-fn across([a, b, c]: [Vec3; 3]) -> Vec3 {
+pub(super) fn across([a, b, c]: [Vec3; 3]) -> Vec3 {
     cross(sub(b, a), sub(c, a))
 }
 
@@ -91,7 +91,7 @@ fn thin(corners: [Vec3; 3]) -> bool {
 
 /// The triangles round `seed` that lie as it does, joined to it through
 /// others that do; thin ones are taken along.
-fn flat(mesh: &Mesh, around: &[[Option<u32>; 3]], seed: usize) -> Vec<u32> {
+pub(super) fn flat(mesh: &Mesh, around: &[[Option<u32>; 3]], seed: usize) -> Vec<u32> {
     let corners = |t: usize| mesh.triangle(t).map(|corner| corner.map(f64::from));
     if thin(corners(seed)) {
         return vec![seed as u32];

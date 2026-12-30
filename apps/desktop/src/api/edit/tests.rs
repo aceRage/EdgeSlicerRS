@@ -3982,3 +3982,67 @@ fn the_shipped_models_are_added_to_an_empty_project() {
     let scene = edit(&session, json!({ "op": "primitive_add", "shape": "Cube" }));
     assert_eq!(count(&scene), before + 1);
 }
+
+#[test]
+fn a_face_put_on_another_object_keeps_the_copy_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("box.stl"),
+        &[([0.0; 3], [30.0, 20.0, 10.0])],
+    );
+    let session = Arc::new(Session::new(None));
+    stl_project(&session, &path);
+    let first = ask(&session, "scene", json!({}))["placings"][0]["id"].clone();
+    let cloned = edit(
+        &session,
+        json!({ "op": "clone", "copies": [first], "count": 1 }),
+    );
+    let second = cloned["made"][0].clone();
+    let placing = |scene: &Value, id: &Value| {
+        (scene["placings"].as_array().unwrap().iter())
+            .find(|placing| placing["id"] == *id)
+            .unwrap()
+            .clone()
+    };
+    let under = placing(&cloned["scene"], &second);
+    let (low, high) = (numbers(&under["box"][0]), numbers(&under["box"][1]));
+    let at = [low[0] + 3.0, low[1] + 4.0, 100.0];
+    let line = json!({ "copy": first, "origin": at, "direction": [0.0, 0.0, -1.0] });
+    let ask_at = |more: Value| {
+        let mut line = line.clone();
+        (line.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+        ask(&session, "scene_surface_at", line)["surface"].clone()
+    };
+    let found = ask_at(json!({}));
+    assert_eq!(found["copy"], second);
+    assert_eq!(found["name"], "box.stl");
+    assert_eq!(numbers(&found["normal"]), [0.0, 0.0, 1.0]);
+    let point = numbers(&found["point"]);
+    assert!((point[2] - high[2]).abs() < 1e-6, "{point:?}");
+    assert_eq!(found["corners"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        ask_at(json!({ "known": found["key"] }))["corners"],
+        Value::Null
+    );
+    assert_eq!(ask_at(json!({ "own": true })), Value::Null);
+    assert_eq!(ask_at(json!({ "unseen": [second] })), Value::Null);
+
+    // The first put on it stays there, its "Auto-Drop" off, which is said.
+    let mut matrix = under["matrix"].clone();
+    matrix[14] = json!(matrix[14].as_f64().unwrap() + 10.0);
+    let snapped = edit(
+        &session,
+        json!({ "op": "transform", "name": "Snap to surface", "copies": [{ "id": first, "matrix": matrix }] }),
+    );
+    assert_eq!(snapped["done"], "Snap to surface");
+    assert!(
+        (snapped["note"].as_str().unwrap()).contains("snap to surface"),
+        "{}",
+        snapped["note"]
+    );
+    let stands = placing(&snapped["scene"], &first);
+    assert!((numbers(&stands["box"][0])[2] - 10.0).abs() < 1e-3);
+    let undone = ask(&session, "undo", json!({}));
+    let back = placing(&undone["scene"], &first);
+    assert_eq!(numbers(&back["box"][0])[2], 0.0);
+}

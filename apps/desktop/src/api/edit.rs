@@ -41,7 +41,7 @@ mod fit_volume;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 22] = [
+pub(super) const JSON: [&str; 23] = [
     "scale_to_volume",
     "plate_vase_asks",
     "split_asks",
@@ -52,6 +52,7 @@ pub(super) const JSON: [&str; 22] = [
     "redo",
     "scene_faces",
     "scene_face_at",
+    "scene_surface_at",
     "cut_section",
     "cut_pick",
     "cut_parts",
@@ -995,7 +996,7 @@ fn drawn_json(drawn: &edge_engine::RecipeDrawn) -> Value {
 
 /// What an edit by the gizmos or the number fields may be called in the
 /// history: the reference's own names for them.
-const TRANSFORMS: [&str; 10] = [
+const TRANSFORMS: [&str; 11] = [
     "Move Object",
     "Tool Move",
     "Tool Rotate",
@@ -1006,7 +1007,11 @@ const TRANSFORMS: [&str; 10] = [
     "Set Position",
     "Set Orientation",
     "Set Scale",
+    SNAPPED,
 ];
+
+/// A face put against another one: a copy left hanging there stays.
+const SNAPPED: &str = "Snap to surface";
 
 /// What an edit came to, beyond the model as it then is.
 #[derive(Default)]
@@ -1427,7 +1432,24 @@ impl Session {
                         .collect()
                 };
                 let before = stand(model);
-                model.set_transforms(bed, &to).map_err(failed)?;
+                if name == SNAPPED {
+                    for (copy, scene) in &to {
+                        if model.stand_snapped(bed, *copy, *scene).map_err(failed)? {
+                            outcome.note = (model.objects().iter())
+                                .find(|held| held.copies().iter().any(|one| one.id() == *copy))
+                                .map(|held| {
+                                    let tr = super::i18n::tr;
+                                    let way = tr("snap to surface");
+                                    super::i18n::fill(
+                                        &tr(super::measure::LIFTED),
+                                        &[&held.name(), &way],
+                                    )
+                                });
+                        }
+                    }
+                } else {
+                    model.set_transforms(bed, &to).map_err(failed)?;
+                }
                 // One raised off the bed that "Auto-Drop" has put back.
                 outcome.unchanged = stand(model).iter().zip(&before).all(|pair| match pair {
                     (Some(now), Some(before)) => (now.iter().flatten())
@@ -2124,6 +2146,7 @@ impl Session {
             "undo" | "redo" => self.step(args, name == "undo"),
             "scene_faces" => self.scene_faces(args),
             "scene_face_at" => self.scene_face_at(args),
+            "scene_surface_at" => self.scene_surface_at(args),
             "split_asks" => self.split_asks(args),
             "plate_vase_asks" => self.plate_vase_asks(args),
             "cut_section" => self.cut_section(args),
@@ -2658,6 +2681,65 @@ impl Session {
             json!({ "key": key, "normal": face.normal, "recessed": face.recessed, "corners": corners })
         });
         Ok(json!({ "project": stage.id, "copy": copy, "face": face }))
+    }
+
+    /// The face under the pointer for "Snap face to surface", by a line of
+    /// sight in the scene: of what is held (`copy`, or its `part` alone)
+    /// where `own`, else of everything but that and the copies `unseen`.
+    /// `{ surface }`, null or `{ key, copy, part, name, point, normal,
+    /// corners }` in the scene. The corners are left out of the face the
+    /// page has already (`known`, its key), and where only the "point" is
+    /// asked for.
+    fn scene_surface_at(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let held = edge_engine::SnapHeld {
+            copy: whole(args, "copy")?,
+            part: args.get("part").and_then(Value::as_u64),
+        };
+        let own = args.get("own").and_then(Value::as_bool) == Some(true);
+        let unseen: Vec<u64> = (args.get("unseen").and_then(Value::as_array))
+            .map(|list| list.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
+        let (origin, direction) = (numbers(args, "origin")?, numbers(args, "direction")?);
+        let bed = stage.bed();
+        let model = (stage.file.as_ref())
+            .map(|file| &file.model)
+            .ok_or("the project is empty: it has no objects")?;
+        let found = model
+            .surface_under(
+                bed.as_ref(),
+                &self.around,
+                held,
+                own,
+                &unseen,
+                origin,
+                direction,
+            )
+            .map_err(|e| e.to_string())?;
+        let surface = found.map(|found| {
+            let face = &found.face;
+            let key = format!("{}-{}-{}", found.copy, face.part, face.first);
+            let known = args["known"] == key || args["known"] == "point";
+            let object = (model.objects().iter())
+                .find(|object| object.copies().iter().any(|copy| copy.id() == found.copy));
+            // The object's name, with the part's where it has several.
+            let name = object.map(|object| {
+                let shape = object.shape();
+                let part = (shape.part_ids().iter().zip(shape.parts()))
+                    .find(|(id, _)| **id == face.part && shape.parts().len() > 1)
+                    .and_then(|(_, part)| part.name.as_deref());
+                match part {
+                    Some(part) => format!("{} / {part}", object.name()),
+                    None => object.name().to_owned(),
+                }
+            });
+            json!({
+                "key": key, "copy": found.copy, "part": face.part, "name": name,
+                "point": found.point, "normal": face.normal,
+                "corners": (!known).then_some(&face.corners),
+            })
+        });
+        Ok(json!({ "project": stage.id, "surface": surface }))
     }
 
     /// Where a plane cuts a copy's object ("Cut", while the plane is
