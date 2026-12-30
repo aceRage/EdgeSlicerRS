@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use edge_config::Value;
 use edge_engine::tops::limits::Accepted;
-use edge_engine::{Chosen, Overrides, Sliced, Unwatched, Warning};
+use edge_engine::{Chosen, Model, Overrides, Sliced, Unwatched, Warning};
 use edge_mesh::Mesh;
 
 const X1C: &str = "Bambu Lab X1 Carbon";
@@ -72,6 +72,16 @@ fn roof(fall: f64) -> Mesh {
 }
 
 fn sliced(mesh: &Mesh, accepted: Accepted, changes: &[(&str, &str)]) -> Sliced {
+    sliced_with(mesh, accepted, changes, &[])
+}
+
+/// The same with settings of the object's own.
+fn sliced_with(
+    mesh: &Mesh,
+    accepted: Accepted,
+    changes: &[(&str, &str)],
+    own: &[(&str, &str)],
+) -> Sliced {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
         "edge-curved-tops-{}-{}.stl",
@@ -79,9 +89,15 @@ fn sliced(mesh: &Mesh, accepted: Accepted, changes: &[(&str, &str)]) -> Sliced {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::write(&path, edge_mesh::stl::to_binary(mesh)).unwrap();
-    let opened = edge_engine::open(&path, None);
+    let opened = Model::open(&path);
     std::fs::remove_file(&path).unwrap();
-    let loaded = opened.unwrap().place().unwrap();
+    let mut model = opened.unwrap();
+    let own: Vec<_> = (own.iter())
+        .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
+        .collect();
+    let object = model.objects()[0].id();
+    model.set_object_settings(None, object, &own).unwrap();
+    let loaded = model.place(None).unwrap();
     let overrides = Overrides {
         curved_tops: accepted,
         ..Overrides::default()
@@ -276,6 +292,36 @@ fn the_flat_top_under_the_block_is_gone() {
     };
     let (curved, flat): (f64, f64) = (of("1"), of("0"));
     assert!((curved / flat - 1.0).abs() < 0.05, "{curved} beside {flat}");
+}
+
+/// CurvedTops.cpp `apply_curved_tops` reads the object's own config: what
+/// the object sets counts as set for the plate, and it alone over that.
+#[test]
+fn an_object_has_its_top_curved_for_itself() {
+    let mesh = capped(4.0, 1.2);
+    let moves = |print: &Sliced| {
+        let text = String::from_utf8(written(print).unwrap().text).unwrap();
+        let moves = text.lines().filter(|line| line.starts_with('G'));
+        moves.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let how = [
+        ("curved_tops_layers", "2"),
+        ("curved_tops_max_angle", "12"),
+        ("curved_tops_pattern", "concentric"),
+    ];
+    let plate = sliced(&mesh, Accepted::default(), &how);
+    let off = [("curved_tops_enabled", "0")];
+    let own: Vec<_> = [("curved_tops_enabled", "1")].into_iter().chain(how).collect();
+    let object = sliced_with(&mesh, Accepted::default(), &off, &own);
+    assert!(said(&plate).contains("2 curved layers"), "{}", said(&plate));
+    assert!(said(&object).contains("2 curved layers"), "{}", said(&object));
+    assert!(moves(&object) == moves(&plate));
+    assert!(!object.gaps().iter().any(|gap| gap.contains("curved_tops")));
+
+    let flat = sliced(&mesh, Accepted::default(), &off);
+    let object = sliced_with(&mesh, Accepted::default(), &[], &off);
+    assert_eq!(said(&object), "");
+    assert!(moves(&object) == moves(&flat));
 }
 
 /// A file in which the head would go through what is printed is not given.

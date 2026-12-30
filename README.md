@@ -1359,12 +1359,12 @@ Working:
   | brim filament (`brim_filament_id`) | yes | ignored (as the reference) | ignored | ignored |
   | brim type, width, gap and ears | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
-  | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
-  | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
+  | supports on/off and their options with what stands beside them and holds them (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
+  | holes to polyholes, `make_overhang_printable`, `offset_layers`, Z contouring | yes | yes | yes | yes |
   | curved tops | yes | ignored | ignored | ignored (an object with ranges is refused) |
   | hollow parts | yes | yes | ignored (as the reference) | yes (the lowest range a part is in) |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
-  | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
+  | jerks, first layer and travel accelerations, `overhang_ramp_acceleration`, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
   | dense layers of supports: how many, spacing, pattern, loop, filament, ironing with its flow, spacing and pattern | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
   | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
