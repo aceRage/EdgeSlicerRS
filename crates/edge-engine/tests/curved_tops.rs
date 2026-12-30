@@ -311,10 +311,17 @@ fn an_object_has_its_top_curved_for_itself() {
     ];
     let plate = sliced(&mesh, Accepted::default(), &how);
     let off = [("curved_tops_enabled", "0")];
-    let own: Vec<_> = [("curved_tops_enabled", "1")].into_iter().chain(how).collect();
+    let own: Vec<_> = [("curved_tops_enabled", "1")]
+        .into_iter()
+        .chain(how)
+        .collect();
     let object = sliced_with(&mesh, Accepted::default(), &off, &own);
     assert!(said(&plate).contains("2 curved layers"), "{}", said(&plate));
-    assert!(said(&object).contains("2 curved layers"), "{}", said(&object));
+    assert!(
+        said(&object).contains("2 curved layers"),
+        "{}",
+        said(&object)
+    );
     assert!(moves(&object) == moves(&plate));
     assert!(!object.gaps().iter().any(|gap| gap.contains("curved_tops")));
 

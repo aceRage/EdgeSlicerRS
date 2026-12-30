@@ -1920,7 +1920,10 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("support_interface_filament", Value::One("2".to_owned()));
             // What stands beside them has settings of its own, and so have
             // the tines that hold a part to them.
-            for key in crate::beside::ASKED_BY.into_iter().chain(["support_anchors"]) {
+            for key in crate::beside::ASKED_BY
+                .into_iter()
+                .chain(["support_anchors"])
+            {
                 settings.insert(key, Value::One("auto".to_owned()));
             }
             settings
@@ -2230,8 +2233,10 @@ pub(crate) fn fill_written_alike(
     if written_alike(a, b) {
         return true;
     }
-    let waves = (["bridge_pattern", "cantilever_bridge_pattern"].iter())
-        .any(|key| a.text(key).is_some_and(|pattern| pattern.starts_with("wave")));
+    let waves = (["bridge_pattern", "cantilever_bridge_pattern"].iter()).any(|key| {
+        a.text(key)
+            .is_some_and(|pattern| pattern.starts_with("wave"))
+    });
     let matters = |key: &&str| match *key {
         // Lines on supports go by the outer wall's speed where they have none
         // of their own (`over_support_speed`).
@@ -2355,7 +2360,7 @@ fn walls_laid_alike(a: &Settings, b: &Settings) -> bool {
             ..walls
         })
     };
-    laid_by(a) == laid_by(b) && all_alike(&["offset_layers"], a, b)
+    laid_by(a) == laid_by(b)
 }
 
 /// For each region of `keys` (printed in `used`), the first region whose
@@ -2403,6 +2408,9 @@ pub(crate) fn wall_groups(
                     && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))
                     && walls_laid_alike(settings_of(a), settings_of(b))))
             && all_alike(&PERIMETER_KEYS, settings_of(a), settings_of(b))
+            // Nor does the reference have this among its keys: what a modifier
+            // sets is lost there wherever its part has walls beside it.
+            && all_alike(&["offset_layers"], settings_of(a), settings_of(b))
             && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
             && fine_detail(settings_of(a)) == fine_detail(settings_of(b))
     };
@@ -4863,10 +4871,28 @@ pub(crate) mod tests {
             }
             deck
         };
+        // In one region or in two, a line may end a micrometre further on and
+        // come in another order.
+        let near = |a: &[String], b: &[String]| {
+            let of = |line: &String| -> Vec<f64> {
+                (line.split(['X', 'Y', 'Z', ' ']))
+                    .filter_map(|word| word.parse().ok())
+                    .collect()
+            };
+            let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(of).collect(), b.iter().map(of).collect());
+            a.len() == b.len()
+                && a.iter().all(|a| {
+                    b.iter()
+                        .any(|b| (a.iter().zip(b)).all(|(a, b)| (a - b).abs() < 0.0015))
+                })
+        };
         let zaa = r#"{"zaa_enabled": "1"}"#;
         for (own, process) in [
             (("offset_layers", "1"), r#"{"wall_loops": "4"}"#),
-            (("wave_bridge_speed", "7"), r#"{"bridge_pattern": "wave"}"#),
+            (
+                ("wave_bridge_speed", "5.5"),
+                r#"{"bridge_pattern": "wave"}"#,
+            ),
             (("zaa_max_segment_rate", "5"), zaa),
         ] {
             let set = [own];
@@ -4875,26 +4901,64 @@ pub(crate) mod tests {
                 assert!(!sliced.gaps().iter().any(|gap| gap.contains(own.0)));
                 let text = sliced.gcode("2001-01-01 at 00:00:00").unwrap().text;
                 let text = String::from_utf8(text).unwrap();
-                let slow = text.contains(" F420");
+                // What the places of the lines don't tell: how fast they
+                // are laid, 5.5 mm/s, and how often the nozzle is lifted.
+                let told = match own.0 {
+                    "wave_bridge_speed" => text.contains(" F330").to_string(),
+                    "offset_layers" => text.matches("\nG1 Z").count().to_string(),
+                    _ => String::new(),
+                };
                 let first = moves_within(&sliced, -1.0, 12.0);
                 let mut second = moves_within(&sliced, 13.0, 26.0);
-                second.push(slow.to_string());
+                second.push(told);
                 (first, second)
             };
             let none = sliced(&[], &[], vec![], vec![]);
             let object = sliced(&set, &[], vec![], vec![]);
-            assert!(none.0 == object.0 && none.1 != object.1, "{own:?}");
+            assert!(near(&none.0, &object.0), "{own:?}");
+            assert!(none.1 != object.1, "{own:?}");
             assert!(sliced(&[], &set, vec![], vec![]) == object, "{own:?}");
             let all = modifier([14.0, -1.0, -1.0], [27.0, 11.0, 11.0], &set);
-            assert!(sliced(&[], &[], vec![all], vec![]) == object, "{own:?}");
+            let by_modifier = sliced(&[], &[], vec![all], vec![]);
+            assert!(near(&by_modifier.0, &object.0), "{own:?}");
+            assert!(by_modifier.1 != none.1, "{own:?}");
+            let [plain, all, its] = [&none, &by_modifier, &object].map(|laid| laid.1.last());
+            assert!(all != plain || its == plain, "{own:?}");
             let up = edge_3mf::LayerRange {
                 min_z: 0.0,
                 max_z: 20.0,
                 settings: vec![(own.0.to_owned(), own.1.to_owned())],
             };
             let up = sliced(&[], &[], vec![], vec![up]);
-            assert!(up.0 == none.0 && up.1 != none.1, "{own:?}");
+            assert!(near(&up.0, &none.0), "{own:?}");
+            assert!(up.1 != none.1, "{own:?}");
         }
+    }
+
+    /// The first layer's outer walls go first from a brim outside
+    /// (PerimeterGenerator.cpp, by the object's `brim_type`): also of an
+    /// object that has some setting of its own, which went the other way.
+    #[test]
+    fn an_objects_outer_wall_comes_first_from_a_brim_whatever_it_has_of_its_own() {
+        let brim = r#"{"brim_type": "outer_only", "brim_width": "3", "wall_loops": "3"}"#;
+        let order = |own: &[(&str, &str)], process: &str| -> Vec<String> {
+            let sliced = two_cubes(own, &[], Vec::new(), Vec::new(), process);
+            let text = sliced.gcode("2001-01-01 at 00:00:00").unwrap().text;
+            let text = String::from_utf8(text).unwrap();
+            let first = text.split(";LAYER_CHANGE").nth(1).unwrap();
+            (first.lines().filter(|line| line.ends_with(" wall")))
+                .map(str::to_owned)
+                .collect()
+        };
+        let own = [("fuzzy_skin_octaves", "7")];
+        let whole = order(&[], brim);
+        assert!(
+            whole[0].ends_with("Outer wall") && whole.len() > 3,
+            "{whole:?}"
+        );
+        assert_eq!(order(&own, brim), whole);
+        let bare = r#"{"brim_type": "no_brim", "wall_loops": "3"}"#;
+        assert!(order(&own, bare)[0].ends_with("Inner wall"));
     }
 
     #[test]
@@ -5614,6 +5678,23 @@ pub(crate) mod tests {
         region.extend(declared("PrintRegionConfig"));
         region.sort();
         assert_eq!(region, REGION_KEYS);
+    }
+
+    /// `tests/object_settings.rs` tries all that are in its table.
+    #[test]
+    fn every_setting_of_an_object_is_tried_on_one() {
+        let tried: BTreeSet<&str> = (include_str!("../tests/object_settings.tsv").lines())
+            .filter_map(|line| line.split('\t').next())
+            .collect();
+        let missing: Vec<&str> = (OBJECT_KEYS.iter().chain(&REGION_KEYS).copied())
+            .filter(|key| {
+                let offered = settable(key);
+                offered.followed_on_object && !tried.contains(key)
+            })
+            .collect();
+        // Where the prime tower of an object of its own stands
+        // (`crate::object_towers`), which that shape has none of.
+        assert_eq!(missing, ["prime_tower_offset_x", "prime_tower_offset_y"]);
     }
 
     #[test]
