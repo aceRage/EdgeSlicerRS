@@ -22,8 +22,9 @@ use edge_sculpt::{MOST_TRIANGLES, Sculpt, Stroke, subdivided};
 
 use super::{
     Bed, Model,
-    edited::{DEEPEST, Paint, paint_of, pieces},
+    edited::{DEEPEST, Paint, pieces},
     refused,
+    repainted::{MadeOf, followed, repainted_by},
     textured::Painted,
 };
 use crate::{
@@ -409,12 +410,14 @@ impl Model {
             hand.sculpt.drop_stroke();
             return Err(refused("the part has another mesh now"));
         }
-        let paint = paint_of(part);
+        let part = part.clone();
         if !hand.sculpt.keep() {
             return Ok(None);
         }
         let mesh = hand.sculpt.mesh().clone();
-        self.set_edited(bed, (hand.copy, hand.part), mesh, paint)?;
+        self.set_edited(bed, (hand.copy, hand.part), mesh, &|made| {
+            followed(&part, made)
+        })?;
         Ok(Some(hand.part))
     }
 
@@ -442,8 +445,11 @@ impl Model {
         let Some(mesh) = subdivided(&held.mesh) else {
             return Ok(false);
         };
-        let paint = in_four(held, &mesh);
-        self.set_edited(bed, (copy, part), Arc::new(mesh), paint)?;
+        let (held, mixed, mesh) = (held.clone(), self.mixed(), Arc::new(mesh));
+        self.set_edited(bed, (copy, part), mesh.clone(), &|made| {
+            let whole = MadeOf::whole(&held, Transform::IDENTITY);
+            repainted_by(&[whole], made, &mixed, &|parts| in_four(&parts[0], &mesh))
+        })?;
         Ok(true)
     }
 }

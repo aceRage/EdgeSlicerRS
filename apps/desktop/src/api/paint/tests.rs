@@ -729,6 +729,86 @@ fn a_spray_is_baked_when_let_go_and_kept_with_its_paint() {
     assert_eq!(back["airbrush"]["settings"]["seed"], 7);
 }
 
+/// What was sprayed stays on both halves of a cut and on a repaired part,
+/// one step each: undone it is what it was, redone what was made.
+#[test]
+fn a_spray_goes_with_a_cut_and_a_repair_undone_and_redone() {
+    let session = Arc::new(Session::new(None));
+    let opened = json!({ "path": reference(SMALL) });
+    let project = ask(&session, "project_open", opened)["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, matrix, [low, high]) = first_copy(&session, project);
+    let opening = json!({ "project": project, "copy": copy, "kind": "color", "filaments": 3 });
+    ask(&session, "paint_open", opening);
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    for op in [
+        json!({ "op": "spray", "ray": [middle[0], middle[1], high[2] + 50.0, 0.0, 0.0, -1.0],
+            "state": 2, "t": 0.0, "brush": { "radius": 3.0, "hardness": 0.3, "flow": 0.3,
+            "grain": 0.6, "mix": true, "seed": 0, "nozzle": 0.0 } }),
+        json!({ "op": "spray_hold", "t": 1.0 }),
+        json!({ "op": "spray_end" }),
+    ] {
+        let mut op = op;
+        op["project"] = json!(project);
+        op["matrix"] = matrix.clone();
+        op["eye"] = json!([middle[0], middle[1], high[2] + 100.0]);
+        event(&session, op);
+    }
+    ask(&session, "paint_close", json!({ "project": project }));
+    // The field and colour of each part that was sprayed.
+    let held = || -> Vec<_> {
+        let state = lock(&session.state);
+        let at = state.index_of(project as u32).unwrap();
+        let file = state.projects[at].file.clone().unwrap();
+        (file.model.objects().iter())
+            .flat_map(|object| object.shape().parts())
+            .filter_map(|part| {
+                let codes = part.paint_codes(edge_engine::PaintKind::Color);
+                Some((part.airbrush()?.clone(), codes))
+            })
+            .collect()
+    };
+    let sprayed = |held: &[(_, Vec<_>)]| (held.iter()).all(|(_, codes)| !codes.is_empty());
+    let whole = held();
+    assert!(whole.len() == 1 && sprayed(&whole));
+    let round = || {
+        let made = held();
+        ask(&session, "undo", json!({ "project": project }));
+        assert!(held() == whole);
+        ask(&session, "redo", json!({ "project": project }));
+        assert!(held() == made);
+        ask(&session, "undo", json!({ "project": project }));
+        made
+    };
+    // Cut upright through the middle of what was sprayed.
+    let mut plane = matrix.clone();
+    for (at, value) in [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        .into_iter()
+        .chain([middle[0], middle[1], (low[2] + high[2]) / 2.0, 1.0])
+        .enumerate()
+    {
+        plane[at] = json!(value);
+    }
+    ask(
+        &session,
+        "scene_edit",
+        json!({ "project": project, "op": "cut", "copy": copy, "plane": plane }),
+    );
+    let halves = round();
+    assert!(halves.len() == 2 && sprayed(&halves));
+    let object = ask(&session, "scene", json!({ "project": project }))["objects"][0]["id"].clone();
+    let done = ask(
+        &session,
+        "mesh_repair",
+        json!({ "project": project, "object": object }),
+    );
+    let note = done["note"].as_str().unwrap();
+    assert!(note.starts_with("Repaired "), "{note}");
+    let repaired = round();
+    assert!(repaired.len() == 1 && sprayed(&repaired));
+}
+
 /// "Gradient" and "Pattern": what letting go would lay is shown and goes
 /// with the button; let go it is baked as one step, and "Re-apply last"
 /// lays it again. A click is no direction, and says so.

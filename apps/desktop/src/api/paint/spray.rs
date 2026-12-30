@@ -11,10 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use edge_config::mixed::{Mixed, Row, Turns};
+use edge_config::mixed::Mixed;
 use edge_engine::{
     Sprayed,
     airbrush::{self, Dab, Dabs, Field, Hit, Params, Stroke, Surface, TONE_COVERAGE},
+    mix_step,
 };
 
 use super::*;
@@ -142,48 +143,6 @@ fn scale_of(world: &Affine) -> f32 {
     } else {
         scale
     }
-}
-
-/// The share of the second of a pair in a mixed filament, percent; none for
-/// one that is not a step between two (`ladder_rows`). The reference takes
-/// a gradient from one to the other for an even step; not followed.
-fn share(row: &Row) -> Option<i32> {
-    if row.turns == Turns::Picture || row.ids.len() > 2 || row.gradient {
-        return None;
-    }
-    let turns: Vec<&String> = row.pattern.iter().flatten().collect();
-    if turns.is_empty() {
-        return Some(row.mix_b);
-    }
-    let second = turns.iter().filter(|turn| turn.as_str() == "2").count();
-    Some((100.0 * second as f64 / turns.len() as f64).round() as i32)
-}
-
-/// The project's mixed filament nearest `step` of `steps` from `a` to `b`,
-/// nearer than a quarter of a step (`pick_ladder`).
-fn step_of(mixed: &Mixed, a: u8, b: u8, step: u32, steps: u32) -> Option<u8> {
-    if a == b {
-        return None;
-    }
-    let (a, b) = (usize::from(a), usize::from(b));
-    let wanted = 100.0 * f64::from(step) / f64::from(steps);
-    let mut best = None;
-    let mut off = 25.0 / f64::from(steps);
-    for (number, row) in mixed.numbered() {
-        let Some(second) = share(row) else { continue };
-        let second = match (row.a, row.b) {
-            pair if pair == (a, b) => second,
-            pair if pair == (b, a) => 100 - second,
-            _ => continue,
-        };
-        let away = (f64::from(second) - wanted).abs();
-        if away < off
-            && let Ok(number) = u8::try_from(number)
-        {
-            (best, off) = (Some(number), away);
-        }
-    }
-    best
 }
 
 /// Which parts a bake is of, and how.
@@ -393,7 +352,7 @@ impl Painter {
             params.base = u8::try_from(self.parts[index].filament).unwrap_or(0);
             params.scale = scale_of(world);
             params.for_nozzle(printer);
-            let ladder = |a, b, step, steps| step_of(mixed, a, b, step, steps);
+            let ladder = |a, b, step, steps| mix_step(mixed, a, b, step, steps);
             let sprayed = working.is_some_and(|working| !working.blocks.is_empty());
             field.attach(&mesh);
             let baked = airbrush::bake(
@@ -544,37 +503,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The steps of a mix are the project's mixed filaments of that pair,
-    /// either way round, by share or by pattern; not a gradient, and none
-    /// farther than a quarter of a step.
-    #[test]
-    fn a_mix_step_is_the_nearest_mixed_filament_of_the_pair() {
-        let mut quarter = Row::pair(1, 2, 25);
-        let mut turned = Row::pair(2, 1, 25);
-        let mut half = Row::pair(1, 2, 50);
-        assert!(half.set_pattern("1122"));
-        let mut gradient = Row::pair(1, 3, 50);
-        gradient.gradient = true;
-        for (at, row) in [&mut quarter, &mut turned, &mut half, &mut gradient]
-            .into_iter()
-            .enumerate()
-        {
-            row.id = at as u64 + 1;
-            row.custom = true;
-        }
-        let mixed = Mixed::parse("", 3).with_rows(vec![quarter, turned, half, gradient]);
-        let steps = |a, b| [1, 2, 3].map(|step| step_of(&mixed, a, b, step, 4));
-        assert_eq!(steps(1, 2), [Some(4), Some(6), Some(5)]);
-        assert_eq!(steps(2, 1), [Some(5), Some(6), Some(4)]);
-        assert_eq!((steps(1, 3), steps(1, 1)), ([None; 3], [None; 3]));
-        // A third or a fifth of the way, 25 % is just the tolerance off: not
-        // that step.
-        assert_eq!(
-            [3, 5].map(|steps| step_of(&mixed, 1, 2, 1, steps)),
-            [None; 2]
-        );
-    }
 
     #[test]
     fn the_scale_of_a_turned_and_mirrored_part_is_its_size_alone() {

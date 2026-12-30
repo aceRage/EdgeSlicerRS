@@ -18,7 +18,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
-use edge_engine::{MeshErrors, MeshStat, remesh, simplify};
+use edge_engine::{MeshErrors, MeshStat, Remade, remesh, simplify};
 use serde_json::{Value, json};
 
 use super::{
@@ -346,13 +346,13 @@ impl Session {
         let (id, cancel, progress) = self.mesh_start();
         let mut made = Vec::new();
         let (mut before, mut after, mut failed, mut declined) = (0usize, 0usize, 0usize, 0usize);
-        for (at, (part, mesh)) in targets.iter().enumerate() {
+        for (at, (part, old)) in targets.iter().enumerate() {
             progress.store((at * 100 / targets.len()) as i32, Ordering::Relaxed);
             let bed = file
                 .model
                 .part_bed_direction(object, *part)
                 .map_err(|error| error.to_string())?;
-            match remesh::remesh_with_options(mesh, &options, bed, &|| {
+            match remesh::remesh_with_options(old, &options, bed, &|| {
                 cancel.load(Ordering::Relaxed)
             }) {
                 Ok(Some((mesh, report))) => {
@@ -361,7 +361,17 @@ impl Session {
                     if report.fell_back {
                         declined += 1;
                     }
-                    made.push((*part, mesh, MeshStat::default()));
+                    // The new surface can be about a voxel off the old one.
+                    let voxel = match options.voxel_size {
+                        size if size > 0.0 => size,
+                        _ => remesh::auto_voxel_size(old),
+                    };
+                    made.push(Remade {
+                        part: *part,
+                        mesh,
+                        stat: MeshStat::default(),
+                        apart: 3.0 * voxel,
+                    });
                 }
                 Ok(None) => failed += 1,
                 Err(_) => {
@@ -399,7 +409,7 @@ impl Session {
             return Err(note);
         }
         let mut model = file.model.clone();
-        let painted = model
+        let lost = model
             .set_part_meshes(stage.bed().as_ref(), object, made)
             .map_err(|error| error.to_string())?;
         let step = "Repair by remeshing";
@@ -419,8 +429,9 @@ impl Session {
             let before = project.file.replace(Arc::new(File::of(model)));
             push_step(project, step, before, None);
         }
-        // Plater.cpp `clear_before_change_mesh`, said before the result.
-        if painted {
+        // Plater.cpp `clear_before_change_mesh`'s words, before the result:
+        // for a paint that has no surface left.
+        if lost {
             note = format!(
                 "{}\n{note}",
                 tr("Custom supports and color painting were removed before repairing.")
@@ -432,7 +443,7 @@ impl Session {
     /// Puts the result numbered `id` in place of its part, as one step of
     /// the history; refused when the project changed since it was made.
     /// Answers the project and its scene, `done` (the step's name) and
-    /// `note` (what was said of paint taken off, when any was).
+    /// `note` (that a paint was lost with its surface, when one was).
     fn mesh_apply(&self, args: &Value) -> Result<Value, String> {
         let id = whole(args, "id")?;
         let stage = self.stage_of(args)?;
@@ -459,7 +470,7 @@ impl Session {
         }
         let mut model = file.model.clone();
         let bed = stage.bed();
-        let painted = model
+        let lost = model
             .set_part_mesh(bed.as_ref(), object, part, mesh, stat)
             .map_err(|error| error.to_string())?;
         {
@@ -479,8 +490,9 @@ impl Session {
             push_step(project, &step, before, None);
         }
         lock(&self.mesh_jobs).done = None;
-        // Plater.cpp `clear_before_change_mesh`.
-        let note = painted.then(|| {
+        // Plater.cpp `clear_before_change_mesh`'s words, for a paint that
+        // has no surface left.
+        let note = lost.then(|| {
             super::i18n::tr("Custom supports and color painting were removed before repairing.")
         });
         self.edited(
