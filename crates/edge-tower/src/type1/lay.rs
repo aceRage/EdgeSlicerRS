@@ -3683,8 +3683,8 @@ mod tests {
         }
         assert!((1..4).any(|layer| planned.brim_loops(layer) > 0));
         let (y, side) = (planned.layers[4].changes[0].start_point.1, cross);
-        for layer in 1..=4 {
-            let wall = visits[layer].iter().find(|v| v.is_finish_first).unwrap();
+        for (layer, laid) in visits.iter().enumerate().take(5).skip(1) {
+            let wall = laid.iter().find(|v| v.is_finish_first).unwrap();
             let mut at = (f32::MAX, f32::MAX);
             for line in wall.gcode.lines().filter(|line| line.starts_with("G1 ")) {
                 let word = |letter: char| {
