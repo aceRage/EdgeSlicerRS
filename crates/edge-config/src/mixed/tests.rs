@@ -646,3 +646,60 @@ fn a_rows_own_limit_holds_its_turns_short() {
     assert_eq!(pairs(",z6"), [&ab, &ac, &bc, &ab].map(Vec::clone));
     assert_eq!(pairs(""), pairs(",z6"));
 }
+
+/// Slabs of a mix one after the other as filaments and heights in thousandths
+/// of a millimetre, and whether the order had to be another.
+fn bands(
+    shares: &[(usize, f64)],
+    thinnest: f64,
+    (height, under): (f64, f64),
+    ascending: bool,
+    count: usize,
+) -> Vec<(Vec<(usize, i64)>, bool)> {
+    let parts: Vec<Part> = (parts(shares).into_iter())
+        .map(|part| Part { thinnest, ..part })
+        .collect();
+    let mut owed = Owed::default();
+    (0..count)
+        .map(|_| {
+            let band = share_band(&parts, height, under, ascending, &mut owed);
+            let passes = (band.passes.iter())
+                .map(|pass| (pass.filament, (pass.height * 1000.0).round() as i64))
+                .collect();
+            (passes, band.turned)
+        })
+        .collect()
+}
+
+/// By hand from `plan_mixed_ratio_band`.
+#[test]
+fn a_slab_of_several_layers_is_shared_out_above_those_under_its_top_one() {
+    // 0.8 mm nozzles, two layers of 0.2 mm: half of it each, and the next slab
+    // goes on in the filament on top.
+    let even = [(3, 0.5), (4, 0.5)];
+    let split = |first, second| (vec![(first, 200), (second, 200)], false);
+    assert_eq!(
+        bands(&even, 0.16, (0.4, 0.2), false, 3),
+        [split(3, 4), split(4, 3), split(3, 4)]
+    );
+    // A quarter is too thin and comes every other slab.
+    assert_eq!(
+        bands(&[(3, 0.75), (4, 0.25)], 0.16, (0.4, 0.2), false, 3),
+        [
+            (vec![(3, 400)], false),
+            split(3, 4),
+            (vec![(3, 400)], false)
+        ]
+    );
+    // The first does not reach above the lower layer, the second does.
+    let some = [(3, 0.4), (4, 0.6)];
+    let turned = (vec![(4, 240), (3, 160)], true);
+    assert_eq!(bands(&some, 0.16, (0.4, 0.2), true, 1), [turned]);
+    // 0.6 mm nozzles, three layers of 0.12 mm: neither half reaches above the
+    // two lower ones, so whole slabs take turns, and none is lost.
+    let whole = |filament| (vec![(filament, 360)], false);
+    assert_eq!(
+        bands(&even, 0.12, (0.36, 0.24), false, 4),
+        [whole(3), whole(4), whole(3), whole(4)]
+    );
+}

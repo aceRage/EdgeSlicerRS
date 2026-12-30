@@ -240,3 +240,63 @@ pub fn share_out(parts: &[Part], height: f64, ascending: bool, owed: &mut Owed) 
     owed.last = passes.last().map(|pass| pass.filament).or(owed.last);
     passes
 }
+
+/// How what a wider nozzle lays several layers of together is shared out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Band {
+    /// Its passes from the bottom up, one alone where it stays whole.
+    pub passes: Vec<Pass>,
+    /// Whether the first had to be another than the order asked for.
+    pub turned: bool,
+}
+
+/// [`share_out`] for `height` of several layers laid together, all but the
+/// `under` lowest of it in the layer it is laid on (`plan_mixed_ratio_band`).
+/// What is beside it is printed up to there by then, so the first pass has to
+/// reach that high: the first that does in their order begins, and where none
+/// does all of it goes to the filament that is owed most.
+pub fn share_band(
+    parts: &[Part],
+    height: f64,
+    under: f64,
+    ascending: bool,
+    owed: &mut Owed,
+) -> Band {
+    let before = owed.clone();
+    let mut passes = share_out(parts, height, ascending, owed);
+    let first = (passes.iter()).position(|pass| pass.height + EPSILON >= under);
+    if let Some(first) = first.filter(|first| *first > 0) {
+        passes.rotate_left(first);
+        owed.last = passes.last().map(|pass| pass.filament);
+        return Band {
+            passes,
+            turned: true,
+        };
+    }
+    if first.is_none() && !passes.is_empty() {
+        *owed = before;
+        if owed.carried.len() != parts.len() {
+            owed.carried = vec![0.0; parts.len()];
+        }
+        let mut most: Option<usize> = None;
+        for (at, part) in parts.iter().enumerate() {
+            owed.carried[at] += part.share * height;
+            // Never one that has nothing of it, as in a layer of its own; the
+            // reference does not ask here.
+            if part.share > EPSILON
+                && most.is_none_or(|most| owed.carried[at] > owed.carried[most] + EPSILON)
+            {
+                most = Some(at);
+            }
+        }
+        let most = most.unwrap_or(0);
+        owed.carried[most] -= height;
+        let filament = parts[most].filament;
+        owed.last = Some(filament);
+        passes = vec![Pass { filament, height }];
+    }
+    Band {
+        passes,
+        turned: false,
+    }
+}

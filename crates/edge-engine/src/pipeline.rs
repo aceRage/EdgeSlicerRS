@@ -1971,21 +1971,12 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
     let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
     // Mixes laid as a thinner layer of each filament in every layer.
     let mut thinner = crate::sublayers::Asked::of(&settings, &mixed, &mixed_used)?;
-    let own_heights: Vec<f64> = (own.iter().flat_map(|own| &own.settings))
+    let all_heights: Vec<f64> = (own.iter().flat_map(|own| &own.settings))
         .filter(|(key, _)| key == "layer_height")
         .filter_map(|(_, height)| height.trim().parse().ok())
+        .chain([layer_height])
         .collect();
-    let not_thinner = crate::sublayers::hindered(
-        &settings,
-        &thinner,
-        &mixed,
-        &on_plate,
-        &own_heights,
-        layer_height,
-    )?;
-    if not_thinner.is_some() {
-        thinner = crate::sublayers::Asked::default();
-    }
+    let by_slab = thinner.leave_out(&settings, &mixed, &on_plate, &all_heights)?;
     let thinned = crate::sublayers::Thinned::new(&thinner, &mixed, &painted);
     let plate_layers = crate::layering::PlateLayers {
         settings: &settings,
@@ -2264,7 +2255,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         &mixed_used,
         &mixed_painted,
         &thinner,
-        not_thinner,
+        &by_slab,
     )?);
     // A gradient goes over each object's own height, and so do those.
     if !thinner.is_empty() || mixed_used.iter().any(|number| mixed.is_gradient(*number)) {
@@ -2996,13 +2987,18 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             let (tops, thick): (Vec<f64>, Vec<f64>) = (0..planes.len())
                 .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
                 .unzip();
-            // The paint of a wider nozzle goes several layers at a time.
+            // The paint of a wider nozzle goes several layers at a time where
+            // it can't lay each alone. Where it can, each is a turn, as in the
+            // reference, and the nozzle takes those together that come out in
+            // one filament.
             let mut together = crate::mixed::Together::default();
             for number in &mixed_used {
                 let made_of: Vec<usize> = mixed.made_of(*number).into_iter().take(1).collect();
                 let laid =
                     crate::nozzle_process::merging(settings, &on_plate, &made_of, layer_height)?;
-                if let Some(laying) = laid.as_ref().and_then(|own| own.first()) {
+                if let Some(laying) = laid.as_ref().and_then(|own| own.first())
+                    && laying.too_thin(layer_height)
+                {
                     together.add((*number, None), laying, &tops, &thick);
                 }
             }
@@ -3130,7 +3126,9 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 let made_of: Vec<usize> = mixed.made_of(*number).into_iter().take(1).collect();
                 let laid =
                     crate::nozzle_process::merging(settings, &on_plate, &made_of, layer_height)?;
-                if let Some(laying) = laid.as_ref().and_then(|own| own.first()) {
+                if let Some(laying) = laid.as_ref().and_then(|own| own.first())
+                    && laying.too_thin(layer_height)
+                {
                     together.add((*number, regions.home(*key)), laying, &tops, &thick);
                 }
             }
@@ -3645,10 +3643,22 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         let mut printed: Vec<(usize, Vec<usize>)> = (keys.iter().zip(&used))
             .map(|(key, walls)| (*walls, regions.features(*key).lines().to_vec()))
             .collect();
+        // A mix is on the nozzle of the filaments it is made of.
+        let of_nozzles: Vec<crate::nozzle_process::Printed> = (keys.iter().zip(&printed))
+            .map(|(key, (walls, lines))| {
+                let wall = regions.features(*key).wall;
+                crate::nozzle_process::Printed {
+                    walls: *walls,
+                    all: crate::mixed::made_of(&mixed, lines.iter().copied()),
+                    by_layer: mixed.row(wall).is_some()
+                        && !(thinner.shared(wall) && thinner.region(&mixed, regions, *key, wall)),
+                }
+            })
+            .collect();
         let merging = crate::nozzle_process::merging_regions(
             settings,
             &on_plate,
-            &printed,
+            &of_nozzles,
             layer_height,
             names,
         )?;
@@ -4610,6 +4620,30 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         } else {
             Vec::new()
         };
+        // What each layer in a mix that is laid in thinner ones is made of.
+        let sublayers = {
+            let whole: Vec<&[ExPolygon]> = (layers.iter())
+                .map(|layer| layer.regions.as_slice())
+                .collect();
+            let thick: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            let cut = crate::mixed::Cut {
+                planes: &planes,
+                heights: &thick,
+                parts: solid_parts(bodies),
+            };
+            crate::sublayers::Sublayers::new(
+                &thinner,
+                &mixed,
+                regions_ref,
+                &crate::sublayers::Slots {
+                    keys: &keys,
+                    shares: &shares,
+                    outlines: &whole,
+                    slabs: &slabs,
+                },
+                &cut,
+            )?
+        };
         let nozzles = if two_nozzles && (support.enabled || raft.is_some()) {
             let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             let printed: Vec<crate::support_nozzles::Printed<'_>> = (0..used.len())
@@ -4617,10 +4651,14 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     of: (places.iter().copied())
                         .filter(|place| of_one(keys[slot], *place))
                         .collect(),
-                    filaments: crate::mixed::used_in(
-                        plate_settings,
-                        &regions_ref.features(keys[slot]),
+                    // Those a mix is made of say on which nozzle it is.
+                    filaments: crate::mixed::made_of(
+                        &mixed,
+                        crate::mixed::used_in(plate_settings, &regions_ref.features(keys[slot])),
                     ),
+                    laid: (0..layers.len())
+                        .map(|layer| sublayers.of_slab(regions_ref, keys[slot], layer))
+                        .collect(),
                     areas: (0..layers.len()).map(|layer| share(slot, layer)).collect(),
                 })
                 .collect();
@@ -6460,12 +6498,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 turns.over(*number, home, count, &cut.runs(home, |layer| layer < count));
             }
         }
-        let whole: Vec<&[ExPolygon]> = (layers.iter())
-            .map(|layer| layer.regions.as_slice())
-            .collect();
-        let sublayers = crate::sublayers::Sublayers::new(
-            &thinner, &mixed, regions, &keys, &shares, &whole, &cut,
-        )?;
+        size_notes.extend(sublayers.notes.iter().cloned());
         let mut pictured = crate::features::Pictured {
             regions: Default::default(),
             groups: groups.clone(),

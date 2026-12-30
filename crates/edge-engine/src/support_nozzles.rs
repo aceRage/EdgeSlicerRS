@@ -32,6 +32,9 @@ pub(crate) struct Span {
 pub(crate) struct Printed<'a> {
     pub of: Vec<usize>,
     pub filaments: Vec<usize>,
+    /// Those of them that lay it on each layer, where that is known; empty on
+    /// one that may be in any.
+    pub laid: Vec<Vec<usize>>,
     pub areas: Vec<&'a [ExPolygon]>,
 }
 
@@ -286,7 +289,12 @@ impl Plate<'_> {
                             .get(layer)
                             .is_some_and(|areas| !areas.is_empty())
                         {
-                            for at in region.filaments.iter().filter_map(|own| self.at(*own)) {
+                            // A mix in the one the layer is laid in: supports
+                            // are then no change of filament.
+                            let laid = (region.laid.get(layer))
+                                .filter(|laid| !laid.is_empty())
+                                .unwrap_or(&region.filaments);
+                            for at in laid.iter().filter_map(|own| self.at(*own)) {
                                 if !here.contains(&at) {
                                     here.push(at);
                                 }
