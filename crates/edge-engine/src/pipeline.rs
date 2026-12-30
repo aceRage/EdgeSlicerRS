@@ -3049,6 +3049,11 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                             .flat_map(|(_, area)| area.iter().cloned())
                             .collect()
                     };
+                    // A mix counts its layers from where it is painted.
+                    let begins = (patch_by_patch)
+                        .then(|| crate::mixed::Begins::new(&mixed, &together, &shares))
+                        .transpose()
+                        .map_err(|e| e.to_string())?;
                     // What is too narrow is given to its neighbours before a
                     // mix is given over, so on all its layers alike.
                     let refitted = !least.is_empty()
@@ -3065,12 +3070,13 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                         }
                     }
                     let mut moved = Vec::new();
-                    if patch_by_patch {
+                    if let Some(begins) = begins {
                         moved = crate::mixed::give_over(
                             &mixed,
                             &together,
                             &thinner,
                             &insets,
+                            &begins,
                             &mut shares,
                             &tops,
                             &thick,
