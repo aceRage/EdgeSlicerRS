@@ -35,6 +35,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-svg` | An SVG drawing as flat shapes, as the reference's reader and embosser make them (nanosvg.h, NSVGUtils.cpp): shapes with their transforms and styles, fills by the drawing's rule, strokes with joins, ends and dashes, and what of it is not made as drawn; a drawing taken apart into what is seen of each shape, with its colour (`split.rs`, SvgSplit.cpp), and circles, squares, stars, rings and the like made without a file (`simple.rs`, SimpleShape.cpp); and outlines written as a DXF file (`dxf.rs`, Format/DXF.cpp). A reader of its own, bounded in size, shapes and points; nothing in a file is run or fetched |
 | `crates/edge-measure` | What can be picked on a mesh and measured, and how one part is put to another, as the reference's Measure and Assemble tools do it (Measure.cpp, UltraFitGeometry.hpp): corners, edges, circles, flat faces and curved patches; distances and angles between them; and the turns and moves that lay a face on a face, with the roll that fits their outlines |
 | `crates/edge-devices` | The connections to printers, without a window and without the engine: what each family's printer shows and can be told on its Device page, sending to print hosts, the Snapmaker account, Bambu Lab printers through the UltraNet bridge, and the store of their passwords. The desktop app uses it, and a hub for phones can without the rest of the app. Its mock printers are behind the feature `mock`, for tests only |
+| `apps/hub` | `edge-hub`, the Mobile Hub as a program of its own, for a computer without a window: see "The Mobile Hub" |
 | `crates/edge-hub` | The Mobile Hub (RemoteHub.cpp): the small web server on the network that the EdgeSlicer phone apps pair with, with its link and QR code, its key, and its announcement by multicast DNS; the printers' state, events, controls and MJPEG cameras for the phones. No window and no engine. The desktop app has it under View > Mobile Hub, off until it is turned on; every route but the pairing ones needs the link's token |
 | `crates/edge-edit` | A part's mesh edited by its faces and edges, as the reference's Edit tool does (MeshEdit.cpp): the flat or gently curved face a triangle is of, the chain an edge is of, a face pushed or pulled, and a chain cut or rounded. The reference sews strips and corner patches into the surface; here one body is laid along the chain and taken off by the exact boolean, or put to the part in an inside corner, which the reference leaves alone |
 | `crates/edge-sculpt` | A part's mesh shaped by a brush, as the reference's Sculpt tool does (MeshSculpt.cpp): eleven brushes, what no brush moves (the area on the bed, sharp edges, a painted mask), and each triangle cut in four |
@@ -385,6 +386,26 @@ along each band (`edge_infill::iron_ramped`, Fill.cpp
 `extrusion_entities_append_calib_ironing_paths`), the band behind the
 other way. Its project, sliced by the reference as a plain print, has the
 same layers and every ironing line where the reference lays it.
+
+## The Mobile Hub
+
+The EdgeSlicer phone apps connect to a *hub*: a small web server on your network that shows them the printers, plays their cameras, keeps what happened and passes on pause, resume and stop. There are two ways to have one, and both are the same code (`crates/edge-hub`):
+
+- **In the desktop app**: *View > Mobile Hub...*, "Let phones connect". It runs while the app does.
+- **On its own**: `edge-hub` (`apps/hub`), a program without a window or the slicing engine, for a computer that is always on.
+
+It is off until you turn it on, and nothing listens before. Then every device on your network can reach its port (13640, or the next free one up to 13659), but only a phone with the link gets an answer. The link opens everything: treat it as a key. "New link" shuts out every phone that has the old one.
+
+```sh
+cargo build --profile hub -p edge-hub-program     # target/hub/edge-hub
+edge-hub add --name Shed --address 192.0.2.7 --key
+edge-hub run
+edge-hub link                                     # in another terminal: the code to scan
+```
+
+`edge-hub help` lists the other commands. Its files are in `~/.local/share/edge-hub` (macOS: `~/Library/Application Support/edge-hub`), readable by you alone; the printers' keys are in one of them, as such a computer has no keychain. Service files for systemd and launchd are in `apps/hub/service`.
+
+Not there yet: the pages for a browser, slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, skipping objects, and cameras that send H.264. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
 
 ## Status
 

@@ -284,9 +284,12 @@ impl Listening {
     }
 
     /// Ends every connection there is, and goes on listening: for a link
-    /// that is no longer good.
-    pub fn cut_all(&self) {
+    /// that is no longer good. `but` is the one that asked for it.
+    pub fn cut_all(&self, but: Option<SocketAddr>) {
         for stream in lock(&self.open).connections.values() {
+            if but.is_some() && stream.peer_addr().ok() == but {
+                continue;
+            }
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
@@ -303,7 +306,7 @@ impl Drop for Listening {
         {
             let _ = waits.join();
         }
-        self.cut_all();
+        self.cut_all(None);
     }
 }
 

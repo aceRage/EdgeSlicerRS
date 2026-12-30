@@ -2,6 +2,7 @@
 //! (RemoteHub.cpp `serve`, `handle_phone`, `handle_discover`).
 
 use std::{
+    net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -170,7 +171,7 @@ impl Hub {
     /// "New link": every phone paired by the one before is out. `forget`
     /// also the ones that could come back by themselves, first.
     pub fn new_link(&self, forget: bool) -> Result<(), String> {
-        self.0.new_link(forget)
+        self.0.new_link(forget, None)
     }
 
     /// The person's word on a phone that asks to be paired. False when it
@@ -249,7 +250,7 @@ impl Drop for Hub {
 impl Inner {
     /// "New link": every phone paired by the one before is out. `forget`
     /// also the ones that could come back by themselves, first.
-    fn new_link(&self, forget: bool) -> Result<(), String> {
+    fn new_link(&self, forget: bool, asked_by: Option<SocketAddr>) -> Result<(), String> {
         {
             let mut settings = lock(&self.settings);
             if forget {
@@ -259,7 +260,7 @@ impl Inner {
         }
         lock(&self.requests).drop_all();
         if let Some(listening) = &lock(&self.door).listening {
-            listening.cut_all();
+            listening.cut_all(asked_by);
         }
         Ok(())
     }
@@ -522,7 +523,7 @@ impl Inner {
         let said = object(body).unwrap_or_default();
         let done = match what {
             "state" => Ok(()),
-            "new_link" => self.new_link(said["forget"] == true),
+            "new_link" => self.new_link(said["forget"] == true, Some(request.from)),
             "decide" => {
                 let id = said["id"].as_str().unwrap_or_default();
                 match self.decide(id, said["allow"] == true) {
