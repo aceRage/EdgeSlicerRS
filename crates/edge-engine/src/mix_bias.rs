@@ -83,7 +83,7 @@ pub(crate) fn hindered(
 impl Insets {
     /// Those of the mixes in `used`; `nozzle` is how wide the nozzle of a
     /// loaded filament is, in mm. A row's two are on nozzles of one size
-    /// ([`crate::mixed::refuse_sizes`]).
+    /// ([`crate::mixed::TwoSizes`]).
     pub(crate) fn of(
         settings: &Settings,
         mixed: &Mixed,
