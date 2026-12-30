@@ -214,6 +214,7 @@ fn export_gcode(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {
     };
     Ok(json!({
         "plate": at,
+        "name": std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy()),
         "path": path,
         "format": if archive { "gcode.3mf" } else { "gcode" },
         "bytes": std::fs::metadata(&path).map_or(0, |file| file.len()),

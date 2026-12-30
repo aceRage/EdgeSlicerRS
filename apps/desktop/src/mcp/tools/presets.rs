@@ -224,11 +224,11 @@ fn preset_list(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {
         .map(|(name, system)| json!({ "name": name, "system": system, "selected": selected(name) }))
         .collect();
     let given = &found[..found.len().min(limit)];
-    let mut reply = json!({ "type": kind, "presets": given, "selection": selection });
-    if given.len() < found.len() {
-        reply["omitted"] = json!(found.len() - given.len());
-    }
-    Ok(reply.into())
+    let omitted = found.len() - given.len();
+    Ok(
+        json!({ "type": kind, "presets": given, "omitted": omitted, "selection": selection })
+            .into(),
+    )
 }
 
 fn preset_select(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {

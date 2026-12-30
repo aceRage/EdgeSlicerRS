@@ -89,7 +89,7 @@ fn copy(stand: &Stand, args: &Value) -> Result<(usize, Value), Fail> {
 
 /// Which painting an object has, by kind; for object_list.
 pub(super) fn kinds(mcp: &Mcp, copy: &Value) -> Result<Value, Fail> {
-    let mut there = Vec::new();
+    let mut there = serde_json::Map::new();
     for (name, own) in KINDS {
         let asked = json!({ "copy": copy["id"], "matrix": copy["matrix"], "kind": own });
         let parts = mcp
@@ -97,11 +97,9 @@ pub(super) fn kinds(mcp: &Mcp, copy: &Value) -> Result<Value, Fail> {
             .paint_states(&asked)
             .map_err(|why| Fail::new("unreadable", why))?;
         let painted = |part: &Value| list(part, "states").iter().any(|one| one["state"] != 0);
-        if parts.iter().any(painted) {
-            there.push(name);
-        }
+        there.insert(name.to_string(), json!(parts.iter().any(painted)));
     }
-    Ok(json!(there))
+    Ok(Value::Object(there))
 }
 
 /// The parts painted, as the answers list them: the index of each in its
