@@ -145,7 +145,7 @@ pub(super) fn printed_in(sliced: &edge_engine::Sliced) -> Vec<usize> {
 
 /// Whether a printer preset has more tools than nozzles, which a multiACE
 /// feeds (ToolSlots.cpp `has_virtual_tools`).
-fn has_virtual_tools(settings: &edge_config::Settings) -> bool {
+pub(super) fn has_virtual_tools(settings: &edge_config::Settings) -> bool {
     let tools = |key: &str| settings.texts(key).map_or(0, <[_]>::len);
     tools("physical_extruder_map") > tools("nozzle_diameter")
 }
@@ -364,6 +364,18 @@ impl Session {
             .ok_or("No printer is chosen for the project.")?;
         let chosen = self.chosen(args, &printer)?;
         Ok((printer, chosen))
+    }
+
+    /// Where the printers of this one's model are, the one picked first,
+    /// then the preset's own address.
+    pub(super) fn known_addresses(&self, printer: &Printer, own: &str) -> Vec<String> {
+        let kept = lock(&self.hosts.kept);
+        let key = kept::model_key(&printer.model(), &printer.name);
+        let last = kept.last_used(&key).map(|device| device.print_host.clone());
+        (last.into_iter())
+            .chain([kept::split_login(own).0])
+            .chain((kept.devices(&key).iter()).map(|device| device.print_host.clone()))
+            .collect()
     }
 
     /// The host for the project's printer.

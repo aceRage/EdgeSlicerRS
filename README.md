@@ -209,7 +209,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   raft's or brim's too) the toolhead nearest its colour (to be changed by
   hand), refuses an empty toolhead unless told to go
   on, and sends the U1's own "Print Preferences" (Auto Leveling,
-  Extrusion Flow Calibration, Time-lapse Camera). A Bambu Lab printer's
+  Extrusion Flow Calibration, Time-lapse Camera). With multiACE on the
+  U1, "Read from multiACE" fills the project's filaments from its loaded
+  spools by tool number. A Bambu Lab printer's
   plate goes to the person's own Bambu Connect ("Send to Bambu
   Connect") or to Bambu Studio ("Export Bambu 3MF", "Export && Open in
   Bambu Studio"); the app itself talks to no Bambu printer but

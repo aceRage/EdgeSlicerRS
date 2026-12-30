@@ -878,6 +878,33 @@
   </form>
 </dialog>
 
+<!-- "Read from multiACE": the project's filaments from the spools on a U1's multiACE, by tool number (GUI/MultiAceSyncDialog.cpp). -->
+<dialog id="multiace-sync-dialog" aria-labelledby="mace-title">
+  <form method="dialog">
+    <h2 id="mace-title"></h2>
+    <p id="mace-intro" class="quiet"></p>
+    <label for="mace-address" id="mace-address-label"></label>
+    <div class="row">
+      <input id="mace-address" type="text" list="mace-addresses" autocomplete="off" spellcheck="false">
+      <datalist id="mace-addresses"></datalist>
+      <button type="button" id="mace-read"></button>
+    </div>
+    <div id="mace-status" role="status"></div>
+    <div id="mace-scroll" hidden>
+      <table class="sync-map">
+        <thead><tr id="mace-head"></tr></thead>
+        <tbody id="mace-map"></tbody>
+      </table>
+    </div>
+    <p id="mace-count" class="quiet" hidden></p>
+    <p id="mace-warn" class="warn" hidden></p>
+    <div class="row end">
+      <button type="submit" value="cancel" id="mace-cancel"></button>
+      <button type="submit" value="ok" class="primary" id="mace-ok"></button>
+    </div>
+  </form>
+</dialog>
+
 <!-- "Synchronize filament list from AMS": the project's filaments from a Bambu Lab printer's slots (Plater.cpp `sync_ams_list`). -->
 <dialog id="ams-sync-dialog" aria-labelledby="ams-title">
   <form method="dialog">
