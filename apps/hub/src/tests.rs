@@ -91,3 +91,49 @@ fn a_printer_added_while_it_runs_is_shown_to_the_phones() {
     );
     assert!(!rows.to_string().contains("k3y"));
 }
+
+/// It stays small enough for a Raspberry Pi: no slicing engine, no window
+/// and no async runtime comes in with one of its dependencies.
+#[test]
+fn nothing_heavy_comes_with_it() {
+    let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let lock = std::fs::read_to_string(lock).unwrap();
+    // Each package's name and what it needs, by name.
+    let packages: Vec<(&str, Vec<&str>)> = (lock.split("[[package]]").skip(1))
+        .map(|package| {
+            let quoted = |line: &'static str| {
+                (package.lines().find_map(|l| l.strip_prefix(line))).map(|l| l.trim_matches('"'))
+            };
+            let needs = (package.lines())
+                .filter_map(|l| l.strip_prefix(" \""))
+                .map(|l| l.split([' ', '"']).next().unwrap_or_default());
+            (quoted("name = ").unwrap(), needs.collect())
+        })
+        .collect();
+    let mut comes = vec!["edge-hub-program"];
+    let mut at = 0;
+    while let Some(name) = comes.get(at).copied() {
+        for (_, needs) in packages.iter().filter(|(package, _)| *package == name) {
+            for need in needs {
+                if !comes.contains(need) {
+                    comes.push(need);
+                }
+            }
+        }
+        at += 1;
+    }
+    assert!(comes.contains(&"ring"), "the file was read");
+    let own: Vec<&&str> = comes.iter().filter(|n| n.starts_with("edge-")).collect();
+    for name in &own {
+        let known = [
+            "edge-hub-program",
+            "edge-hub",
+            "edge-devices",
+            "edge-config",
+        ];
+        assert!(known.contains(name), "{name}");
+    }
+    for heavy in ["tauri", "tokio", "hyper", "reqwest", "wgpu", "openssl-sys"] {
+        assert!(!comes.contains(&heavy), "{heavy}");
+    }
+}
