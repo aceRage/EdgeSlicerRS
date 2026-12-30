@@ -371,6 +371,10 @@ pub struct PrintSettings {
     /// outside it, so the seams do not lie one behind another
     /// (`staggered_inner_seams`).
     pub staggered_inner_seams: bool,
+    /// Whether seams are kept off overhangs wherever the wall has a place
+    /// that is not one (`seam_placement_away_from_overhangs`): a setting of
+    /// Bambu Studio's which the reference does not have.
+    pub seam_off_overhangs: bool,
     /// How far short of its start a wall loop stops, in mm.
     pub seam_gap: f64,
     /// Which wall loops are joined on a slope instead, and how.
@@ -1019,6 +1023,7 @@ impl Default for PrintSettings {
             nozzle_diameter: 0.4,
             seam: Seam::Aligned,
             staggered_inner_seams: false,
+            seam_off_overhangs: false,
             seam_gap: 0.04,
             scarf: Scarf::default(),
             resolution: 0.01,
@@ -1436,7 +1441,7 @@ impl PrintSettings {
                 settings.text("gcode_flavor").unwrap_or("marlin")
             ));
         }
-        let scarf = Scarf::read(settings, &mut unsupported)?;
+        let scarf = Scarf::read(settings, index, &mut unsupported)?;
         // A share written as a percentage, such as "100%".
         let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
             match first_text(key) {
@@ -2062,6 +2067,7 @@ impl PrintSettings {
             nozzle_diameter,
             seam,
             staggered_inner_seams: flag("staggered_inner_seams", false)?,
+            seam_off_overhangs: flag("seam_placement_away_from_overhangs", false)?,
             seam_gap: settings
                 .float_or_percent("seam_gap")?
                 .unwrap_or(FloatOrPercent::Percent(10.0))

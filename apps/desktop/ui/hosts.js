@@ -495,6 +495,8 @@ function showSend(info, project) {
     // Off too: Enter presses the form's first button that is not.
     $('send-ace').hidden = !ace;
     $('send-ace').disabled = !ace || !info.can_send;
+    $('send-ace-print').hidden = !ace;
+    $('send-ace-print').disabled = !ace || !info.can_send;
     $('send-snapmaker').hidden = !ace;
     $('send-upload').hidden = ace;
     $('send-upload').disabled = !info.can_send;
@@ -506,6 +508,7 @@ function showSend(info, project) {
   };
   $('send-ace-address').title = t('The printer\'s IP address or host name, as in http://<printer>/multiace/. EdgeSlicer sends no password or key: multiACE\'s inbox is open on the local network.');
   $('send-ace-address').value = multiaceAddress(info);
+  $('send-ace-addresses').replaceChildren(...info.multiace_addresses.map((address) => el('option', { value: address })));
   $('send-snapmaker').onclick = () => route(false);
   route(Boolean(info.multiace));
   $('send-to').className = info.can_send ? 'quiet' : 'error';
@@ -531,7 +534,7 @@ $('send-printer').addEventListener('change', () => attempt(async () => {
   const device = $('send-printer').value;
   // Nothing is sent while the dialog still shows the printer before.
   hostsState.send = null;
-  for (const id of ['send-ace', 'send-upload', 'send-print']) $(id).disabled = true;
+  for (const id of ['send-ace', 'send-ace-print', 'send-upload', 'send-print']) $(id).disabled = true;
   const info = await call('print_host', { project: project.id, device: device || undefined });
   if ($('send-printer').value === device) showSend(info, project);
 }));
@@ -627,6 +630,14 @@ $('send-form').addEventListener('submit', (event) => {
     const info = hostsState.send;
     if (!name || !info) return;
     if (!(await nameAccepted(name))) return;
+    if (how === 'multiace-print') {
+      const { project } = state;
+      const which = { project: project.id, device: info.device || undefined, plate: project.plate ?? undefined };
+      const address = $('send-ace-address').value.trim();
+      if (address) rememberMultiace(info, address);
+      await openAcePrint({ ...which, gcode_pictures: await window.gcodePictures(which), name, address, crossing: hostsState.crossing });
+      return;
+    }
     const start = how === 'print';
     const multiace = how === 'multiace' ? $('send-ace-address').value.trim() : undefined;
     const options = {

@@ -548,12 +548,16 @@ pub enum Scope {
 pub fn scope(key: &str) -> Scope {
     if REGION_KEYS.binary_search(&key).is_ok() {
         Scope::Region
-    } else if OBJECT_KEYS.binary_search(&key).is_ok() {
+    } else if OBJECT_KEYS.binary_search(&key).is_ok() || BAMBU_OBJECT_KEYS.contains(&key) {
         Scope::Object
     } else {
         Scope::Plate
     }
 }
+
+/// Settings only Bambu Studio has that this engine follows, which an object
+/// may set for itself; the reference has none of them.
+const BAMBU_OBJECT_KEYS: [&str; 1] = ["seam_placement_away_from_overhangs"];
 
 /// What may be set where, and what the engine does with it there: for the
 /// desktop app's object and part settings.
@@ -1826,10 +1830,11 @@ fn wants_no_gap(volume: &crate::OwnVolume) -> bool {
 
 /// What an object may set for itself that the G-code writer reads for the
 /// object: where its seams go and whether to where its parts meet
-/// (SeamPlacer.cpp `init`), and whether the walls behind the outer one
-/// start on round from it; and what its supports' dense layers are printed
+/// (SeamPlacer.cpp `init`), whether they are kept off overhangs, and whether
+/// the walls behind the outer one start on round from it; and what its supports' dense layers are printed
 /// at ([`crate::interface_temperature`]).
-const OBJECT_WRITTEN: [&str; 4] = [
+const OBJECT_WRITTEN: [&str; 5] = [
+    "seam_placement_away_from_overhangs",
     "seam_position",
     "seam_prefer_part_joints",
     "staggered_inner_seams",

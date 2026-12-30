@@ -20,7 +20,7 @@ use crate::hosts::multiace::loadout::{self, Feed, HEADS, Loadout, Source, Tool};
 use crate::hosts::multiace::{Inbox, PAGE};
 
 /// `%1%`, `%2%`, .. of a message, and `%%`, a percent sign.
-fn filled(message: &str, values: &[&str]) -> String {
+pub(super) fn filled(message: &str, values: &[&str]) -> String {
     let message = tr(message).replace("%%", "%");
     (1..).zip(values).fold(message, |text, (at, value)| {
         text.replace(&format!("%{at}%"), value)

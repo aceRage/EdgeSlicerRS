@@ -186,7 +186,7 @@ fn send_problem(
 
 /// The file's filaments, each with its colour and type and whether the
 /// print uses it (RemoteSend.cpp `file_filaments_of`).
-fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
+pub(super) fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
     let used = printed_in(sliced);
     let texts = |key: &str| sliced.settings.texts(key).unwrap_or_default();
     let (colours, types) = (texts("filament_colour"), texts("filament_type"));
@@ -392,7 +392,7 @@ impl Session {
         }
     }
 
-    /// `{ multiace, printer, model, from ("kept", "preset"), device (its id),
+    /// `{ multiace, multiace_addresses, printer, model, from ("kept", "preset"), device (its id),
     /// target (what to call the printer), devices [{ id, name, shown,
     /// print_host, host_type, host_label, last_used, .. }], connection {
     /// host_type, print_host, print_host_webui, printhost_cafile,
@@ -458,6 +458,12 @@ impl Session {
         let multiace = !far && route == "snapmaker" && has_virtual_tools(&printer.settings);
         Ok(json!({
             "multiace": multiace,
+            // Where it may be: the last printer used first, no cloud's.
+            "multiace_addresses": if multiace {
+                super::multiace_sync::addresses("", self.known_addresses(&printer, &connection.print_host))
+            } else {
+                Vec::new()
+            },
             "printer": printer.name,
             "model": model,
             "from": if chosen.device.is_some() { "kept" } else { "preset" },

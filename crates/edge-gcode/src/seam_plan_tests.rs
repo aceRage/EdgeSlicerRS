@@ -315,6 +315,7 @@ fn places_are_measured_from_the_middle_of_the_object_they_are_of() {
         helpers: &[],
         seam: None,
         part_joints: None,
+        off_overhangs: None,
     };
     let objects = [object(100.0, 20.0), object(150.0, 10.0)];
     let layers = [layer(0.2, &loops, &[])];
@@ -358,6 +359,7 @@ fn an_object_has_its_seams_where_it_asks_for_them() {
         helpers: &[],
         seam,
         part_joints: None,
+        off_overhangs: None,
     };
     // The plate's seams go to the back; the second object's to the corner
     // nearest the nozzle, which starts from the bed's corner.
@@ -951,6 +953,7 @@ fn seams_are_lined_up_past_the_layers_of_an_object_of_other_layer_heights() {
         helpers: &[],
         seam,
         part_joints: None,
+        off_overhangs: None,
     };
     let objects = [object(50.0, None), object(150.0, None)];
     let scene = SeamScene {
@@ -1100,6 +1103,7 @@ fn a_seam_goes_where_the_parts_surface_is_least_seen() {
             helpers: &[],
             seam: None,
             part_joints: None,
+            off_overhangs: None,
         }]
     }
     let mesh = SeamMesh {
@@ -1240,6 +1244,7 @@ fn a_seam_goes_where_two_parts_meet() {
             helpers: &[],
             seam: None,
             part_joints: None,
+            off_overhangs: None,
         }];
         let scene = SeamScene {
             objects: &objects,
@@ -1405,6 +1410,7 @@ fn seams_go_where_they_are_painted_on_and_not_where_painted_off() {
             blockers,
             seam: None,
             part_joints: None,
+            off_overhangs: None,
         }];
         let scene = SeamScene {
             objects: &objects,
@@ -1498,6 +1504,7 @@ fn a_part_that_places_seams_is_followed_at_every_position() {
                 helpers: &helpers,
                 seam: None,
                 part_joints: None,
+                off_overhangs: None,
             }];
             let scene = SeamScene {
                 objects: &objects,
@@ -1640,4 +1647,179 @@ fn what_seams_go_by_is_measured_once_for_copies() {
     assert_eq!(count.into_inner(), 2);
     let had: Vec<Option<usize>> = had.iter().map(|had| had.as_deref().copied()).collect();
     assert_eq!(had, [Some(0), None, Some(0), None, Some(0)]);
+}
+
+/// Where the seams of `walls` go, a layer each on what is `below` it, and
+/// how far each hangs out there (see [`Candidate::overhang`]), kept off
+/// overhangs or not.
+fn hanging(
+    walls: &[ExtrusionLoop],
+    below: &[Vec<ExPolygon>],
+    seam: Seam,
+    off_overhangs: bool,
+) -> Vec<((f64, f64), f32)> {
+    let layers: Vec<Layer<'_>> = (walls.iter().zip(below).enumerate())
+        .map(|(at, (wall, below))| {
+            layer(
+                0.2 * (at + 1) as f64,
+                std::slice::from_ref(wall),
+                below.as_slice(),
+            )
+        })
+        .collect();
+    let groups: Vec<Range<usize>> = (0..layers.len()).map(|at| at..at + 1).collect();
+    // Walls are not cut where they start to hang out.
+    let settings = settings(seam).map(|own| PrintSettings {
+        seam_off_overhangs: off_overhangs,
+        detect_overhang_wall: false,
+        ..own
+    });
+    let plan = Plan::new(&layers, &groups, &settings, &SeamScene::default());
+    (walls.iter().zip(below).enumerate().skip(1))
+        .map(|(at, (wall, below))| {
+            let (x, y) = start(&plan, at, wall);
+            let below = Below::new(below, 1.0).unwrap();
+            ((x, y), hangs_out(below.distance(x, y), 0.42, 0.2))
+        })
+        .collect()
+}
+
+/// A front wall over a doorway rests at both its corners and hangs between
+/// them, which none of its points tells of: a seam put anywhere lands over
+/// it, and with seams kept off overhangs goes to the doorway's side.
+#[test]
+fn a_random_seam_is_kept_off_a_stretch_between_two_points_that_rest() {
+    let walls = vec![wall(square(10.0, 10.0, 20.0), 0, false); 40];
+    // The outline beneath, which the wall's middle is 0.21 mm inside of; the
+    // doorway is 10 mm wide.
+    let outline = ring(&[
+        (9.79, 9.79),
+        (15.0, 9.79),
+        (15.0, 12.0),
+        (25.0, 12.0),
+        (25.0, 9.79),
+        (30.21, 9.79),
+        (30.21, 30.21),
+        (9.79, 30.21),
+    ]);
+    let below = vec![
+        vec![ExPolygon {
+            contour: outline,
+            holes: Vec::new()
+        }];
+        40
+    ];
+    let before = hanging(&walls, &below, Seam::Random, false);
+    let over = before.iter().filter(|(_, out)| *out > 0.0).count();
+    assert!(over > 2, "{before:?}");
+    let kept = hanging(&walls, &below, Seam::Random, true);
+    assert!(kept.iter().all(|(_, out)| *out <= 0.0), "{kept:?}");
+    for ((was, out), (now, _)) in before.iter().zip(&kept) {
+        if *out <= 0.0 {
+            assert_eq!(was, now, "one that rests stays");
+        } else {
+            assert!((now.1 - 10.0).abs() < 1e-3, "{now:?} on the same side");
+            let to = if was.0 < 20.0 { 15.0 } else { 25.0 };
+            assert!((now.0 - to).abs() < 0.6, "{was:?} went to {now:?}");
+        }
+    }
+}
+
+/// Seams lined up go to a smooth curve through them, which passes over a
+/// nick in the wall beneath that the seams themselves went round.
+#[test]
+fn a_line_of_seams_goes_round_an_overhang() {
+    let walls = vec![wall(circle(10.0, 90, 0.0), 0, false); 24];
+    let whole = ExPolygon {
+        contour: circle(10.21, 90, 0.0),
+        holes: Vec::new(),
+    };
+    // With every place as good, the line runs up at the wall's first point;
+    // the nick is 1.6 mm wide about it, on three layers.
+    let first = hanging(&walls, &vec![vec![whole.clone()]; 24], Seam::Aligned, false)[0].0;
+    let angle = (first.1 - 50.0).atan2(first.0 - 50.0);
+    let nicked = ExPolygon {
+        contour: Polygon {
+            points: (whole.contour.points.iter())
+                .map(|&point| {
+                    let (x, y) = at(point);
+                    let (x, y) = (x - 50.0, y - 50.0);
+                    let round = (y.atan2(x) - angle + 9.0 * std::f64::consts::PI)
+                        .rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI;
+                    let by = if (round * 10.21).abs() < 0.8 {
+                        0.8
+                    } else {
+                        1.0
+                    };
+                    Point2::from_mm(50.0 + by * x, 50.0 + by * y)
+                })
+                .collect(),
+        },
+        holes: Vec::new(),
+    };
+    let below: Vec<Vec<ExPolygon>> = (0..24)
+        .map(|at| match at {
+            11..=13 => vec![nicked.clone()],
+            _ => vec![whole.clone()],
+        })
+        .collect();
+    let before = hanging(&walls, &below, Seam::Aligned, false);
+    assert!(before.iter().any(|(_, out)| *out > 0.0), "{before:?}");
+    let kept = hanging(&walls, &below, Seam::Aligned, true);
+    assert!(kept.iter().all(|(_, out)| *out <= 0.0), "{kept:?}");
+    for ((was, out), (now, _)) in before.iter().zip(&kept) {
+        assert!(*out > 0.0 || was == now, "{was:?} {now:?}");
+        assert!(
+            (was.0 - now.0).hypot(was.1 - now.1) < 1.6,
+            "{was:?} {now:?}"
+        );
+    }
+}
+
+/// By the nozzle the seam goes to a corner, and to the nearest place that
+/// rests where every corner hangs out.
+#[test]
+fn the_nearest_seam_leaves_corners_that_all_hang_out() {
+    let walls = vec![wall(square(10.0, 10.0, 20.0), 0, false); 2];
+    // A cross beneath, as wide as the wall but for its corners.
+    let cross = ring(&[
+        (13.0, 9.79),
+        (27.0, 9.79),
+        (27.0, 13.0),
+        (30.21, 13.0),
+        (30.21, 27.0),
+        (27.0, 27.0),
+        (27.0, 30.21),
+        (13.0, 30.21),
+        (13.0, 27.0),
+        (9.79, 27.0),
+        (9.79, 13.0),
+        (13.0, 13.0),
+    ]);
+    let below = vec![
+        vec![ExPolygon {
+            contour: cross,
+            holes: Vec::new()
+        }];
+        2
+    ];
+    let before = hanging(&walls, &below, Seam::Nearest, false);
+    assert!(before[0].1 > 0.0, "{before:?}");
+    let kept = hanging(&walls, &below, Seam::Nearest, true);
+    assert!(kept[0].1 <= 0.0, "{kept:?}");
+    // Nothing rests anywhere: the seam stays where it was.
+    let far = vec![
+        vec![ExPolygon {
+            contour: square(14.0, 14.0, 12.0),
+            holes: Vec::new()
+        }];
+        2
+    ];
+    let (off, on) = (
+        hanging(&walls, &far, Seam::Nearest, false),
+        hanging(&walls, &far, Seam::Nearest, true),
+    );
+    assert_eq!(off, on);
+    assert!(on[0].1 > 0.0);
 }

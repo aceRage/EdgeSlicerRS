@@ -26,7 +26,7 @@ pub(super) const TITLE: &str = "Read from multiACE";
 /// The addresses offered, best first (`address_candidates`): the one typed
 /// last with the port it was given, then the hosts of the printers known,
 /// which are Moonraker's and so without theirs. No cloud's, none twice.
-fn addresses(typed: &str, known: impl IntoIterator<Item = String>) -> Vec<String> {
+pub(super) fn addresses(typed: &str, known: impl IntoIterator<Item = String>) -> Vec<String> {
     let bare = |address: &str| {
         let origin = origin_of(address)?;
         let (_, host) = origin.split_once("://")?;
@@ -70,7 +70,7 @@ fn preset_for(candidates: &[Candidate], tool: &Tool) -> Option<String> {
 }
 
 /// `where_text`: what the printer's own page calls it.
-fn place(at: usize, base: usize) -> String {
+pub(super) fn place(at: usize, base: usize) -> String {
     let number = |text: String, value: usize| text.replacen("%d", &(value + base).to_string(), 1);
     match loadout::slot_of(at) {
         None => number(tr("Head %d"), at),

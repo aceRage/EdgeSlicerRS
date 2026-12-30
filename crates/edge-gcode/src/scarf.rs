@@ -56,7 +56,7 @@
 
 use std::io;
 
-use edge_config::{ConfigError, FloatOrPercent, Settings};
+use edge_config::{ConfigError, FloatOrPercent, Settings, Value};
 use edge_extrusion::{ExtrusionLoop, Flow, Role};
 use edge_geom::{Point2, UNITS_PER_MM, unscaled};
 
@@ -138,7 +138,41 @@ impl Default for Scarf {
 
 impl Scarf {
     /// Reads the settings. What cannot be followed is added to `notes`.
-    pub(crate) fn read(settings: &Settings, notes: &mut Vec<String>) -> Result<Self, ConfigError> {
+    pub(crate) fn read(
+        settings: &Settings,
+        filament: usize,
+        notes: &mut Vec<String>,
+    ) -> Result<Self, ConfigError> {
+        // Bambu Studio has the scarf by filament, which the process may take
+        // over (its 1.10.0 and 2.1.0 release notes): a filament that asks for
+        // one has it in place of the process's, in the same terms. One that
+        // asks for none leaves the process its own.
+        let own = |key: &str| {
+            let entries = settings.texts(key)?;
+            entries.get(filament).or(entries.first()).cloned()
+        };
+        let asked = own("filament_scarf_seam_type")
+            .filter(|kind| !matches!(kind.as_str(), "" | "nil" | "none"));
+        if let Some(kind) = asked
+            && !(settings.flag("override_filament_scarf_seam_setting")?).unwrap_or(false)
+        {
+            let mut theirs = settings.clone();
+            theirs.insert("seam_slope_type", Value::One(kind));
+            for (key, ours) in [
+                ("filament_scarf_height", "seam_slope_start_height"),
+                ("filament_scarf_length", "seam_slope_min_length"),
+            ] {
+                if let Some(value) = own(key).filter(|value| !matches!(value.as_str(), "" | "nil"))
+                {
+                    theirs.insert(ours, Value::One(value));
+                }
+            }
+            return Self::of_process(&theirs, notes);
+        }
+        Self::of_process(settings, notes)
+    }
+
+    fn of_process(settings: &Settings, notes: &mut Vec<String>) -> Result<Self, ConfigError> {
         let defaults = Self::default();
         let bad = |key: &str, expected: &'static str| ConfigError::BadValue {
             key: key.into(),

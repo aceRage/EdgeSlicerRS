@@ -67,7 +67,7 @@ struct Taken {
 
 /// The grams a print takes off each spool, by the spool's number; none for
 /// a filament whose density is not known.
-type Used = BTreeMap<u64, Option<f64>>;
+pub(super) type Used = BTreeMap<u64, Option<f64>>;
 
 fn slot_key(slot: usize) -> String {
     format!("slot_{slot}")

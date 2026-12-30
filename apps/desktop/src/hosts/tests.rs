@@ -1016,12 +1016,10 @@ fn a_u1_that_wants_a_login_or_does_not_answer_is_not_sent_to() {
         host.test(),
         Err("The printer asks for a login, which this app cannot give yet.".into())
     );
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // Nobody answers on port 1. One let go before could be another test's
+    // printer by now.
     let gone = SnapmakerLan::new(
-        &connection("octoprint", &format!("127.0.0.1:{closed}"), "Snapmaker U1"),
+        &connection("octoprint", "127.0.0.1:1", "Snapmaker U1"),
         quick(),
     )
     .unwrap();
@@ -1204,6 +1202,8 @@ fn a_plate_goes_to_the_multiace_inbox() {
     for bad in ["", "ftp://a", "a b", ":80"] {
         assert!(origin(bad).is_err(), "{bad}");
     }
+    let cloud = origin("https://a1.iot.eu.amazonaws.com").unwrap_err();
+    assert!(cloud.starts_with("This is a cloud address"), "{cloud}");
     assert_eq!(inbox_name("a/b.GCO"), "b.GCO");
     assert_eq!(inbox_name("..."), "plate_1.gcode");
     assert_eq!(inbox_name("part"), "part.gcode");
