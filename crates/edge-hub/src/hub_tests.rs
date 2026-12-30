@@ -1,0 +1,543 @@
+//! The hub asked as a phone asks it: over HTTP on 127.0.0.1, and, where a
+//! device on the network is meant, by a request that says it came from one.
+//! What is expected is what the apps' own stand-in answers
+//! (EdgeSlicerApp tools/mock_hub.py) and the C++ hub's source.
+
+use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, TcpStream},
+};
+
+use super::*;
+use crate::{http, known::tests::Phone};
+
+pub(crate) const SECRET: &str = crate::known::tests::SECRET;
+/// A phone at home (an address for documents would be refused as foreign).
+const PHONE: &str = "192.168.77.9";
+
+pub(crate) struct Up {
+    pub hub: Hub,
+    pub port: u16,
+    pub token: String,
+    _folder: tempfile::TempDir,
+}
+
+pub(crate) fn config(folder: &std::path::Path) -> Config {
+    Config {
+        folder: folder.to_owned(),
+        version: "9.8.7".into(),
+        ports: Ports::Any,
+        reach: Reach::Here,
+        announce: false,
+    }
+}
+
+impl Up {
+    pub(crate) fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let hub = Hub::open(config(folder.path())).unwrap();
+        hub.turn(true).unwrap();
+        let port = hub.0.port().unwrap();
+        let token = lock(&hub.0.settings).token.clone();
+        Self {
+            hub,
+            port,
+            token,
+            _folder: folder,
+        }
+    }
+
+    /// Status, head and body of the answer.
+    pub(crate) fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &str,
+        body: &str,
+    ) -> (u16, String, String) {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap();
+        let length = body.len();
+        let port = self.port;
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {length}\r\n{headers}\r\n{body}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    pub(crate) fn get(&self, rest: &str) -> (u16, Value) {
+        let (status, _, body) = self.ask("GET", &format!("/r/{}{rest}", self.token), "", "");
+        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    /// A pairing request of a device on the network.
+    fn discover(&self, route: &str, from: &str, extra: &str, body: &Value) -> (u16, Value) {
+        let head = format!(
+            "POST /discover/v1/{route} HTTP/1.1\r\nHost: 192.168.77.1:4000\r\nContent-Type: application/json{extra}"
+        );
+        let request = http::request(&head, from);
+        let Reply::Answer(answer) = self.hub.0.answer(&request, body.to_string().as_bytes()) else {
+            panic!("no answer");
+        };
+        (answer.status, serde_json::from_slice(&answer.body).unwrap())
+    }
+}
+
+#[test]
+fn a_hub_is_closed_until_it_is_turned_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(config(folder.path())).unwrap();
+    let state = hub.state();
+    assert_eq!(
+        (&state["on"], &state["open"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!((hub.link(), hub.0.port()), (None, None));
+    hub.turn(true).unwrap();
+    let port = hub.0.port().unwrap();
+    assert!(
+        hub.link()
+            .unwrap()
+            .starts_with(&format!("http://127.0.0.1:{port}/r/"))
+    );
+    drop(hub);
+    // Left on, it is on again.
+    let hub = Hub::open(config(folder.path())).unwrap();
+    assert_eq!(hub.state()["open"], true);
+    let port = hub.0.port().unwrap();
+    hub.turn(false).unwrap();
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    assert!(!lock(&Hub::open(config(folder.path())).unwrap().0.settings).phone);
+}
+
+#[test]
+fn only_the_link_lets_anybody_in() {
+    let up = Up::new();
+    let wrong = format!("/r/{}/pair", "a".repeat(up.token.len()));
+    for path in [
+        "/",
+        "/pair",
+        "/summary",
+        "/state",
+        "/events",
+        "/hub/info",
+        "/hub/state",
+        "/api/ws",
+        "/api/instances",
+        "/settings.json",
+        "/r",
+        "/r/",
+        "/r//pair",
+        "/r/x/pair",
+        "/r/%2e%2e/settings.json",
+        wrong.as_str(),
+    ] {
+        let (status, head, body) = up.ask("GET", path, "", "");
+        assert_eq!((status, body.as_str()), (404, "not found"), "{path}");
+        assert!(!head.contains(&up.token) && !head.contains("Set-Cookie"));
+    }
+    let token = up.token.as_str();
+    // Nor does the cookie stand for the link.
+    let (status, ..) = up.ask("GET", "/pair", &format!("Cookie: rt={token}\r\n"), "");
+    assert_eq!(status, 404);
+    let (status, head, _) = up.ask("GET", &format!("/r/{token}"), "", "");
+    assert_eq!(status, 302);
+    assert!(head.contains(&format!("Location: /r/{token}/\r\n")));
+    let (status, head, body) = up.ask("GET", &format!("/r/{token}/"), "", "");
+    assert_eq!(status, 200);
+    assert!(
+        !head.contains("Set-Cookie"),
+        "it would go to every port here"
+    );
+    assert!(head.contains("X-Frame-Options: DENY") && head.contains("Cache-Control: no-store"));
+    assert!(head.contains("Referrer-Policy: no-referrer"));
+    assert!(!body.contains(token), "the page does not show it");
+    for rest in [
+        "/../settings.json",
+        "/%2e%2e/settings.json",
+        "/push/device",
+        "/api/archive",
+        "/nothing",
+    ] {
+        let (status, answer) = up.get(rest);
+        assert_eq!(
+            (status, &answer["error"]),
+            (404, &json!("no such route; see /api")),
+            "{rest}"
+        );
+    }
+}
+
+#[test]
+fn an_address_that_keeps_guessing_has_to_wait_but_not_with_the_right_link() {
+    let up = Up::new();
+    let guess = |from: &str, token: &str| {
+        let request = http::request(&format!("GET /r/{token}/pair HTTP/1.1\r\nHost: h"), from);
+        let Reply::Answer(answer) = up.hub.0.answer(&request, b"") else {
+            panic!("no answer");
+        };
+        answer.status
+    };
+    for _ in 0..20 {
+        assert_eq!(guess(PHONE, "abcdefghijkmnp"), 404);
+    }
+    assert_eq!(guess(PHONE, "abcdefghijkmnp"), 429);
+    assert_eq!(guess(PHONE, &up.token), 200, "the link itself always works");
+    assert_eq!(guess(PHONE, "abcdefghijkmnp"), 429);
+    assert_eq!(guess("192.168.77.10", &up.token), 200);
+}
+
+/// The fields of the apps' stand-in, and those the C++ hub adds.
+#[test]
+fn the_pairing_document_and_the_summary_have_what_the_apps_read() {
+    let up = Up::new();
+    let (status, pair) = up.get("/pair");
+    let link = format!("http://127.0.0.1:{}/r/{}/", up.port, up.token);
+    assert_eq!(status, 200);
+    assert_eq!(
+        pair["urls"],
+        json!({ "lan": link, "remote": "", "relay": "" })
+    );
+    assert_eq!(
+        pair["hub"],
+        format!("EdgeSlicer on {}", pair["name"].as_str().unwrap())
+    );
+    assert_eq!(
+        (&pair["host"], &pair["version"]),
+        (&pair["name"], &json!("9.8.7"))
+    );
+    assert_eq!(pair["hub_instance"].as_str().unwrap().len(), 32);
+    assert_eq!(pair["hubid"].as_str().unwrap().len(), 16);
+    assert_eq!(pair["public_key"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        (&pair["ips"], &pair["token_version"]),
+        (&json!(["127.0.0.1"]), &json!(1))
+    );
+    assert_eq!(
+        pair["push"],
+        json!({ "webpush": false, "apns": false, "fcm": false, "unified": false })
+    );
+    assert_eq!(pair["features"], pair["capabilities"]);
+    let whole = pair.to_string();
+    let key = lock(&up.hub.0.settings).public_key.clone();
+    assert!(
+        whole.contains(&key) && !whole.contains("\"key\""),
+        "the public half alone"
+    );
+
+    let (status, summary) = up.get("/summary/");
+    assert_eq!(status, 200);
+    for key in ["name", "hub", "host", "version", "hub_instance", "urls"] {
+        assert_eq!(summary[key], pair[key], "{key}");
+    }
+    assert_eq!(
+        (&summary["lan_url"], &summary["remote_url"]),
+        (&json!(link), &json!(""))
+    );
+    assert!(summary["last_id"].is_i64() || summary["last_id"].is_u64());
+    assert!(summary["printers"].is_array());
+
+    let (status, state) = up.get("/state");
+    assert_eq!(status, 200);
+    for key in ["hosts", "active", "quality", "printers", "ips"] {
+        assert!(state[key].is_array(), "{key}");
+    }
+    assert_eq!(
+        (&state["lan_url"], &state["hub_instance"]),
+        (&json!(link), &pair["hub_instance"])
+    );
+    assert_eq!(state["video_note"], "");
+
+    let (status, events) = up.get("/events?since=0");
+    assert_eq!(
+        (status, &events["hub_instance"]),
+        (200, &pair["hub_instance"])
+    );
+}
+
+#[test]
+fn a_new_link_shuts_the_old_one_out_and_says_so() {
+    let up = Up::new();
+    up.hub.new_link(false).unwrap();
+    let (status, head, body) = up.ask("GET", &format!("/r/{}/summary", up.token), "", "");
+    assert_eq!(status, 404);
+    assert!(body.contains("This link was replaced") && head.contains("text/html"));
+    let new = lock(&up.hub.0.settings).token.clone();
+    assert!(!body.contains(&new) && !head.contains(&new));
+    let (status, _, body) = up.ask("GET", &format!("/r/{new}/pair"), "", "");
+    let pair: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, &pair["token_version"]), (200, &json!(2)));
+}
+
+#[test]
+fn a_page_of_another_site_changes_nothing() {
+    let up = Up::new();
+    let path = format!("/r/{}/known-device", up.token);
+    let json = "Content-Type: application/json\r\n";
+    for header in [
+        "Origin: http://evil.example\r\n",
+        "Sec-Fetch-Site: cross-site\r\n",
+        "Origin: null\r\n",
+    ] {
+        let (status, ..) = up.ask("POST", &path, &format!("{json}{header}"), "{}");
+        assert_eq!(status, 403, "{header}");
+    }
+    let own = format!("{json}Origin: http://127.0.0.1:{}\r\n", up.port);
+    assert_eq!(
+        up.ask("POST", &path, &own, "{}").0,
+        400,
+        "of its own it is read"
+    );
+    assert_eq!(up.ask("POST", &path, "", "{}").0, 415);
+}
+
+#[test]
+fn the_hub_says_who_it_is_to_a_name_of_its_own() {
+    let up = Up::new();
+    let ask = |host: &str| {
+        let head = format!("GET /discover/v1/id HTTP/1.1\r\nHost: {host}");
+        let Reply::Answer(answer) = up.hub.0.answer(&http::request(&head, PHONE), b"") else {
+            panic!("no answer");
+        };
+        (
+            answer.status,
+            serde_json::from_slice::<Value>(&answer.body).unwrap(),
+        )
+    };
+    let (status, id) = ask("192.168.77.1:4000");
+    assert_eq!(status, 200);
+    let settings = lock(&up.hub.0.settings);
+    assert_eq!(
+        id,
+        json!({
+            "service": "edgeslicer-hub", "proto": 1, "hubid": settings.hubid,
+            "hub_instance": settings.instance, "name": settings.shown_name(&up.hub.0.host),
+            "version": "9.8.7", "pairing": true, "reconnect": true,
+        })
+    );
+    drop(settings);
+    for host in ["shed.local:4000", "shed", "[fe80::1]:4000"] {
+        assert_eq!(ask(host).0, 200, "{host}");
+    }
+    for host in ["evil.example", "192.168.77.1.evil.example:4000", ""] {
+        assert_eq!(ask(host).0, 421, "{host}");
+    }
+}
+
+#[test]
+fn a_phone_on_the_network_is_paired_when_the_person_allows_it() {
+    let up = Up::new();
+    let ask = json!({ "device": "Pixel 8", "secret": SECRET });
+    // Not through this computer, a proxy, or another site.
+    assert_eq!(
+        up.discover("pair", "127.0.0.1", "", &ask),
+        (403, json!({ "error": "not_lan" }))
+    );
+    assert_eq!(up.discover("pair", "203.0.113.5", "", &ask).0, 403);
+    assert_eq!(
+        up.discover("pair", PHONE, "\r\nX-Forwarded-For: 1.2.3.4", &ask)
+            .0,
+        403
+    );
+    assert_eq!(
+        up.discover("pair", PHONE, "\r\nOrigin: http://evil.example", &ask)
+            .1["error"],
+        "cross_site"
+    );
+    assert_eq!(
+        up.discover("pair", PHONE, "", &json!({ "secret": "short" }))
+            .1["error"],
+        "bad_secret"
+    );
+
+    let (status, asked) = up.discover("pair", PHONE, "", &ask);
+    assert_eq!(
+        (status, &asked["auto"], &asked["poll_after"]),
+        (202, &json!(false), &json!(2))
+    );
+    let shown = up.hub.state()["asking"].clone();
+    assert_eq!(
+        (&shown["device"], &shown["code"], &shown["ip"]),
+        (&json!("Pixel 8"), &asked["code"], &json!(PHONE))
+    );
+    let poll = json!({ "id": asked["id"], "secret": SECRET });
+    let (_, waits) = up.discover("pair/status", PHONE, "", &poll);
+    assert_eq!(waits["state"], "pending");
+    let (status, busy) = up.discover("pair", "192.168.77.10", "", &ask);
+    assert_eq!((status, &busy["error"]), (409, &json!("busy")));
+
+    assert!(up.hub.decide(asked["id"].as_str().unwrap(), true));
+    let (_, done) = up.discover("pair/status", PHONE, "", &poll);
+    assert_eq!(
+        (&done["state"], &done["token"]),
+        (&json!("approved"), &json!(up.token))
+    );
+    assert_eq!(
+        done["url"],
+        format!("http://192.168.77.1:4000/r/{}/", up.token)
+    );
+    assert_eq!(done["pair"], up.get("/pair").1);
+    assert_eq!(
+        up.discover("pair/status", PHONE, "", &poll),
+        (404, json!({ "error": "unknown" }))
+    );
+
+    up.hub.set(Some(false), None, None).unwrap();
+    assert_eq!(
+        up.discover("pair", PHONE, "", &ask).1["error"],
+        "pairing_off"
+    );
+}
+
+#[test]
+fn a_phone_paired_before_comes_back_by_its_key() {
+    let up = Up::new();
+    let hubid = lock(&up.hub.0.settings).hubid.clone();
+    let phone = Phone::new();
+    let key = phone.key.clone();
+    let path = format!("/r/{}/known-device", up.token);
+    let json = "Content-Type: application/json\r\n";
+    let body = json!({ "key": key, "label": "Ace's  phone" }).to_string();
+    let (status, _, said) = up.ask("POST", &path, json, &body);
+    assert_eq!(status, 200);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(
+        said,
+        json!({ "ok": true, "known": true, "label": "Ace's phone" })
+    );
+    assert_eq!(up.ask("POST", &path, json, "{\"key\":\"abc\"}").0, 400);
+
+    // The link is another; the phone has the old one.
+    up.hub.new_link(false).unwrap();
+    let (_, question) = up.discover("pair/challenge", PHONE, "", &json!({}));
+    let (nonce, hub_key) = (
+        question["nonce"].as_str().unwrap(),
+        question["hub_key"].as_str().unwrap(),
+    );
+    let proof = phone.proof(nonce, hub_key, SECRET, &hubid);
+    let ask = json!({
+        "device": "somebody else", "secret": SECRET,
+        "known": { "key": key, "nonce": nonce, "proof": proof },
+    });
+    let (status, asked) = up.discover("pair", PHONE, "", &ask);
+    assert_eq!((status, &asked["auto"]), (202, &json!(true)));
+    let poll = json!({ "id": asked["id"], "secret": SECRET });
+    let (_, done) = up.discover("pair/status", PHONE, "", &poll);
+    assert_eq!(done["token"], json!(lock(&up.hub.0.settings).token));
+
+    // The same proof again is a request like any other.
+    let (_, asked) = up.discover("pair", PHONE, "", &ask);
+    assert_eq!(asked["auto"], false);
+    up.hub.new_link(true).unwrap();
+    assert_eq!(up.hub.state()["known"], json!([]));
+    up.hub.set(None, Some(false), None).unwrap();
+    assert_eq!(
+        up.discover("pair/challenge", PHONE, "", &json!({})).1["error"],
+        "reconnect_off"
+    );
+}
+
+/// Agent test mode: whatever the hub was told, it stays on this computer.
+#[test]
+fn a_copy_an_agent_drives_opens_no_door_to_the_network() {
+    use edge_devices::test_mode;
+    let folder = tempfile::tempdir().unwrap();
+    test_mode::during(|| {
+        let hub = Hub::open(Config {
+            ports: Ports::Usual,
+            reach: Reach::Network,
+            announce: true,
+            ..config(folder.path())
+        })
+        .unwrap();
+        hub.turn(true).unwrap();
+        let state = hub.state();
+        let link = state["link"].as_str().unwrap();
+        assert!(link.starts_with("http://127.0.0.1:"));
+        assert!(!(13640..=13659).contains(&state["port"].as_u64().unwrap()));
+        assert_eq!(state["announced"], false);
+    });
+}
+
+/// What the dialog says of "Forget" and "New link": all phones have one
+/// link, and a phone on the list may fetch the next.
+#[test]
+fn a_phone_is_shut_out_by_a_new_link_that_forgets() {
+    let up = Up::new();
+    let hubid = lock(&up.hub.0.settings).hubid.clone();
+    let paired = || {
+        let phone = Phone::new();
+        let mut settings = lock(&up.hub.0.settings);
+        settings.known.remember(&phone.key, Some("guest"), now());
+        phone
+    };
+    // Whether it gets the link of today without being asked about.
+    let comes_back = |phone: Phone| {
+        let (_, q) = up.discover("pair/challenge", PHONE, "", &json!({}));
+        let (nonce, hub_key) = (q["nonce"].as_str().unwrap(), q["hub_key"].as_str().unwrap());
+        let key = phone.key.clone();
+        let proof = phone.proof(nonce, hub_key, SECRET, &hubid);
+        let ask = json!({
+            "device": "x", "secret": SECRET,
+            "known": { "key": key, "nonce": nonce, "proof": proof },
+        });
+        up.discover("pair", PHONE, "", &ask).1["auto"] == true
+    };
+    let phone = paired();
+    up.hub.new_link(false).unwrap();
+    assert!(comes_back(phone), "it is still on the list");
+
+    let link = lock(&up.hub.0.settings).token.clone();
+    let summary = || up.ask("GET", &format!("/r/{link}/summary"), "", "").0;
+    let phone = paired();
+    up.hub.forget(Some(&phone.key)).unwrap();
+    assert_eq!(summary(), 200, "forgotten, it still has the link");
+    assert!(!comes_back(phone));
+
+    let phone = paired();
+    up.hub.new_link(true).unwrap();
+    assert_eq!(summary(), 404);
+    assert!(!comes_back(phone));
+}
+
+#[test]
+fn strangers_do_not_stop_a_paired_phone_from_coming_back() {
+    let up = Up::new();
+    let hubid = lock(&up.hub.0.settings).hubid.clone();
+    let phone = Phone::new();
+    let key = phone.key.clone();
+    lock(&up.hub.0.settings)
+        .known
+        .remember(&key, Some("mine"), now());
+    let (_, q) = up.discover("pair/challenge", PHONE, "", &json!({}));
+    for n in 0..40 {
+        let stranger = format!("192.168.77.{}", 60 + n % 4);
+        up.discover("pair/challenge", &stranger, "", &json!({}));
+        let ask = json!({ "device": "s", "secret": SECRET });
+        up.discover("pair", &stranger, "", &ask);
+    }
+    let (nonce, hub_key) = (q["nonce"].as_str().unwrap(), q["hub_key"].as_str().unwrap());
+    let proof = phone.proof(nonce, hub_key, SECRET, &hubid);
+    let ask = json!({
+        "device": "x", "secret": SECRET,
+        "known": { "key": key, "nonce": nonce, "proof": proof },
+    });
+    let (status, asked) = up.discover("pair", PHONE, "", &ask);
+    assert_eq!((status, &asked["auto"]), (202, &json!(true)));
+}
+
+#[test]
+fn a_hub_that_is_only_looked_at_writes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(config(folder.path())).unwrap();
+    let file = folder.path().join("settings.json");
+    assert_eq!(hub.state()["open"], false);
+    assert!(!file.exists());
+    hub.turn(true).unwrap();
+    assert!(file.exists());
+}

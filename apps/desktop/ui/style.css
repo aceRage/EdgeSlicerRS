@@ -1538,3 +1538,14 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 
 /* A long path or URL in a question wraps inside the box. */
 #confirm-text, #memory-text { overflow-wrap: anywhere; white-space: pre-line; }
+
+/* "Mobile Hub" (mobile-hub.js). The code is dark on white in both looks: a phone reads it so. */
+#hub-dialog { max-width: 30rem; }
+#hub-dialog label.check, #hub-renew label.check { align-items: center; color: var(--text); display: flex; flex-direction: row; gap: var(--space-2); }
+#hub-new-link { margin: var(--space-2) 0; }
+#hub-code { background: #fff; border-radius: var(--radius-l); margin: var(--space-3) auto; padding: var(--space-2); width: 13rem; }
+#hub-code svg { display: block; width: 100%; }
+#hub-link { flex: 1; min-width: 0; }
+#hub-phones { list-style: none; padding: 0; }
+#hub-phones li { align-items: center; display: flex; gap: var(--space-2); justify-content: space-between; }
+.hub-figures { font-size: 2rem; font-variant-numeric: tabular-nums; letter-spacing: .2em; text-align: center; }

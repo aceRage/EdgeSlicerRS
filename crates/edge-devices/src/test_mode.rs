@@ -217,7 +217,7 @@ mod tests {
         });
     }
 
-    /// Every place here and in the app that opens a connection or starts a program
+    /// Every place here, in the hub and in the app that opens a connection or starts a program
     /// asks this module first, in the lines above it; a new one that does
     /// not fails here (test_agent_test_mode.cpp does the same).
     #[test]
@@ -225,17 +225,25 @@ mod tests {
         let ways = [
             "TcpStream::connect",
             "UdpSocket::bind",
+            "TcpListener::bind((address",
             "Socket::new",
             "Command::new",
             ".new_agent()",
         ];
         // What asks the system about itself, and starts nothing else:
         // the memory in use, whether Bambu Connect is installed.
-        let harmless = ["vm_stat", "\"reg\"", "\"xdg-mime\""];
+        // The hub's own door, at 127.0.0.1.
+        let harmless = [
+            "vm_stat",
+            "\"reg\"",
+            "\"xdg-mime\"",
+            "connect_timeout(&there",
+        ];
         let mut found = 0;
         let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let app = here.join("../../apps/desktop/src");
-        let mut open = vec![here.join("src"), app];
+        let hub = here.join("../edge-hub/src");
+        let mut open = vec![here.join("src"), hub, app];
         while let Some(dir) = open.pop() {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -284,6 +292,6 @@ mod tests {
                 }
             }
         }
-        assert!(found >= 8, "only {found} ways out were found");
+        assert!(found >= 12, "only {found} ways out were found");
     }
 }

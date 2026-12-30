@@ -954,6 +954,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-hub"
+version = "0.0.0"
+dependencies = [
+ "edge-devices",
+ "nix",
+ "ring",
+ "serde_json",
+ "socket2",
+ "tempfile",
+]
+
+[[package]]
 name = "edge-infill"
 version = "0.0.0"
 dependencies = [
@@ -1702,6 +1714,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

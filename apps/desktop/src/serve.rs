@@ -147,8 +147,9 @@ const PRESETS: [(&str, &str); 4] = [
 ];
 /// The menu bar: what its entries do and its keys, and the bar itself in
 /// a browser.
-const MENU: [(&str, &str); 7] = [
+const MENU: [(&str, &str); 8] = [
     ("menu.js", include_str!("../ui/menu.js")),
+    ("mobile-hub.js", include_str!("../ui/mobile-hub.js")),
     // The Calibration menu's dialogs (calib.rs).
     ("calib.js", include_str!("../ui/calib.js")),
     ("max-flow.js", include_str!("../ui/max-flow.js")),

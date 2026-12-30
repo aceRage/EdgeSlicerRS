@@ -1,0 +1,27 @@
+[package]
+name = "edge-hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The hub phones connect to: pairing, the printers' state and controls, events and cameras, without a window or the slicing engine"
+
+[dependencies]
+edge-devices.workspace = true
+# The link's token, the hub's key, and the proof of a phone paired before.
+# In the tree already through rustls; Apache-2.0 AND ISC.
+ring = "0.17"
+serde_json.workspace = true
+# The multicast socket the hub is announced on (`src/announce.rs`).
+socket2 = { version = "0.6", features = ["all"] }
+
+[target.'cfg(unix)'.dependencies]
+# This computer's addresses and name, without `unsafe` here. MIT.
+nix = { version = "0.31", default-features = false, features = ["hostname", "net"] }
+
+[dev-dependencies]
+edge-devices = { workspace = true, features = ["mock"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
