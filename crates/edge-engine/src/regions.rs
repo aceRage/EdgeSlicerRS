@@ -893,6 +893,9 @@ pub(crate) struct Region {
     /// The part it is of, where a picture is laid on it: each part has it its
     /// own way (`crate::picture`).
     pictured: Option<OnPart>,
+    /// The region this is of on the layers a mix of it has gone over to the
+    /// loaded filament whose turn it is ([`Regions::turned`]).
+    turned: Option<usize>,
 }
 
 /// A part a picture may be laid on.
@@ -1048,7 +1051,7 @@ impl Regions {
         overrides: &BTreeMap<String, String>,
         object: Option<usize>,
     ) -> usize {
-        self.key_of(plate, filament, overrides, object, false, None)
+        self.key_of(plate, filament, overrides, object, (false, None), None)
     }
 
     /// As [`Self::key_in`], for a part of an object (their places among those
@@ -1062,7 +1065,7 @@ impl Regions {
         object: Option<usize>,
         part: Option<OnPart>,
     ) -> usize {
-        self.key_of(plate, filament, overrides, object, false, part)
+        self.key_of(plate, filament, overrides, object, (false, None), part)
     }
 
     fn key_of(
@@ -1071,7 +1074,7 @@ impl Regions {
         filament: usize,
         overrides: &BTreeMap<String, String>,
         object: Option<usize>,
-        painted: bool,
+        (painted, turned): (bool, Option<usize>),
         part: Option<OnPart>,
     ) -> usize {
         let features = Features::of(filament, overrides);
@@ -1095,6 +1098,7 @@ impl Regions {
             && home.is_none()
             && mixed.is_none()
             && !painted
+            && turned.is_none()
             && pictured.is_none()
         {
             return filament;
@@ -1105,6 +1109,7 @@ impl Regions {
                 && region.mixed == mixed
                 && region.home == home
                 && region.painted == painted
+                && region.turned == turned
                 && region.pictured == pictured
                 && region.overrides == *overrides
         }) {
@@ -1124,8 +1129,43 @@ impl Regions {
             painted,
             thinner: None,
             pictured,
+            turned,
         });
         BASE + self.own.len() - 1
+    }
+
+    /// Region `key` on a layer on which each of its features in a mix is laid
+    /// in the loaded filament `of` gives for it, by that one's nozzle.
+    pub(crate) fn turned(
+        &mut self,
+        key: usize,
+        plate: &Settings,
+        of: impl Fn(usize) -> usize,
+    ) -> usize {
+        let features = self.features(key).each(&of);
+        let mut overrides = self.overrides(key);
+        features.store(&mut overrides);
+        let (home, part) = (self.home(key), self.pictured(key));
+        let made = self.key_of(
+            plate,
+            features.wall,
+            &overrides,
+            home,
+            (false, Some(key)),
+            part,
+        );
+        if let Some(homes) = self.homes.get(&key).cloned() {
+            self.homes.entry(made).or_default().extend(homes);
+        }
+        made
+    }
+
+    /// The region `key` is of, as its part has it: itself, but on a layer of a
+    /// mix that has gone over to a loaded filament.
+    pub(crate) fn before_turns(&self, key: usize) -> usize {
+        self.own(key)
+            .and_then(|region| region.turned)
+            .unwrap_or(key)
     }
 
     /// The key of what of region `key`, which has settings of its own,
@@ -1346,7 +1386,14 @@ impl Regions {
             (self.features(key).used().iter())
                 .any(|filament| self.mixed.is_gradient(*filament) || self.split.contains(filament))
         };
+        // What is in a mix is not one with what is in the filament whose turn
+        // it is: the reference keeps the mix's own number on its regions.
+        let mix = |key: usize| {
+            let was = self.before_turns(key);
+            (was != key).then(|| self.features(was))
+        };
         self.is_painted(a) == self.is_painted(b)
+            && mix(a) == mix(b)
             && (part(a) == part(b) || one_row)
             && (self.home(a) == self.home(b) || !(gradient(a) || gradient(b)))
     }
@@ -1427,7 +1474,7 @@ impl Regions {
         // What is laid in thinner layers is not one with a part in the same.
         let splits = self.split.contains(&colour);
         let part = self.pictured(key).map(|on| OnPart { base: colour, ..on });
-        let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
+        let made = self.key_of(plate, features.wall, &overrides, home, (splits, None), part);
         match (object, self.homes.get(&key).cloned()) {
             // Another object in the same region is not painted for that.
             (Some(of), homes) => {

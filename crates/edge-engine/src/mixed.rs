@@ -429,7 +429,7 @@ pub(crate) fn give_over(
 }
 
 /// Whether an area is no wider than a hundredth of a millimetre on the whole.
-fn is_sliver(area: &ExPolygon) -> bool {
+pub(crate) fn is_sliver(area: &ExPolygon) -> bool {
     const WIDTH: f64 = 0.01;
     let points = &area.contour.points;
     let around: f64 = (points.iter())
@@ -533,34 +533,168 @@ pub(crate) fn refuse_types(
     Ok(())
 }
 
-/// Refuses a mixed filament whose filaments are on nozzles of different sizes:
-/// its lines are worked out once, for one nozzle.
-pub(crate) fn refuse_sizes(
-    mixed: &Mixed,
-    used: &[usize],
-    size_of: impl Fn(usize) -> Option<f64>,
-) -> Result<(), crate::Failure> {
-    for number in used {
-        let number = *number;
-        let mut sizes: Vec<f64> = (mixed.made_of(number).into_iter())
-            .filter_map(&size_of)
-            .collect();
-        sizes.dedup();
-        if sizes.len() > 1 {
-            return Err(format!(
-                "{} is laid from nozzles of {} mm: its filaments have to be on nozzles of one \
-                 size; no G-code was written",
-                called(mixed, number),
-                sizes
-                    .iter()
-                    .map(f64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" and "),
-            )
-            .into());
+/// The mixes of a plate whose filaments are on nozzles of two sizes, by number.
+///
+/// Laid in whole layers in turns, each layer is one of its own nozzle's, as
+/// wide as that lays any: what a mix is given over to
+/// ([`give_over`], `crate::regions::Regions::turned`). That is all that is
+/// done with them. The reference also lays the others: lines narrower than
+/// their nozzle where each wall has an order of its own, ones thinner than it
+/// can lay where layers are split or in a painted gradient, and nothing at all,
+/// without a word, on painted layers that are too thin for the wider nozzle.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TwoSizes(BTreeMap<usize, Vec<Nozzle>>);
+
+/// A nozzle of such a mix: how wide it is, and the least and the most it lays.
+type Nozzle = (f64, [f64; 2]);
+
+impl TwoSizes {
+    /// Those of `used`, on nozzles as wide as `size_of` a filament says.
+    /// Refuses one that is not laid in whole layers in turns.
+    pub(crate) fn of(
+        settings: &Settings,
+        mixed: &Mixed,
+        used: &[usize],
+        size_of: impl Fn(usize) -> Option<f64>,
+    ) -> Result<Self, crate::Failure> {
+        let on = |key: &str| Ok::<_, ConfigError>(settings.flag(key)?.unwrap_or(false));
+        let mut found = Self::default();
+        for number in used {
+            let Some(row) = mixed.row(*number) else {
+                continue;
+            };
+            let mut nozzles: Vec<Nozzle> = Vec::new();
+            for filament in mixed.made_of(*number) {
+                let Some(size) = size_of(filament) else {
+                    continue;
+                };
+                let lays = [
+                    crate::nozzle_process::lowest_layer(settings, filament)?,
+                    crate::nozzle_process::highest_layer(settings, filament)?,
+                ];
+                match nozzles.iter_mut().find(|own| (own.0 - size).abs() < 1e-4) {
+                    Some((_, own)) => *own = [own[0].max(lays[0]), own[1].min(lays[1])],
+                    None => nozzles.push((size, lays)),
+                }
+            }
+            if nozzles.len() < 2 {
+                continue;
+            }
+            nozzles.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (shared, split) = (
+                on("enable_mixed_color_sublayer")?,
+                on("dithering_local_z_mode")?,
+            );
+            let otherwise = if mixed.is_grouped(*number) {
+                Some((
+                    "its walls have an order each",
+                    "give it one pattern for all walls",
+                ))
+            } else if row.turns == edge_config::mixed::Turns::Picture {
+                Some(("a picture says what is laid", "choose another mix"))
+            } else if mixed.is_gradient(*number) || row.gradient && row.a != row.b {
+                Some(("it is a gradient", "turn its gradient off"))
+            } else if !row.splits() {
+                None
+            } else {
+                match (mixed.way(*number, shared, split), row.way) {
+                    (Way::Whole | Way::AsSet, _) => None,
+                    (_, Way::Shared | Way::Split) => Some((
+                        "its own method splits its layers",
+                        "set that to whole layers in turns",
+                    )),
+                    (Way::Split, _) => Some((
+                        "dithering_local_z_mode splits its layers",
+                        "turn that off, or set the method of the mix to whole layers in turns",
+                    )),
+                    (Way::Shared, _) => Some((
+                        "enable_mixed_color_sublayer puts each filament in every layer",
+                        "turn that off, or set the method of the mix to whole layers in turns",
+                    )),
+                }
+            };
+            let otherwise = match otherwise {
+                None if crate::mix_bias::asked(settings)? && row.bias() != 0.0 => Some((
+                    "it has a bias (mixed_filament_component_bias_enabled)",
+                    "set its bias to 0, or turn that off",
+                )),
+                otherwise => otherwise,
+            };
+            if let Some((what, instead)) = otherwise {
+                return Err(format!(
+                    "{}, which can only be laid in whole layers in turns, and {what}: {instead}, \
+                     or put its filaments on nozzles of one size; no G-code was written",
+                    from_nozzles(mixed, *number, &nozzles),
+                )
+                .into());
+            }
+            found.0.insert(*number, nozzles);
         }
+        Ok(found)
     }
-    Ok(())
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn has(&self, number: usize) -> bool {
+        self.0.contains_key(&number)
+    }
+
+    /// Refuses what is in mix `number` on layer `layer` (from 0), `height`
+    /// thick, where one of its nozzles can't lay that.
+    pub(crate) fn check(
+        &self,
+        mixed: &Mixed,
+        number: usize,
+        layer: usize,
+        height: f64,
+    ) -> Result<(), String> {
+        const NEAR: f64 = 1e-4;
+        let Some(nozzles) = self.0.get(&number) else {
+            return Ok(());
+        };
+        let mm = |height: f64| (height * 1000.0).round() / 1000.0;
+        let Some((size, [least, most])) =
+            (nozzles.iter()).find(|(_, own)| height < own[0] - NEAR || height > own[1] + NEAR)
+        else {
+            return Ok(());
+        };
+        let from = nozzles.iter().map(|own| own.1[0]).fold(0.0, f64::max);
+        let to = (nozzles.iter().map(|own| own.1[1])).fold(f64::INFINITY, f64::min);
+        let which = match layer {
+            0 => "initial_layer_print_height, the first layer's height,",
+            _ => "every layer_height",
+        };
+        let instead = match from <= to + NEAR {
+            true => format!(
+                "set {which} where it is printed to between {} and {} mm, or ",
+                mm(from),
+                mm(to)
+            ),
+            false => String::new(),
+        };
+        Err(format!(
+            "{}, each layer from one of them, and its layer {} is {} mm high, where the {size} mm \
+             nozzle lays {} to {} mm: {instead}put its filaments on nozzles of one size; no \
+             G-code was written",
+            from_nozzles(mixed, number, nozzles),
+            layer + 1,
+            mm(height),
+            mm(*least),
+            mm(*most),
+        ))
+    }
+}
+
+/// That a mix is laid from nozzles of these sizes.
+fn from_nozzles(mixed: &Mixed, number: usize, nozzles: &[Nozzle]) -> String {
+    let sizes: Vec<String> = nozzles.iter().map(|own| own.0.to_string()).collect();
+    format!(
+        "{} is laid from nozzles of {} mm",
+        called(mixed, number),
+        sizes.join(" and ")
+    )
 }
 
 /// What of the mixed filaments in `used` isn't laid as the reference lays it

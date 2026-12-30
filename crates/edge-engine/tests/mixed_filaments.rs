@@ -1221,6 +1221,214 @@ fn supports_go_by_the_nozzle_of_a_part_in_a_mix() {
     assert!((plain - mixed).abs() < 0.02 * plain, "{plain} {mixed}");
 }
 
+/// How wide the outer walls of each filament are, in hundredths of a
+/// millimetre, and between what they stand, by the plastic's edge.
+fn outer_walls(gcode: &str) -> std::collections::BTreeMap<usize, (BTreeSet<i64>, [i64; 4])> {
+    let number = |text: &str| text.trim().parse::<f64>().ok();
+    let mut found = std::collections::BTreeMap::new();
+    let (mut tool, mut width, mut wall, mut first) = (1, 0.0, false, 0);
+    let mut at = [0.0f64; 2];
+    for line in gcode.lines() {
+        if line.starts_with(";LAYER_CHANGE") {
+            first += 1;
+        } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+            wall = kind == "Outer wall";
+        } else if let Some(own) = line.strip_prefix(";WIDTH:").and_then(number) {
+            width = own;
+        } else if let Some(Ok(own)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = own + 1;
+        } else if line.starts_with("G0 X") || line.starts_with("G1 X") {
+            let from = at;
+            for word in line.split(';').next().unwrap().split(' ') {
+                match (word.chars().next(), word.get(1..).and_then(number)) {
+                    (Some('X'), Some(x)) => at[0] = x,
+                    (Some('Y'), Some(y)) => at[1] = y,
+                    _ => {}
+                }
+            }
+            // The first layer is squeezed onto the bed.
+            if wall && first > 1 && line.contains(" E") && !line.contains(" E-") {
+                let (widths, edge) =
+                    (found.entry(tool)).or_insert((BTreeSet::new(), [i64::MAX, i64::MAX, 0, 0]));
+                widths.insert((width * 100.0).round() as i64);
+                for [x, y] in [from, at] {
+                    let of = |own: f64| (own * 100.0).round() as i64;
+                    edge[0] = edge[0].min(of(x - width / 2.0));
+                    edge[1] = edge[1].min(of(y - width / 2.0));
+                    edge[2] = edge[2].max(of(x + width / 2.0));
+                    edge[3] = edge[3].max(of(y + width / 2.0));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A mix of filaments on nozzles of two sizes in whole layers in turns: each
+/// layer is as wide as its own nozzle lays any, and they end on one outline.
+#[test]
+fn a_mix_on_two_nozzle_sizes_takes_whole_layers_in_turns() {
+    let mut model = blocks(&[2.0], "1,3,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let (gcode, said) = sliced_on(U1_TWO_SIZES, &model, "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let own = turns(&gcode).swap_remove(0);
+    assert_eq!(own.len(), 10, "{own:?}");
+    assert!(own.windows(2).all(|two| two[0] + two[1] == 4), "{own:?}");
+    let walls = outer_walls(&gcode);
+    let (fine, wide) = (&walls[&1], &walls[&3]);
+    assert_eq!(fine.1, wide.1, "one outline");
+    assert!(fine.0.iter().max() < wide.0.iter().min(), "{walls:?}");
+    // The widths are those of parts in each of the two.
+    for (filament, own) in [(1, fine), (3, wide)] {
+        model.set_filament(None, block, filament).unwrap();
+        let (gcode, _) = sliced_on(U1_TWO_SIZES, &model, "{}");
+        assert_eq!(outer_walls(&gcode)[&filament], *own);
+    }
+    // Painted on, it goes over to the two as any mix does.
+    let mut model = painted_block("1,3,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 2).unwrap();
+    let (gcode, said) = sliced_on(U1_TWO_SIZES, &model, "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let own: Vec<usize> = (layers(&gcode).swap_remove(0).into_iter())
+        .map(|layer| layer.into_iter().filter(|own| *own != 2).sum())
+        .collect();
+    assert_eq!(own[..9], [0, 0, 0, 1, 3, 1, 3, 1, 3], "{own:?}");
+    // Only the sparse fill in it.
+    let model = blocks(&[5.0], "1,3,1,50");
+    let (gcode, _) = sliced_on(U1_TWO_SIZES, &model, r#"{"sparse_infill_filament": "4"}"#);
+    let laid = plastic_by_tool(&gcode, "Sparse infill");
+    assert!(laid[&1] > 0.0 && laid[&3] > 0.0, "{laid:?}");
+}
+
+/// The filament's length each tool lays of a kind of line, in mm.
+fn plastic_by_tool(gcode: &str, of: &str) -> std::collections::BTreeMap<usize, f64> {
+    let mut laid = std::collections::BTreeMap::new();
+    let (mut tool, mut kind) = (1, "");
+    for line in gcode.lines() {
+        if let Some(own) = line.strip_prefix(";TYPE:") {
+            kind = own;
+        } else if let Some(Ok(own)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = own + 1;
+        } else if kind == of
+            && line.starts_with("G1 X")
+            && let Some(Ok(length)) = (line.split(" E").nth(1))
+                .map(|rest| rest.split([' ', ';']).next().unwrap_or("").parse::<f64>())
+            && length > 0.0
+        {
+            *laid.entry(tool).or_insert(0.0) += length;
+        }
+    }
+    laid
+}
+
+/// Any other way of laying such a mix is refused, by name and with what to
+/// change: the reference lays lines its nozzles can't, or leaves layers out.
+#[test]
+fn a_mix_on_two_nozzle_sizes_is_refused_any_other_way() {
+    let refused = |model: &Model, set: &str| -> Option<String> {
+        let profiles = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../reference/EdgeSlicer/resources/profiles");
+        let [vendor, machine, process, filament] = U1_TWO_SIZES;
+        let vendor = Vendor::open(&profiles, vendor).unwrap();
+        let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+        let filament = preset(Kind::Filament, filament);
+        let chosen = Chosen {
+            machine: Some(preset(Kind::Machine, machine)),
+            process: Some(preset(Kind::Process, process)),
+            filaments: vec![filament; 3],
+        };
+        let overrides = Overrides {
+            settings: Settings::from_json(set).unwrap(),
+            profiles: Some(profiles),
+            ..Overrides::default()
+        };
+        let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides);
+        let sliced = job.and_then(|job| edge_engine::slice(job, &Unwatched));
+        sliced.err().map(|error| error.to_string())
+    };
+    let part = |row: &str| {
+        let mut model = blocks(&[2.0], row);
+        let block = ids(&model)[0];
+        model.set_filament(None, block, 4).unwrap();
+        model
+    };
+    let even = "1,3,1,1,50,0";
+    let sublayers = r#"{"enable_mixed_color_sublayer": "1"}"#;
+    let split = r#"{"dithering_local_z_mode": "1"}"#;
+    for (row, set, what, instead) in [
+        (
+            even,
+            sublayers,
+            "enable_mixed_color_sublayer",
+            "turn that off",
+        ),
+        (even, split, "dithering_local_z_mode", "turn that off"),
+        (
+            "1,3,1,1,50,0,sm2",
+            "{}",
+            "its own method splits",
+            "whole layers",
+        ),
+        ("1,3,1,1,50,0,13,31", "{}", "an order each", "one pattern"),
+        (
+            "1,3,1,1,50,0,r1/0.9/0.1",
+            "{}",
+            "a gradient",
+            "turn its gradient off",
+        ),
+        (
+            "1,3,1,1,50,0,xa0.05",
+            r#"{"mixed_filament_component_bias_enabled": "1"}"#,
+            "it has a bias",
+            "set its bias to 0",
+        ),
+        // The 0.6 mm nozzle lays 0.12 mm and more, the 0.4 mm one up to 0.28.
+        (
+            even,
+            r#"{"layer_height": "0.1"}"#,
+            "layer 2 is 0.1 mm high",
+            "0.12 and 0.28 mm",
+        ),
+        (
+            even,
+            r#"{"initial_layer_print_height": "0.1"}"#,
+            "layer 1 is 0.1 mm high",
+            "initial_layer_print_height",
+        ),
+    ] {
+        for model in [part(row), painted_whole(row)] {
+            let said = refused(&model, set).unwrap_or_else(|| panic!("{row} {set}"));
+            assert!(
+                said.contains("mixed filament 4 (of 1, 3) is laid from nozzles of 0.4 and 0.6 mm")
+                    && said.contains(what)
+                    && said.contains(instead)
+                    && said.contains("no G-code was written"),
+                "{row} {set}: {said}"
+            );
+        }
+    }
+    // A row that asks for whole layers itself has them whatever the project says.
+    assert_eq!(refused(&part("1,3,1,1,50,0,sm1"), split), None);
+    assert_eq!(refused(&part(even), "{}"), None);
+    // Nothing is printed in it.
+    assert_eq!(refused(&blocks(&[2.0], even), sublayers), None);
+}
+
+/// A block in filament 3 painted all over in filament 4.
+fn painted_whole(row: &str) -> Model {
+    let mut model = blocks(&[2.0], row);
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 3).unwrap();
+    let part = model.objects()[0].shape().part_ids()[0];
+    let count = model.objects()[0].shape().parts()[0].mesh.triangles.len();
+    let codes = (0..count as u32).map(|at| (at, "1C".to_owned())).collect();
+    (model.set_paint(None, block, PaintKind::Color, &[(part, codes)])).unwrap();
+    model
+}
+
 /// One object after another, each is laid as it is alone.
 #[test]
 fn thinner_layers_are_laid_object_by_object_too() {

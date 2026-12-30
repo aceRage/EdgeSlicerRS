@@ -2191,7 +2191,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
     }
     let nozzle_sizes = crate::nozzle_process::filament_sizes(&settings)?;
     crate::mixed::refuse_types(&settings, &mixed, &mixed_used)?;
-    crate::mixed::refuse_sizes(&mixed, &mixed_used, |filament| {
+    let two_sized = crate::mixed::TwoSizes::of(&settings, &mixed, &mixed_used, |filament| {
         nozzle_sizes
             .as_ref()?
             .get(filament.checked_sub(1)?)
@@ -3051,6 +3051,16 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     let refitted = !least.is_empty()
                         && edge_paint::refit(&outlines, &mut shares, least, same, &beside)
                             .map_err(|e| e.to_string())?;
+                    for (layer, shares) in
+                        shares.iter().enumerate().filter(|_| !two_sized.is_empty())
+                    {
+                        for (colour, _) in shares
+                            .iter()
+                            .filter(|(_, area)| !area.iter().all(crate::mixed::is_sliver))
+                        {
+                            two_sized.check(&mixed, usize::from(*colour), layer, thick[layer])?;
+                        }
+                    }
                     let mut moved = Vec::new();
                     if patch_by_patch {
                         moved = crate::mixed::give_over(
@@ -3573,6 +3583,84 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             }
         }
 
+        // A mix of filaments on nozzles of two sizes goes over to the one whose
+        // turn each layer is, and that one's nozzle lays it as it lays any.
+        if !two_sized.is_empty() {
+            let (tops, thick): (Vec<f64>, Vec<f64>) = (0..layers.len())
+                .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
+                .unzip();
+            let together = crate::mixed::Together::default();
+            let turns = crate::mixed::Turns::new(&mixed, &together, &tops, &thick);
+            let single = body_keys.first().copied().unwrap_or(1);
+            let in_one = |regions: &crate::regions::Regions, key: usize| -> Vec<usize> {
+                let laid = regions.laid(key);
+                (laid.used().iter().copied())
+                    .filter(|own| two_sized.has(*own))
+                    .collect()
+            };
+            // The border's wall of a painted part goes by the region under the
+            // paint (`crate::resin_wells`), which is another on each layer.
+            for (painted, under) in painted_over.iter().flat_map(|(_, over)| over) {
+                let set = regions
+                    .own(*under)
+                    .map_or(plate_settings, |own| &own.settings);
+                let two = [*painted, *under].map(|key| in_one(regions, key).first().copied());
+                if let Some(number) = two.into_iter().flatten().next()
+                    && crate::resin_wells::Mode::of(set)? == crate::resin_wells::Mode::Border
+                {
+                    return Err(format!(
+                        "{} is laid from nozzles of two sizes, and is on a painted part with \
+                         resin wells that have a border: take the paint off, turn the border off, \
+                         or put its filaments on nozzles of one size; no G-code was written",
+                        crate::mixed::called(&mixed, number)
+                    )
+                    .into());
+                }
+            }
+            if layers.iter().all(|layer| layer.by_filament.is_empty())
+                && !in_one(regions, single).is_empty()
+            {
+                for layer in &mut layers {
+                    layer.by_filament = vec![(single, layer.regions.clone())];
+                    layer.cut_by_filament = vec![(single, layer.regions.clone())];
+                }
+            }
+            for (index, layer) in layers.iter_mut().enumerate() {
+                for (key, area) in &layer.by_filament {
+                    for number in in_one(regions, *key).iter().filter(|_| !area.is_empty()) {
+                        two_sized.check(&mixed, *number, index, thick[index])?;
+                    }
+                }
+                for shares in [&mut layer.by_filament, &mut layer.cut_by_filament] {
+                    for (key, _) in shares.iter_mut() {
+                        if in_one(regions, *key).is_empty() {
+                            continue;
+                        }
+                        let home = regions.home(*key);
+                        let set = regions
+                            .own(*key)
+                            .map_or(plate_settings, |own| &own.settings);
+                        if set.flag("infill_combination")? == Some(true)
+                            && two_sized.has(regions.laid(*key).sparse)
+                        {
+                            let said = "infill_combination: the sparse infill of a mix of \
+                                        filaments on nozzles of two sizes is laid layer by layer, \
+                                        each from its own nozzle, not several layers together";
+                            if !laying_remarks.iter().any(|own| own == said) {
+                                laying_remarks.push(said.to_owned());
+                            }
+                        }
+                        *key =
+                            regions.turned(*key, plate_settings, |own| match two_sized.has(own) {
+                                true => turns.at(own, home, index),
+                                false => own,
+                            });
+                    }
+                    shares.sort_by_key(|(key, _)| *key);
+                }
+            }
+        }
+
         // The filaments in use, and each one's share of every layer. With one
         // filament its share is the layer itself.
         //
@@ -3647,8 +3735,10 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 crate::nozzle_process::Printed {
                     walls: *walls,
                     all: crate::mixed::made_of(&mixed, lines.iter().copied()),
-                    by_layer: mixed.row(wall).is_some()
-                        && !(thinner.shared(wall) && thinner.region(&mixed, regions, *key, wall)),
+                    by_layer: regions.before_turns(*key) != *key
+                        || mixed.row(wall).is_some()
+                            && !(thinner.shared(wall)
+                                && thinner.region(&mixed, regions, *key, wall)),
                 }
             })
             .collect();
@@ -4573,7 +4663,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             let mut slots: Vec<usize> = (0..keys.len())
                 .filter(|slot| place.is_none_or(|place| of_one(keys[*slot], place)))
                 .collect();
-            slots.sort_by_key(|slot| Some(keys[*slot]) != first);
+            slots.sort_by_key(|slot| Some(regions_ref.before_turns(keys[*slot])) != first);
             (slots.into_iter())
                 .map(|slot| Ok(stages[slot].walls.params(layer_height, false)?.outer.width))
                 .collect()
@@ -6834,7 +6924,9 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             },
             |at| {
                 let first = bodies_of(at).first().map(|body| body_keys[*body]);
-                keys.iter().position(|key| Some(*key) == first).unwrap_or(0)
+                (keys.iter())
+                    .position(|key| Some(regions.before_turns(*key)) == first)
+                    .unwrap_or(0)
             },
         )?;
 
@@ -7821,10 +7913,12 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 // An object's regions are met in the order of its parts, what
                 // is painted or changed in them after (PrintApply.cpp
                 // `generate_print_object_regions`).
-                let region = (body_keys.iter().position(|key| *key == root)).unwrap_or_else(|| {
-                    let at = keys.iter().position(|key| *key == root);
-                    body_keys.len() + at.unwrap_or(slot)
-                });
+                let of_part = regions.before_turns(root);
+                let region =
+                    (body_keys.iter().position(|key| *key == of_part)).unwrap_or_else(|| {
+                        let at = keys.iter().position(|key| *key == root);
+                        body_keys.len() + at.unwrap_or(slot)
+                    });
                 let features = regions.laid(root);
                 let piece = |at, part| Piece {
                     tool: tool_of[slot],

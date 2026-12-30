@@ -52,8 +52,8 @@ impl Bias {
         self.asked && !self.split
     }
 
-    /// The nozzle a row's first filament prints from: mixes on nozzles of two
-    /// sizes are not sliced.
+    /// The nozzle a row's first filament prints from: a mix on nozzles of two
+    /// sizes is not sliced with a bias.
     fn width(&self, row: &Row) -> f64 {
         let own = self.widths.get(row.a.saturating_sub(1));
         own.or(self.widths.first()).copied().unwrap_or(0.4)
