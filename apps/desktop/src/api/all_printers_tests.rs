@@ -204,11 +204,8 @@ fn a_printer_is_asked_only_while_it_is_looked_at_and_left_alone_when_it_is_off()
     });
 
     // One that refuses is offline, with why, and not asked at every look.
-    let gone = {
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        taken.local_addr().unwrap().port()
-    };
-    let off = shop.add(U1, "Garage", &format!("127.0.0.1:{gone}"), None);
+    // No mock can be on port 1.
+    let off = shop.add(U1, "Garage", "127.0.0.1:1", None);
     let row = shop.until(&off, "the refusal", answered);
     assert_eq!(row["answer"]["online"], false);
     assert_ne!(row["answer"]["error"], "");

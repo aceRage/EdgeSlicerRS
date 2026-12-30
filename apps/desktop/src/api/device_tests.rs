@@ -1644,10 +1644,8 @@ fn a_u1_with_the_extended_firmware_shows_camera_streamer_s_own_page() {
 #[test]
 fn a_moonraker_that_does_not_answer_or_wants_another_key_is_offline_without_the_key() {
     // Nothing on the port.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = closed.local_addr().unwrap().to_string();
-    drop(closed);
-    let probe = Probe::on_host(U1, &address, None);
+    // Port 1: no other test's mock can be there.
+    let probe = Probe::on_host(U1, "127.0.0.1:1", None);
     let read = probe.read();
     assert_eq!(
         (read["online"].clone(), read["said"].clone()),
@@ -2039,9 +2037,7 @@ fn an_elegoo_that_is_not_looked_at_is_asked_for_its_address_alone() {
         Box::new(|_: &hosts_mock::Got, _: &[hosts_mock::Got]| (401, "ELEGOO".into())),
         None,
     );
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let nowhere = gone.local_addr().unwrap().to_string();
-    drop(gone);
+    let nowhere = "127.0.0.1:1".to_owned();
     let probe = Probe::plain();
     probe.project("Elegoo", "Elegoo Centauri Carbon 2 0.4 nozzle");
     let mut host = Value::Null;
@@ -2267,9 +2263,7 @@ fn a_centauri_carbon_is_drawn_and_driven_as_the_forks_sdcp_monitor_does() {
     // Nothing on the port: offline.
     drop(socket);
     std::thread::sleep(Duration::from_millis(200));
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    sdcp_port(closed.local_addr().unwrap().port());
-    drop(closed);
+    sdcp_port(1);
     let read = probe.ask("device_read", json!({ "refresh": true }));
     assert_eq!(
         (read["online"].clone(), read["said"].clone()),
