@@ -430,6 +430,29 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .curve-status.error { color: var(--danger); }
 @media (max-width: 760px) { .curve-parts { grid-template-columns: minmax(0, 1fr); } }
 
+/* ---- "Values per nozzle" of a filament (nozzle-table.js) ---- */
+.opt-field.nozzle-field { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: var(--space-2); }
+.nozzle-said { display: grid; gap: var(--space-1); min-width: 0; color: var(--text-2); font-size: var(--size-small); overflow-wrap: anywhere; }
+.nozzle-said p { margin: 0; }
+.nozzle-said strong { color: var(--text-1); font-weight: 600; }
+.nozzle-dialog { width: min(980px, calc(100vw - 32px)); }
+.nozzle-dialog form > p { margin: 0 0 var(--space-2); color: var(--text-2); }
+.nozzle-dropped > span { display: block; }
+.nozzle-scroll { max-height: min(420px, 45vh); overflow: auto; margin: var(--space-3) 0; padding: var(--space-2); background: var(--surface-well); border: 1px solid var(--line-1); border-radius: var(--radius-m); }
+.nozzle-rows { display: grid; gap: var(--space-2); }
+.nozzle-row { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 4fr) minmax(0, 8fr) minmax(0, 5fr) var(--control-s); gap: var(--space-1) var(--space-2); align-items: center; }
+.nozzle-heads { margin-bottom: var(--space-1); color: var(--text-3); font-size: var(--size-small); }
+.nozzle-heads[hidden] { display: none; }
+.nozzle-value { min-width: 0; }
+.nozzle-value .lb, .nozzle-value .unit { width: 100%; }
+.nozzle-value input { min-width: 0; }
+.nozzle-row .icon { width: var(--control-s); height: var(--control-s); color: var(--text-3); }
+.nozzle-row .icon:hover { color: var(--text-1); }
+.nozzle-row .icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.nozzle-row.wrong input { border-color: var(--danger); }
+.nozzle-error { grid-column: 1 / -1; margin: 0; color: var(--danger); font-size: var(--size-small); }
+.nozzle-none { margin: 0; color: var(--text-3); }
+
 /* ---- "Edit Custom G-code" (gcode-box.js) ---- */
 .opt-head > .opt-edit { flex: none; margin-left: auto; width: var(--control-s); height: var(--control-s); color: var(--text-3); }
 .opt-head > .opt-edit:hover { color: var(--text-1); }

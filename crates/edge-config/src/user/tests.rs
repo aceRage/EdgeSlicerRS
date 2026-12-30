@@ -390,6 +390,34 @@ fn what_differs_from_the_parent_is_what_is_written() {
     assert!(all.get("name").is_none() && all.get("not_a_setting").is_none());
 }
 
+/// What the reference lists nowhere while it is not in use is in a preset
+/// all the same: a filament's own retraction, its values per nozzle.
+#[test]
+fn a_filaments_overrides_and_values_per_nozzle_are_written() {
+    let parent = Settings::from_json(
+        r#"{"name": "P", "filament_z_hop": ["0.4"], "filament_wipe": ["nil"], "nozzle_temperature": ["220"]}"#,
+    )
+    .unwrap();
+    let full = Settings::from_json(
+        r#"{"name": "C", "filament_z_hop": ["0.2"], "filament_wipe": ["nil"], "nozzle_temperature": ["220"],
+            "filament_retraction_length": ["1.3"], "filament_retraction_speed": ["nil"],
+            "filament_nozzle_variants": ["0.6: nozzle_temperature=230"], "print_host": "x"}"#,
+    )
+    .unwrap();
+    let own = differences(&full, Some(&parent), Kind::Filament);
+    let keys: Vec<&str> = own.iter().map(|(key, _)| key).collect();
+    assert_eq!(
+        keys,
+        [
+            "filament_nozzle_variants",
+            "filament_retraction_length",
+            "filament_z_hop"
+        ]
+    );
+    let printer = differences(&full, None, Kind::Machine);
+    assert!(printer.get("print_host").is_none());
+}
+
 #[test]
 fn names_are_checked_as_the_reference_checks_them() {
     assert_eq!(check_name("A/B"), Err(NameProblem::IllegalCharacters));

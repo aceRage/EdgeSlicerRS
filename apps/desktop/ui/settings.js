@@ -423,7 +423,7 @@ function settingsRow(book, name, option, label = null) {
   });
   reset.addEventListener('click', () => commit(null));
   const gcode = GcodeBox.is(baseKey(name), option);
-  const control = FlowCurves.control(book, option, name, id, commit) || settingsControl(book, option, id, commit, gcode);
+  const control = FlowCurves.control(book, option, name, id, commit) || NozzleTable.control(book, option, name, id, commit) || settingsControl(book, option, id, commit, gcode);
   const head = el('span', { className: 'opt-head' });
   // A filament's override: its tick box turns the filament's own value
   // on (starting from the value in force) and off ("nil").

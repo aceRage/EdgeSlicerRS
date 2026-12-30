@@ -233,8 +233,9 @@ pub use nozzle_process::{
 pub use nozzle_set::flows_shared_out;
 pub use nozzle_split::{link_nozzles, nozzles_differ, nozzles_split, split_by_size, split_nozzles};
 pub use nozzle_values::{
-    ForNozzles, filament_value_for, filament_value_sizes, filament_values_set_for, goes_by_nozzle,
-    set_filament_value_for,
+    ForNozzles, NozzleValue, filament_nozzle_text, filament_nozzle_values, filament_value_for,
+    filament_value_sizes, filament_values_set_for, goes_by_nozzle, is_filament_nozzle_key,
+    is_filament_nozzle_value, set_filament_value_for,
 };
 pub use object_towers::{OwnTower, Trouble};
 pub use older_project::{
