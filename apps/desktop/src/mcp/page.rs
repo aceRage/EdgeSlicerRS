@@ -1,4 +1,5 @@
-//! How the tools reach the page: its own script for that (`agent.js`), which
+//! How the tools reach the page: its own script for that (`agent.js`, `agent_widgets.js`,
+//! `agent_view.js`), which
 //! only a copy with an MCP endpoint is given. A tool names one of the
 //! script's functions and waits for what it answers.
 
@@ -13,7 +14,13 @@ use serde_json::{Value, json};
 use super::Fail;
 
 /// The script, run before the page's own.
-pub const SCRIPT: &str = include_str!("agent.js");
+pub const SCRIPT: &str = concat!(
+    include_str!("agent.js"),
+    "\n",
+    include_str!("agent_widgets.js"),
+    "\n",
+    include_str!("agent_view.js")
+);
 
 /// How long a question the page answers by itself may take.
 pub const QUICK: Duration = Duration::from_secs(5);
@@ -24,6 +31,8 @@ pub trait Page: Send + Sync {
     fn ask(&self, name: &str, args: &Value, within: Duration) -> Result<Value, Fail>;
     /// Its window: title, size, whether it is shown.
     fn window(&self) -> Value;
+    /// Gives the window another size, that of what it shows.
+    fn resize(&self, width: u32, height: u32) -> Result<(), Fail>;
     /// Whether there is a page to ask at all.
     fn there(&self) -> bool {
         true
@@ -107,6 +116,12 @@ impl<R: tauri::Runtime> Page for Window<R> {
             "minimized": window.is_minimized().unwrap_or(false),
             "shown": window.is_visible().unwrap_or(false),
         })
+    }
+
+    fn resize(&self, width: u32, height: u32) -> Result<(), Fail> {
+        let size = tauri::LogicalSize::new(f64::from(width), f64::from(height));
+        (self.window.set_size(size))
+            .map_err(|error| Fail::new("unsupported", format!("The window took no size ({error})")))
     }
 
     fn quit(&self) {
@@ -194,6 +209,11 @@ impl Page for Served {
 
     fn window(&self) -> Value {
         json!({ "shown": false, "served_at": format!("http://127.0.0.1:{}/", self.port) })
+    }
+
+    fn resize(&self, _: u32, _: u32) -> Result<(), Fail> {
+        let text = "The page is in a browser: the browser's window has its size";
+        Err(Fail::new("unsupported", text))
     }
 
     fn there(&self) -> bool {

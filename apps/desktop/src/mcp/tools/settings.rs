@@ -47,7 +47,7 @@ pub const TOOLS: &[Entry] = &[
 
 /// What a command never sets, by class (McpSettingRules.cpp
 /// `refused_write_class`), and why.
-fn refused_write(key: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn refused_write(key: &str) -> Option<(&'static str, &'static str)> {
     const CONNECTION: [&str; 6] = [
         "host_type",
         "print_host",
