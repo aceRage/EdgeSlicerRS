@@ -111,6 +111,19 @@ cargo run -- --serve 4710      # no window: the same page at http://127.0.0.1:47
 cargo test
 ```
 
+`--mcp --datadir <folder>` starts a copy for an agent to drive: an MCP
+endpoint of the reference's own kind (docs in its `tools/mcp`) at
+127.0.0.1, its address and token in `<folder>/mcp/server.json`, which only
+the user can read. With `--serve` too there is no window at all; without,
+the window is made but never shown, brought forward or given the focus.
+Such a copy runs in a test mode that stops at the places where the app
+would leave it: no printer, network discovery, cloud, sign-in, update, web
+page, browser or other program, and no system keychain. It refuses to start
+without `--datadir`, or on a real profile folder of this app, EdgeSlicer or
+Bambu Studio. Without `--mcp` none of it is there. The reference's client
+works on it: `edge_mcp.py call --datadir <folder> app_state`. So far there
+are `app_state`, `app_wait`, `app_log`, `app_quit` and `job_cancel`.
+
 On a Mac, `tools/make_app.sh` builds the release app and wraps it in
 `target/EdgeSlicerRS.app` (or the path given), which opens as a window with
 a double click or `open target/EdgeSlicerRS.app`. The bundle finds the

@@ -46,9 +46,14 @@ fn folder() -> Result<PathBuf, String> {
                 .join("bambu-connect")
         });
     #[cfg(not(test))]
-    let dir = std::env::temp_dir()
-        .join("EdgeSlicerRS")
-        .join("bambu-connect");
+    let dir = match crate::test_mode::scratch() {
+        // An agent's copy writes in its own folder alone
+        // (BambuConnect.cpp `prepare_agent_stub_dir`).
+        Some(scratch) => scratch.join("mcp").join("out").join("bambu-connect"),
+        None => std::env::temp_dir()
+            .join("EdgeSlicerRS")
+            .join("bambu-connect"),
+    };
     std::fs::create_dir_all(&dir)
         .ok()
         .filter(|()| dir.is_dir())

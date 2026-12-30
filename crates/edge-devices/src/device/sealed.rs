@@ -98,14 +98,15 @@ impl Sealed {
     /// Fetched and opened, or the status it was refused with. Nothing of the
     /// account goes with the question.
     pub fn fetch(&self, timeouts: crate::hosts::Timeouts) -> Result<(u16, Vec<u8>), String> {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .user_agent("EdgeSlicerRS")
-            .timeout_connect(Some(timeouts.connect))
-            .timeout_global(Some(timeouts.ask))
-            .build()
-            .new_agent();
+        let agent = crate::test_mode::agent(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .user_agent("EdgeSlicerRS")
+                .timeout_connect(Some(timeouts.connect))
+                .timeout_global(Some(timeouts.ask))
+                .build(),
+        );
         let gone = |_| "The camera's picture could not be fetched.".to_owned();
         let mut answer = agent.get(&self.url).call().map_err(gone)?;
         let status = answer.status().as_u16();

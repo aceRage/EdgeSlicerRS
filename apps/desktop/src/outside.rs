@@ -513,6 +513,11 @@ pub fn reg_value(text: &str) -> Option<String> {
 #[cfg(not(test))]
 pub fn perform(what: &HandOff) -> Outcome {
     use std::process::{Command, Stdio};
+    if crate::test_mode::refuse("opening a browser or another program") {
+        return Outcome::Failed(crate::test_mode::refusal(
+            "opening a browser or another program",
+        ));
+    }
     let quiet = |command: &mut Command| {
         command
             .stdin(Stdio::null())

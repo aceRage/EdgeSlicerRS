@@ -826,6 +826,8 @@ for (const pin of document.querySelectorAll('.fold-pin')) {
 // ---- state ----
 
 const state = {
+  // Whether the page has put up what it starts with.
+  started: false,
   // The window's tab: prepare, preview or device. Device is the window's
   // own; the other two are remembered by each project.
   tab: 'prepare',
@@ -3200,5 +3202,6 @@ async function reopenProjects() {
   } catch (error) {
     say(error.message, true);
   }
+  state.started = true;
   schedule(500);
 })();

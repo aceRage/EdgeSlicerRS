@@ -1,0 +1,3113 @@
+[
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Snapshot of EdgeSlicer. Call it first and whenever you are unsure what the app is doing. The app: version, platform, whether it is ready (`starting`: it still opens the file it was started with; a dialog listed then is what it waits for), the main window (title, size, maximized, minimized, shown), the MCP endpoint (mcp), `agent_test_mode` (on, and `refused`: how many operations it has refused since start: sends, printer control, requests to other hosts, discovery, program launches), `network_plugin` (loaded: never in agent test mode) and `config_folder` (presets, app configuration and logs). The project: current tab (index and title), name, path and unsaved changes, selected printer/process/filament presets (with `mixed_filaments` and `filament_total`, physical plus mixed), plates (count, current), object count, whether it is slicing, and `view`: the tab, the camera (type, zoom, forward direction) and on the Preview the shown layers [first, last, count] with z [bottom, top] in mm. What is going on: open modal dialogs, outermost first, each with its id, title, class and whether it is shown; and running jobs. `notifications`: the messages over the 3D view (Prepare and Preview), from the top down: type, level (error, serious_warning, warning, info, hint, progress), text (up to 1000 bytes, cut: true when longer; text_withheld for an upload, a download or a printer's access code), gray (about a state that has changed since), collapsed (the app draws two lines and \"More\"), plate (index, for a check's or slice's message), objects, setting and nozzle as in plate_list's problems, and buttons: ref, label, and `refused` with the reason when an agent may not press it. widget_click takes such a ref. At most 40 (notifications_left_out). `memory`: the process's private bytes and heap live bytes (MB, Windows; 0 elsewhere) and per open project its meshes (count, triangles, MB), the plates holding G-code moves, and per canvas (prepare, preview, assemble, showcase) the GLVolumes, triangles, geometry still in CPU memory and on the GPU, raycasters (count, MB) and the G-code preview's vertices and CPU/GPU MB.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "app_state",
+  "title": "Get app state"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Block until a condition holds or `timeout_s` passes (max 50). `for: \"ready\"` (startup finished; when it never is, app_state may list a dialog the file it was started with opened), \"idle\" (no dialog, no running job, nothing slicing or arranging), \"dialog\" / \"no_dialog\", or \"job\" with a job id an earlier call returned, whose result is then the reply. On timeout the reply is `{satisfied: false}`, or for a job `{status: \"running\", job, note}`: call it again.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "for": {
+     "description": "What to wait for; default job when job is given, else idle.",
+     "enum": [
+      "ready",
+      "idle",
+      "dialog",
+      "no_dialog",
+      "job"
+     ],
+     "type": "string"
+    },
+    "job": {
+     "description": "Job id, for \"job\".",
+     "type": "string"
+    },
+    "timeout_s": {
+     "description": "Default 30.",
+     "maximum": 50,
+     "minimum": 0,
+     "type": "number"
+    }
+   },
+   "type": "object"
+  },
+  "name": "app_wait",
+  "title": "Wait for a condition"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Stop the running operation: a slice, as the slicing progress's cancel button does. Its job then reports cancelled. With `job`, only that job is stopped, and the call is refused when that job is not the running operation. Allowed while an operation holds the project and while a dialog is open. Reply: `was_running`, and `job` when a job was stopped.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "job": {
+     "description": "The operation's job to cancel, for example j12.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "job_cancel",
+  "title": "Cancel a job"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Ends this test copy the way closing its main window does: the endpoint closes, mcp/server.json is removed and the process exits with code 0. The reply comes first; the window closes about a quarter of a second later. It never opens a dialog and saves nothing. It refuses, with a `code`, when a modal dialog is open (dialog_open; the reply lists them), a gizmo is mid-edit (gizmo_editing), a project switch is running (project_switching), or the window has unsaved changes or more than one open project (unsaved_changes) unless `discard` is true, which drops them. If a dialog opens in that quarter second the app keeps running.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "discard": {
+     "description": "Drop unsaved project changes instead of refusing; default false",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "app_quit",
+  "title": "Quit the app"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The last lines of EdgeSlicer's current log file, optionally only those at or above a level. An entry's level is the one its first line starts with (`[error]`); the lines of its message after the first come with it, and the reply holds whole entries. A refusal by agent test mode is a warning that starts \"Refused in agent test mode\".",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "level": {
+     "description": "Minimum level.",
+     "enum": [
+      "trace",
+      "debug",
+      "info",
+      "warning",
+      "error",
+      "fatal"
+     ],
+     "type": "string"
+    },
+    "lines": {
+     "description": "The most lines, of the newest whole entries; an entry longer than that gives its first lines. Default 50.",
+     "maximum": 2000,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "app_log",
+  "title": "Read the log"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Reads the windows of the app as text, one element per line: `[ref] kind \"label\" = value (class) name option state`, indented by nesting. It only reads: nothing is clicked, focused, scrolled or opened. `target`: all (default: the main window, other windows, then open modal dialogs), main, dialog (the innermost open modal dialog: read it to see its message and buttons) or popup (open drop-down lists). The main window's menus are listed with their items, each enabled or disabled as it would show (their update handlers run, as when a person opens the menu); `menus: false` leaves them out. `query` keeps the elements whose label, value, name, class or option holds the text, or whose kind is it (button, checkbox, text, combo, list, row, tab, menu_item, dialog, html: a dialog's message...). A setting field carries its config option key. The orange arrow beside a setting is a `revert` with that key: `changed` (another value than the saved preset's; the arrow puts the saved one back) or `own value` (drawn with a lock: an object, part, height range or plate has a value of its own; it goes back to the global one); a row without an arrow has none listed. A list's rows follow it (at most 200 per list). A field that holds a secret shows no value. A 3D canvas lists the ImGui buttons, menus and sliders of its last frame by name, with a menu item's eye as `[checked]` or `[unchecked]`; canvas_click clicks one by its place, in the canvas's own pixels. canvas_state lists a tool's handles, web_read reads what is in a web page, and a message box the system draws cannot be read. An open popup menu is no window: menu_list reads it.  `max_nodes` (default 400, max 2000) bounds the reply; `omitted` says how much was left out. `widget_click` and `widget_set` take a ref. A combo box or choice shows its picked row as its value, `selected=N` (0-based index, for duplicate labels), and names its rows after `options:`, in order; a long list is cut after 12 rows and says how many more there are (a widget_set with a value that is no row answers with up to 200 of them); `row tooltip:` is the picked row's hover text. An element a person could not see where it is carries a mark: `[scrolled out]` (out of its scrolling panel: widget_click scrolls it into view first) or `[off-screen]` (no room for it in the window, or past the window's edge: widget_click refuses it). The buttons of the title bar (File, Account, Calibration, save, undo...) are listed under `toolbar` as `tool` lines with their label, or `name=` for an icon, and `[disabled]` as drawn; they are apart from the `menu` lines, which hold the menus' items, and are not clicked yet. The reply also carries `dialogs`, the open modal dialogs as app_state lists them.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "max_nodes": {
+     "description": "Most elements to list; default 400, max 2000",
+     "type": "integer"
+    },
+    "menus": {
+     "description": "List the main menus; default true",
+     "type": "boolean"
+    },
+    "query": {
+     "description": "Keep only elements matching this text or kind",
+     "type": "string"
+    },
+    "target": {
+     "description": "What to read; default all",
+     "enum": [
+      "all",
+      "main",
+      "dialog",
+      "popup"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "widget_list",
+  "title": "List what is on screen"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Clicks one element by its `ref` from widget_list, or a notification's button by its `ref` from app_state's notifications: a menu item, a button, a checkbox, switch or toggle, a notebook tab, or a static text / Label that listens for a mouse click (e.g. the Nozzles row's \"Settings ›\"), a `revert` arrow beside a setting, or a combo box of the app's own kind or the sidebar's page list (its list opens, or closes; widget_set picks a row). The click happens inside the app: the element's own click event is handed to its handler. No pointer moves, no key is sent, and nothing on the screen outside the app is touched. It is queued and runs right after the reply, because a click may open a dialog: follow with app_state or widget_list. Refused: a stale ref (call widget_list again), an element that is not shown, disabled or hidden from automation, any other kind of element (fields take a value by widget_set; list rows and toolbar buttons are not clicked yet: `unsupported`; canvas_click clicks in the 3D canvas, web_click clicks in a web page), and, while a modal dialog is open, any element outside that dialog. With no dialog open a click is a change like any other: it is refused while a slice or another operation holds the project (app_wait first). It types nothing: widget_set does. An element a person could not see is not clicked: one scrolled out of its panel is first scrolled into view by the panel's own scrolling (the reply then has `scrolled: true`); one with no room in its window or past its edge is refused with `not_shown` (widget_list marks it `[off-screen]`). A checkbox or switch bound to a setting settings_set refuses (bbl_use_printhost ...) is refused with refused_key, as widget_set refuses it. A static text gets only a mouse press and release: one that listens for none does nothing (the reply still says queued), and a link label cannot open a page, since every browser launch goes through the app's one launcher, which refuses in this mode (link controls are not clicked at all). A control of the Bambu Device tab is clicked only while the pretend printer is selected (`not_pretend_printer`; pretend_printer_load lists them), and what it would send is read in pretend_printer_state. What a click leads to is still under the test copy's cuts: sends to printers, printer control, cloud sign-in, downloads and browser launches are refused. A popup menu it opens waits for menu_choose, a file picker for dialog_answer {path}. `button: \"right\"` sends a right-click instead: to a project_tile or nozzle_tile, a preset list or any other element that shows a menu of its own (menu_list reads it); an element without one ignores it. The 3D view's menu is canvas_click's. `button: \"wheel\"` turns the mouse wheel over the element by `notches` (1 up, -1 down): the control under it scrolls or passes it on to the panel around it, as with a real wheel; give any control of a page to scroll that page. The reply has `scrolled` (what moved, `before` and `after`), the element's value before and after, and `moved: false` when nothing did; the 3D view's wheel is canvas_click's, a web page's web_scroll. `button: \"focus\"` (agent test mode only) clicks nothing and puts the keyboard focus on the control, as Tab or a click there would (a button, a field, a list): the field that had it is left, which stores what was typed there, and an open drop-down list closes. The reply has `focused`, and `focus_on` when something else has it. Leaving a temperature field sends its value even when nothing was typed, at whatever call moves the focus on, and may open a message there. A combo_button \"Edit preset\" (the pencil in the sidebar's printer box) opens the Printer settings window, \"Edit\" in a filament row's menu the Filament one: its pages are its TabCtrl selector, its rows take widget_set, and window_set {state: \"closed\"} closes it. The button \"Search in preset\" there opens the search field: widget_set types in it, and its search_result rows are clicked. A notification's button (n12.link, n12.more, n12.minimize, n12.close; agent test mode only) does what a click on it does: \"Jump to\" selects the object and opens the setting. One listed with `refused` (it opens a web page or a folder, stores a preference, starts an update, ...) is refused with refused_link; the ref is stale once the text changes.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "button": {
+     "description": "The mouse button, or focus to give the control the keyboard; default left",
+     "enum": [
+      "left",
+      "right",
+      "wheel",
+      "focus"
+     ],
+     "type": "string"
+    },
+    "notches": {
+     "description": "Needed with button wheel: 1 to 50 up, -1 to -50 down",
+     "type": "integer"
+    },
+    "ref": {
+     "description": "The element's ref from widget_list, for example w12 or m7, or a notification button's from app_state, for example n12.link",
+     "type": "string"
+    }
+   },
+   "required": [
+    "ref"
+   ],
+   "type": "object"
+  },
+  "name": "widget_click",
+  "title": "Click an element"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Gives one control a value by its `ref` from widget_list, the way a person's edit does: the control takes the value and its own change events are handed to its handlers, so what an edit by hand sets off runs (a setting field marks its preset modified, a preset list switches the preset, a Preferences choice is stored). It happens inside the app: no pointer moves, no key is sent and nothing is focused. `value` by kind: a text field takes a string (or a number, written as text); a number field (spin) and a slider a whole number; a checkbox, switch, toggle or radio button true or false; a combo box, choice, list box, radio group or page tabs (or the sidebar's page list) one of its rows, by its label as widget_list shows it or by its index from 0 (a label that several rows carry needs the index — widget_list shows `selected=N` for the current row; headings and the rows of a preset list that start the setup wizard are no choice). An editable combo also takes free text that is not a row (`typed: true` in the reply); secret fields stay refused. `commit`, for a text or number field: focus (default: the field is left, which is when a setting field stores what was typed), enter (Enter first, then left), enter_stay (agent test mode only: Enter, and the field is not left, so a warning Enter opens stays to be read: widget_list {target:\"popup\"}) or none (the text only, nothing stored). It is queued and runs right after the reply, because a change may open a dialog (a preset switch asks about unsaved changes, a field refuses a value): the reply says what was asked (`value_before`, and `value`, `checked` or `index` + `selected`), not what came of it. Follow with app_state, widget_list or settings_get, and window_list or app_state.dialogs for a dialog. A checkbox that is as asked already gets nothing (`changed: false`). Refused as widget_click refuses: a stale ref, an element that is not shown, disabled (`disabled`), hidden from automation, with no room in its window (`not_shown`; one scrolled out of its panel is scrolled into view first, `scrolled: true`), outside the open modal dialog, or, with no dialog open, while a slice or another operation holds the project. Also refused: a value the control cannot take (`invalid_arguments`, with the rows of a list in `options`; so is text that is not a row of a read-only combo), a read-only field (`read_only`), and with `unsupported` and the control's `class`: a field that holds a secret (a password, an access code, a key), a checkbox with three states, and every other kind of element (menu items, notebook tabs, list and table rows, toolbar buttons, colour pickers, the 3D canvas; web_set sets a field in a web page). An `input` of a panel in the 3D view (kind imgui, class input: position_x, rotation_z, size_y ...) is typed into for real: it is clicked, its text selected and typed over, and `commit` leaves it or presses Enter; the reply waits for that and has `value_before`, `value` as the field shows it then, and `changes` with the undo steps, as canvas_click's. Text the field does not take is `invalid_arguments` and leaves it as it was; a field scrolled out of its panel is `not_shown`. A field bound to a setting settings_set refuses (where a printer is reached, a program to run, a file to load: print_host, host_type, post_process, bed_custom_texture ...) is refused before anything is queued, with code refused_key, its `key` and `class`, whatever kind of field it is (text, combo, number, slider, checkbox).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "commit": {
+     "description": "How a text or number field stores the text; default focus",
+     "enum": [
+      "focus",
+      "enter",
+      "enter_stay",
+      "none"
+     ],
+     "type": "string"
+    },
+    "ref": {
+     "description": "The control's ref from widget_list, for example w12",
+     "type": "string"
+    },
+    "value": {
+     "description": "The text, the number, true or false, or a row's label or index",
+     "type": [
+      "string",
+      "number",
+      "boolean"
+     ]
+    }
+   },
+   "required": [
+    "ref",
+    "value"
+   ],
+   "type": "object"
+  },
+  "name": "widget_set",
+  "title": "Set a control's value"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Presses a key on one control by its `ref` from widget_list, as if it had the keyboard; the focus stays where it is and no real key is pressed. `key` by kind: a combo box of the app's own kind takes the arrows (the next row), enter or space (opens the list), and in a list that filters escape, backspace and a character; page tabs the arrows; a number field up and down; a text field up, down, pageup, pagedown and escape; a list the arrows, home, end, pageup, pagedown and escape (`shift` extends the selection), and the list of objects also delete and a digit (the filament), which act on the rows selected in the list: the selection of the 3D view does not follow the arrows here, object_select sets both. `repeat` holds the key down for that many presses. The reply has the value or the selected rows before and after, and `taken: false` when the control uses no such key. Refused: Ctrl and Alt combinations, function keys and other shortcuts of the window (`refused_shortcut`), every key on a button, checkbox, switch or tab (`unsupported`: widget_click clicks, and refuses what may not be clicked), typing and Enter in a field (widget_set does both), a field widget_set refuses (a secret, `refused_key`), an arrow onto a row of a preset list that starts the setup wizard (`refused_row`), and what widget_click refuses of any element. canvas_key presses a key in the 3D view.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "key": {
+     "description": "down, up, left, right, home, end, pageup, pagedown, enter, space, escape, backspace, delete or a character",
+     "type": "string"
+    },
+    "ref": {
+     "description": "The control's ref from widget_list",
+     "type": "string"
+    },
+    "repeat": {
+     "description": "Presses before the release, 1 to 50; default 1",
+     "type": "integer"
+    },
+    "shift": {
+     "description": "Hold Shift",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "ref",
+    "key"
+   ],
+   "type": "object"
+  },
+  "name": "widget_key",
+  "title": "Press a key on a control"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Presses one button of the innermost open modal dialog, so the dialog's own handler runs. `button`: yes, no, ok, cancel, close, apply, save, the button's label, or its numeric id; app_state.dialogs and the reply's `buttons` list what the dialog has. cancel or close on a dialog without such a button closes it as its close box does: the dialog's own close handler runs, so what it saves on closing is saved, and it may stay open or ask. The press happens inside the app (the button's click event is handed to its handler): no pointer moves and no key is sent. It is queued and runs right after the reply, because a button may open another dialog: follow with `app_wait {for:\"no_dialog\"}` or app_state. Refused: a disabled button (the dialog disabled it on purpose), a button the dialog does not show, and a colour or font box the system draws, which has no buttons to press. A message box the system draws is answered too, by yes, no, ok or cancel as its buttons are (Windows and macOS); one that was just asked for is waited for up to 1 s, until its window is there. `dialog` (an id from app_state.dialogs) makes the call fail unless that dialog is still the innermost one. A file or folder picker (app_state.dialogs shows it with `picker`: mode open, save or folder, `filters`, the name it starts with) is never drawn in a test copy: it waits for `path`, or for button cancel. Open: the full path of a local file of a type in `filters` (`paths` for several, when `multiple`); a .3mf is copied into the data folder first, so the caller's file is never written. Save: a name, which goes to <datadir>/mcp/out/; an existing file needs `overwrite: true`. Folder: \".\" for <datadir>/mcp/out, or a name in it. Refused, and the picker stays open: a network path, a link that leads to one, a program, a file of the data folder of the slicer in daily use, any other place to save, and a picker whose file sets something settings_set refuses (refused_key; `picker.refused` says so). A menu is answered by menu_choose.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "button": {
+     "description": "yes, no, ok, cancel, close, apply, save, a button label or a numeric id; not needed with path",
+     "type": "string"
+    },
+    "dialog": {
+     "description": "The dialog's id from app_state.dialogs; default the innermost dialog",
+     "type": "integer"
+    },
+    "filter": {
+     "description": "Picker: the row of `filters` to use, from 0; default the first that fits",
+     "type": "integer"
+    },
+    "overwrite": {
+     "description": "Save picker: replace an existing file; default false",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Picker: the file to open (full path), the name to save under, or the folder",
+     "type": "string"
+    },
+    "paths": {
+     "description": "Picker of several files: full paths",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "name": "dialog_answer",
+  "title": "Answer a dialog"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The shown top-level windows: the main window first, then other windows, then the open modal dialogs in the order they opened. Each: `title`, `kind` (main, dialog, window, panel), `modal`, and for a window wx draws its `ref`, position (`x`, `y`: screen pixels of the desktop the copy runs on), `width`, `height`, `state` (normal, maximized, minimized, fullscreen) and `resizable`. A dialog the system draws has `native: true` and nothing else. A popup open from a window (a drop-down list, a popup panel: what widget_list lists for the target popup) follows that window: `kind` popup, `owner` (the window's title), `class`, `ref`, position and size; it has no state, and window_screenshot takes its ref. An open drop-down list also has `scrolled` in agent test mode: `offset` in pixels, `first_row` and `last_row` shown and how many `rows` it has, counted from 0. A menu the system draws is not listed. It only reads.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "window_list",
+  "title": "List the windows"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Moves or resizes a top-level window the app draws, or sets its `state`. `target`: main (default) or a window's `ref` from window_list (not a popup, not a system-drawn dialog). `state`: normal (restore from maximized/minimized), maximized, minimized, or closed: a window other than main that is no modal dialog (the Material or Printer settings window, say) is asked to close as its close box asks it, and a popup as a click outside it does, right after the reply; its own handler may ask something first, so follow with app_state. closed takes no geometry; main is app_quit's and a modal dialog dialog_answer's. `x` and `y` are the screen position in pixels; `width` and `height` the size — give both of a pair. Geometry applies after a restore when the window was maximized or minimized; with `state` maximized or minimized it is not applied (`after` shows what the window has). `width` / `height` are 320..16384 and `x` / `y` -32768..32767 (invalid_argument outside); a size larger than the display is fitted to it by the system (`after` says what it got). The window is not raised, activated or focused by a move, a size, a restore or a minimize (Windows cannot maximize a window without activating it on its own desktop; the test copy's desktop is its own). Does not synthesize an edge/corner drag or aspect-lock sizing (that stays a later gap). Refused: a stale ref, a popup, a native system dialog, a window hidden from automation, no geometry and no state, and on macOS `minimized` (`unsupported`: a minimized window of the hidden test copy could show in the Dock). While a modal dialog is open only that dialog is moved or resized (`x`, `y`, `width`, `height`, no `state`; agent test mode only), any other window is refused with the open dialog.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "height": {
+     "description": "Outer height in pixels",
+     "maximum": 16384,
+     "minimum": 320,
+     "type": "integer"
+    },
+    "state": {
+     "description": "Window state; omit to leave it",
+     "enum": [
+      "normal",
+      "maximized",
+      "minimized",
+      "closed"
+     ],
+     "type": "string"
+    },
+    "target": {
+     "description": "main (default) or a window's ref from window_list",
+     "type": "string"
+    },
+    "width": {
+     "description": "Outer width in pixels",
+     "maximum": 16384,
+     "minimum": 320,
+     "type": "integer"
+    },
+    "x": {
+     "description": "Screen x of the top-left corner",
+     "maximum": 32767,
+     "minimum": -32768,
+     "type": "integer"
+    },
+    "y": {
+     "description": "Screen y of the top-left corner",
+     "maximum": 32767,
+     "minimum": -32768,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "window_set",
+  "title": "Move or resize a window"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "A picture of what the app shows, returned as a PNG image in the reply, scaled down to `max_dim` on its long edge (default 1280, 256 to 2000). `target`: main (default: the main window with its title bar), canvas (the 3D view the main window shows, at its own size: scene, bed, gizmos, toolbars and its panels, with the current camera), dialog (the innermost open modal dialog) or a window's `ref` from window_list. It only reads, and it works while a dialog is open. The picture is made inside the app from the app's own windows: the 3D view is drawn into an off-screen buffer and a window prints itself into memory. The screen, the desktop and other programs' windows are never read, so the picture shows the window whole even when something covers it. Not in a window's picture: open menus, drop-down lists and tooltips, and other windows of the app lying over it (an open drop-down list has a ref of its own in window_list). Refused: a minimized or hidden window, a window hidden from automation, a dialog the system draws (a message or colour box), and the Showcase view. Window pictures are made on Windows and macOS; elsewhere only canvas works and the others answer `unsupported`. The app writes no file: save the image on your side. The reply's text gives `width` and `height` of the capture, `image_width` and `image_height` of the picture sent, `source` (framebuffer, print_window on Windows or cache_display on macOS) and, when a part may differ from the window, `approximate` with a `note`. A picture shows field values as the window does, including ones widget_list leaves out.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "max_dim": {
+     "description": "Long edge of the returned picture in pixels; default 1280",
+     "maximum": 2000,
+     "minimum": 256,
+     "type": "integer"
+    },
+    "target": {
+     "description": "main (default), canvas, dialog, or a window's or popup's ref from window_list",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "window_screenshot",
+  "title": "Take a screenshot"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Set up what the main window shows; only the fields given change. `tab` shows the Prepare tab (the 3D editor) or the Preview tab (the sliced plate's toolpaths), as a click on the tab does. Showing the Preview is refused with code not_sliced while the current plate has no slice result, because the tab would start a slice by itself: call plate_slice first. While a .gcode file is open in the G-code viewer (`gcode_viewer` in the reply) the Prepare tab is refused with that code. `tab` assemble (agent test mode only) shows the Assembly View, as its button at the top right of Prepare does, and is refused with not_offered where that button is grey (no object has several parts or an assembly place); `tab` prepare leaves it. It takes camera, fit objects and zoom. Without `tab`, the tab on screen is the one set up, and a layer or view_type field shows the Preview.\n- Camera, on the tab shown: `camera` turns it to a view preset as the View menu does (iso, top, bottom, front, rear, left, right); `fit` then frames the selection (Prepare only), the current plate, the bed or all objects; `zoom` then zooms by that factor (2 = twice as close), as the wheel does, toward `zoom_at` if given. On Prepare, `zoom` with neither camera nor fit frames the selection first (select with object_select).\n- Preview layers, as the layer slider shows them, 1-based: `layer` (up to this layer, keeping the bottom), `layer_range` [first, last] ([n, n] shows one layer), `layer_z` (up to the first layer whose top reaches this height, mm) or `layer_z_range` [low, high] in mm; one of them. Refused with out_of_range past the print.\n- Preview colour-by: `view_type` picks the Preview combo (feature_type, color_print, speed, actual_speed, acceleration, jerk, height, width, volumetric_flow_rate, actual_volumetric_flow_rate, layer_time_linear, layer_time_logarithmic, fan_speed, temperature, pressure_advance), as a click on that combo does, and remembers it for the \"Last used\" preference. Needs a sliced Preview (same not_sliced / not_ready rules as the layer fields).\n- `user_mode` switches Simple / Advanced / Developer (the Process tab's pages), as Preferences does. develop turns Preferences > Developer mode on (from Simple it also picks Advanced, where the Developer lines show); simple and advanced turn Developer mode off. It may be given alone and reads back simple, advanced or develop.\n- On Prepare, `gizmo` opens a tool of the 3D view on the selection as its toolbar button does (supports, seam, color and fuzzy_skin are the painting tools; `none` closes the open tool); refused where the button is grey. canvas_state reads its handles, canvas_drag uses it, widget_list lists its panel. The Text, SVG and Paint Split tools have no name here.\nThe reply reads the view back as app_state's `view` gives it: tab, user_mode, camera (type, zoom) and on the Preview view_type plus layers [first, last, count] with z [bottom, top] in mm. The 3D view draws a moment later: `app_wait {for:\"idle\"}`, then `window_screenshot {target:\"canvas\"}` pictures it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "camera": {
+     "description": "View preset.",
+     "enum": [
+      "iso",
+      "top",
+      "bottom",
+      "front",
+      "rear",
+      "left",
+      "right"
+     ],
+     "type": "string"
+    },
+    "fit": {
+     "description": "Frame this, after camera.",
+     "enum": [
+      "selection",
+      "plate",
+      "bed",
+      "objects"
+     ],
+     "type": "string"
+    },
+    "gizmo": {
+     "description": "Prepare only: the tool to open on the selection.",
+     "enum": [
+      "none",
+      "move",
+      "rotate",
+      "scale",
+      "lay_on_face",
+      "cut",
+      "mesh_boolean",
+      "supports",
+      "seam",
+      "fuzzy_skin",
+      "color",
+      "texture",
+      "measure",
+      "assembly",
+      "simplify",
+      "brim_ears",
+      "sculpt",
+      "edit",
+      "split_to_fit"
+     ],
+     "type": "string"
+    },
+    "layer": {
+     "description": "Preview: show layers up to this one (1-based).",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "layer_range": {
+     "description": "Preview: [first, last] layers, 1-based.",
+     "items": {
+      "minimum": 1,
+      "type": "integer"
+     },
+     "maxItems": 2,
+     "minItems": 2,
+     "type": "array"
+    },
+    "layer_z": {
+     "description": "Preview: show layers up to the first whose top reaches this height (mm).",
+     "minimum": 0,
+     "type": "number"
+    },
+    "layer_z_range": {
+     "description": "Preview: [low, high] heights in mm.",
+     "items": {
+      "minimum": 0,
+      "type": "number"
+     },
+     "maxItems": 2,
+     "minItems": 2,
+     "type": "array"
+    },
+    "tab": {
+     "description": "The tab or view to show; default the one on screen.",
+     "enum": [
+      "prepare",
+      "preview",
+      "assemble"
+     ],
+     "type": "string"
+    },
+    "user_mode": {
+     "description": "App user mode: Simple, Advanced or Developer (Process pages).",
+     "enum": [
+      "simple",
+      "advanced",
+      "develop"
+     ],
+     "type": "string"
+    },
+    "view_type": {
+     "description": "Preview colour-by view type (feature_type, speed, layer_time_linear, …), as the Preview combo and preview_default_view_type store it.",
+     "enum": [
+      "feature_type",
+      "color_print",
+      "speed",
+      "actual_speed",
+      "acceleration",
+      "jerk",
+      "height",
+      "width",
+      "volumetric_flow_rate",
+      "actual_volumetric_flow_rate",
+      "layer_time_linear",
+      "layer_time_logarithmic",
+      "fan_speed",
+      "temperature",
+      "pressure_advance"
+     ],
+     "type": "string"
+    },
+    "zoom": {
+     "description": "Zoom by this factor (0.05 to 50), after camera and fit.",
+     "type": "number"
+    },
+    "zoom_at": {
+     "description": "With zoom: zoom toward this point of the 3D view, [x, y] as fractions of its width and height from the top left ([0.5, 0.5] = the middle), as the wheel does with Zoom to mouse position.",
+     "items": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+     },
+     "maxItems": 2,
+     "minItems": 2,
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "name": "view_set",
+  "title": "Set up the view"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Start an empty project. With `slot` \"replace\" (default) it empties the project on screen. With `slot` \"new\" it always opens another Untitled tile in the project strip (even when the active tile is already blank Untitled — unlike the strip's + button, which reuses that blank), keeping the previous project open with its unsaved changes. Replace is refused with code unsaved_changes while the project or the presets have unsaved changes, unless `discard` is true: the command never asks, and never saves. New is refused with too_many_projects when as many projects are open as Preferences > Project allows (close one with project_close; nothing is closed for you), and with busy (`reason`) when the active project cannot be left. New is also refused with project_switching while a strip switch is running. The printer, process and filament selection stays on replace; a new strip slot starts as File > New does.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "discard": {
+     "description": "Drop unsaved changes of the project and the presets; default false.",
+     "type": "boolean"
+    },
+    "slot": {
+     "description": "replace (default): empty the current project; new: another strip tile.",
+     "enum": [
+      "replace",
+      "new"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "project_new",
+  "title": "New project"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Open a .3mf project in place of the one on screen. `path` is a full path to a local file, which is only read: the app copies it to <datadir>/mcp/in/ and opens the copy, so a later save never writes where your file is (`project` in the reply is the copy, `source` your file). Refused: a path on another machine (\\\\server\\share, a mapped network drive, a link that leads to one), an address (nothing is downloaded), a relative path. Refused with unsaved_changes while the project or the presets have unsaved changes, unless `discard` is true. If the file makes the app ask something (settings it carries, a printer it was made for), the reply is blocked_by_dialog: answer with dialog_answer, then app_wait the job. The copy is removed when project_new or project_open replaces the project and when the app exits, unless the app saved into it: use project_save for a file to keep.\nPresets: with `presets` \"project\" (default) the project opens on the printer, process and filaments it was made with, as a person gets when Preferences' \"keep my printer when opening a project\" is off; \"preferences\" follows the data folder's Preferences (on by default, which switches back to the printer selected before). The reply's `selection` says what is selected afterwards, with `external`: the types whose preset came from the file because the data folder has no such preset (its vendor is not installed, for example).\nA .gcode file (such as export_gcode writes) opens in the G-code viewer, in agent test mode only, by the same path rules and as a copy too: the reply has `gcode_viewer` true, `view` (the Preview's layers) and `file_settings`, whether the file's own settings are selected as presets. The project on screen is closed for it, and also when the file turns out to hold no G-code (load_failed, once the app's message is closed: dialog_answer {button: \"close\"}). view_set, get_gcode_layers, get_gcode_text and plate_list read it; what works on a project is refused with gcode_viewer until project_new or project_open. It cannot be sent. `presets` does not apply.\nA .gcode.3mf file (a sliced project, such as export_gcode writes) opens as File > Open Project opens it, in agent test mode only: its printer and presets are selected (`presets` applies), its plates show their G-code, and the reply has `gcode_viewer` true and `view`, once the G-code is read (`slicing` true: it still is, app_wait {for: \"idle\"}). The same commands read it and the same are refused. One that also holds its models opens as a project (`gcode_viewer` false).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "discard": {
+     "description": "Drop unsaved changes of the project and the presets; default false.",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Full path of a local .3mf project file, or of a .gcode or .gcode.3mf file.",
+     "type": "string"
+    },
+    "presets": {
+     "description": "Whose printer the project opens on; default project.",
+     "enum": [
+      "project",
+      "preferences"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "project_open",
+  "title": "Open project"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Add a model file's objects to the project on screen: .stl, .step / .stp, .amf, .obj, .gltf / .glb, .fbx (when the build has the texture import), or a .3mf read for its geometry only (its settings, plates and presets are not taken). `path` is a full path to a local file, which is only read, in place. The files an .obj, .gltf or .fbx names (.mtl, images, .bin buffers, textures) are read only from that file's own folder. Refused: a path on another machine, an address, a sliced file, archives. The reply lists the objects added, by their index in object_list. If the file makes the app ask something (units, a part too small, several parts, the colour dialog of an .obj / .gltf, the Texture-to-Multicolor dialog of an .fbx), the reply is blocked_by_dialog: answer it (widget_list {target:\"dialog\"}, widget_click, dialog_answer), then app_wait the job.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "Full path of a local model file.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "project_import",
+  "title": "Import model"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Save the project as <datadir>/mcp/out/<name>.3mf, which becomes the project's own file. `name` is a file name (letters, digits, space, '-', '_', '.'), never a path: no command writes to a place the caller picks, and a file opened from elsewhere is never written over. An existing file of that name is replaced only with `overwrite` true. Refused for an empty project. The reply's `project` is the full path, which project_open takes. With `copy` true it writes the same file the File menu's \"Copy project to...\" writes: the project keeps its own file, name and state, and the reply's `project` stays the project's own file.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "copy": {
+     "description": "Write a copy and leave the open project as it is; default false.",
+     "type": "boolean"
+    },
+    "name": {
+     "description": "File name, with or without .3mf.",
+     "type": "string"
+    },
+    "overwrite": {
+     "description": "Replace an existing file of that name; default false.",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "name": "project_save",
+  "title": "Save project"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The project strip's open projects in strip order: each `id` (stable while the tile is open), `name`, `path` (empty for Untitled), `active`, `dirty`, `empty`, `slicing`, `plates_with_objects`, `plates_sliced`. Also `active` (the active tile's id) and `count`. It only reads; switch with project_select, close with project_close, open another tile with project_new {slot:\"new\"}.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "project_list",
+  "title": "List open projects"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Make a project strip tile the active one, as a click on it does. `id` is from project_list. Refused with no_such_project, project_switching (a switch is already running), or busy (a job or open tool holds the current project: the reply's `reason` says why). No dialog.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "description": "Project id from project_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "type": "object"
+  },
+  "name": "project_select",
+  "title": "Switch project"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Close a project strip tile. `id` is from project_list. Never asks: when the project is dirty or slicing, pass `discard: true` to drop changes / stop the slice and close; otherwise refused with unsaved_changes or slicing. Closing the last project leaves one empty Untitled tile (as the strip does). Refused with no_such_project, project_switching, or busy.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "discard": {
+     "description": "Drop unsaved changes and stop a running slice; default false.",
+     "type": "boolean"
+    },
+    "id": {
+     "description": "Project id from project_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "type": "object"
+  },
+  "name": "project_close",
+  "title": "Close project"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Reverts the last project-modifying undo step of the current project (the same stack the Undo button uses; Edge SnapshotType Action / GizmoAction / ProjectSeparator). Selection-only steps are skipped, as in the app. Does not revert preset-scoped settings_set edits or preset_select: those stay as unsaved preset edits. Object, part and height_range settings_set and project_import each take one undo step and are reverted; preset_add_system is not. Refused with nothing_to_undo when nothing was undone (empty stack, only selection steps left), and with slicing while a slice or UI job is running. Works from any tab and does not switch to Prepare.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "undo",
+  "title": "Undo"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Re-applies the project change that the last undo reverted (the same stack the Redo button uses). Selection-only steps are skipped, as in the app. Refused with nothing_to_redo when nothing was re-applied, and with slicing while a slice or UI job is running.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "redo",
+  "title": "Redo"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The project's objects in the order of the object list: index (what object_select takes), name, instances, parts, printable, plate (the plate its first instance stands on, -1 for none), size_mm [x, y, z], selected, and painting {supports, seam, multi_material, fuzzy_skin} booleans (any model part painted). `row` is the object list row as drawn (null without one): `name_icons` beside the name (warning, cut, filament_overrides for the spool badge; another badge by its icon name), `icons` of the other columns (settings, printable / unprintable, support_painting, color_painting, sinking, auto_drop_off) and `icon_tooltip`, the text a hover over the name icons shows (null without name icons; with several rows selected it stays null and `icon_tooltip_unread` says why). Reading a tooltip may scroll the list to the row.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "object_list",
+  "title": "List objects"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Select whole objects by their index in object_list, as clicks in the object list do: the list, the 3D view and the gizmos follow. `objects` replaces the selection; an empty list clears it. The reply lists the objects selected afterwards. Parts and single instances are not selected by this command. A window_screenshot of the canvas on the Prepare tab shows the selection.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "objects": {
+     "description": "Object indexes; empty clears the selection.",
+     "items": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "objects"
+   ],
+   "type": "object"
+  },
+  "name": "object_select",
+  "title": "Select objects"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Lists the menu a right-click on an object's row in the object list shows (or on a part's row with `part`), without showing it: the row is selected as the right-click selects it, the menu is built as for the popup and its update handlers run. `entries` in order, each with `path` (labels joined by >, what object_menu_click takes), label, kind (item, or menu for a submenu, whose entries follow), enabled (also false under a disabled submenu), checked for a check item, depth and help. Refused with not_shown on the Preview tab and no_such_part for a part index of a one-part object (it has no part rows). Prepare only; the 3D view's own right-click menu is the same menu for a selected object.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "part": {
+     "description": "A part's index in the object (its part row); leave out for the object's row.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object"
+   ],
+   "type": "object"
+  },
+  "name": "object_menu",
+  "title": "List an object's context menu"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Clicks one entry of the menu a right-click on an object's row (or a part's row with `part`) shows, as a person picks it from the popup: `path` as object_menu lists it (\"Split>To objects\"). A check item is toggled. The click is queued and runs after the reply, so follow with app_wait (`dialog` when the entry opens one, else `idle`) and read the outcome back (object_list, settings_get, widget_list). Labels match without regard to case and a trailing \"...\"; a label repeated among its siblings is \"Label #2\" from its second time on. Refused with no_such_entry, disabled, or invalid_argument for a submenu (give one of its entries); `menu` then lists what there is. A file picker it opens waits for dialog_answer {path}, and a program it would start is refused.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "part": {
+     "description": "A part's index in the object (its part row); leave out for the object's row.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "path": {
+     "description": "The entry's path as object_menu lists it, e.g. \"Split>To objects\".",
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "object_menu_click",
+  "title": "Click an object's context menu entry"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Adds a cube, cylinder or sphere as a new object on the current plate (Edge plates, not Prusa beds), with the app's default primitive size. Place and resize afterwards with transform_objects. One undo step. Reply: index of the new object, its name, undo_label.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "shape": {
+     "description": "Primitive to add.",
+     "enum": [
+      "cube",
+      "cylinder",
+      "sphere"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "shape"
+   ],
+   "type": "object"
+  },
+  "name": "add_shape",
+  "title": "Add shape"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Adds a cube, cylinder or sphere to an existing object as a part, negative volume, modifier, support blocker or support enforcer. `object` is its index from object_list. `size` is [x,y,z] mm; `position` is the volume centre in object coordinates (default: centre of the object's first instance). One undo step. Reply: object, part (new volume index), undo_label. No separate part_select: the object index is enough.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "position": {
+     "description": "[x, y, z] mm in object coordinates, each -10000 to 10000.",
+     "items": {
+      "maximum": 10000.0,
+      "minimum": -10000.0,
+      "type": "number"
+     },
+     "maxItems": 3,
+     "minItems": 3,
+     "type": "array"
+    },
+    "shape": {
+     "description": "Primitive to add.",
+     "enum": [
+      "cube",
+      "cylinder",
+      "sphere"
+     ],
+     "type": "string"
+    },
+    "size": {
+     "description": "[x, y, z] mm, each 0.001 to 10000.",
+     "items": {
+      "maximum": 10000.0,
+      "minimum": 0.001,
+      "type": "number"
+     },
+     "maxItems": 3,
+     "minItems": 3,
+     "type": "array"
+    },
+    "volume_type": {
+     "description": "What the volume is for.",
+     "enum": [
+      "part",
+      "negative_volume",
+      "modifier",
+      "support_blocker",
+      "support_enforcer"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "volume_type",
+    "shape",
+    "size"
+   ],
+   "type": "object"
+  },
+  "name": "add_volume",
+  "title": "Add volume to object"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Moves, rotates and scales whole objects together around their common centre (Edge object indexes from object_list). Scale is applied first, then rotation (degrees around X/Y/Z), then translate (mm); all three are relative to where the objects are now: `scale` multiplies the current size ([2,2,2] twice makes them 4x), it does not set an absolute factor. Bounds: scale 0.001..100 per call and the result at most 10000 mm per axis; translate -10000..10000 mm; rotate -3600..3600 degrees. At least one of translate, rotate and scale is required. `place_on_bed` (default true) drops them onto the plate afterwards. One undo step. Plate membership follows the transform (Edge plates). Reply `size` is the selection's bounding box size after the change.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "objects": {
+     "description": "Object indexes from object_list.",
+     "items": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "place_on_bed": {
+     "description": "Put the objects back on the plate after the change; default true.",
+     "type": "boolean"
+    },
+    "rotate": {
+     "description": "[x, y, z] degrees to turn by, each -3600 to 3600.",
+     "items": {
+      "maximum": 3600.0,
+      "minimum": -3600.0,
+      "type": "number"
+     },
+     "maxItems": 3,
+     "minItems": 3,
+     "type": "array"
+    },
+    "scale": {
+     "description": "[x, y, z] multipliers of the current size, each 0.001 to 100.",
+     "items": {
+      "maximum": 100.0,
+      "minimum": 0.001,
+      "type": "number"
+     },
+     "maxItems": 3,
+     "minItems": 3,
+     "type": "array"
+    },
+    "translate": {
+     "description": "[x, y, z] mm to move by, each -10000 to 10000.",
+     "items": {
+      "maximum": 10000.0,
+      "minimum": -10000.0,
+      "type": "number"
+     },
+     "maxItems": 3,
+     "minItems": 3,
+     "type": "array"
+    }
+   },
+   "required": [
+    "objects"
+   ],
+   "type": "object"
+  },
+  "name": "transform_objects",
+  "title": "Move, rotate or scale objects"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Sets how many instances (copies) an object has on its plate, including the original (1..100). New copies are offset beside the last instance; call plate_arrange afterwards to pack them. Lowering the count removes trailing instances (not the whole object). One undo step. Edge object index from object_list.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "count": {
+     "description": "Number of copies including the original.",
+     "maximum": 100,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object",
+    "count"
+   ],
+   "type": "object"
+  },
+  "name": "set_instance_count",
+  "title": "Set number of copies"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Deletes whole objects (all their instances) by index from object_list. Use only when asked. One undo step (as Delete Selected). Refused for cut objects. Reply: deleted indexes and remaining object count.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "objects": {
+     "description": "Object indexes to delete.",
+     "items": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "objects"
+   ],
+   "type": "object"
+  },
+  "name": "delete_objects",
+  "title": "Delete objects"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Adds a height range to an object (FFF). The band between `min_z` and `max_z` (mm above the object's bottom; `max_z` defaults to the object height) prints with its own process overrides. The range must lie in the object and must not overlap another of its ranges. Default options are layer_height and extruder (0 = inherit); set further options afterwards with settings_set {target:\"height_range\", object, min_z, max_z, values}. One undo step. Reply: object, object_height, height_ranges, undo_label.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "max_z": {
+     "description": "Upper height; default the object height.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "min_z": {
+     "description": "Lower height of the range, mm.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object",
+    "min_z"
+   ],
+   "type": "object"
+  },
+  "name": "add_height_range",
+  "title": "Add height range"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Moves a height range of an object to new heights and keeps its options. Name the range with `min_z` and `max_z` from settings_get target object (or add_height_range). Give `new_min_z`, `new_max_z`, or both. The moved range must stay in the object and must not overlap another. One undo step.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "max_z": {
+     "description": "Current upper height.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "min_z": {
+     "description": "Current lower height.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "new_max_z": {
+     "description": "New upper height; omit to keep.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "new_min_z": {
+     "description": "New lower height; omit to keep.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object",
+    "min_z",
+    "max_z"
+   ],
+   "type": "object"
+  },
+  "name": "move_height_range",
+  "title": "Move height range"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Deletes one height range of an object (`min_z` and `max_z`) or every editable height range (`all: true`; then leave min_z/max_z out). Ranges owned by a height colour pattern are left alone when deleting all. The band prints with the object's settings again. One undo step.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "all": {
+     "description": "True deletes every editable height range; then omit min_z and max_z. Default false.",
+     "type": "boolean"
+    },
+    "max_z": {
+     "description": "Upper height of the one range to delete.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "min_z": {
+     "description": "Lower height of the one range to delete.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object"
+   ],
+   "type": "object"
+  },
+  "name": "delete_height_ranges",
+  "title": "Delete height ranges"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Reads an object's STORED variable layer height profile (FFF). `profile` is [[z, height], ...] in mm above the object's bottom; it is empty when none is stored, and the layers then come from the process layer height or from the object's height ranges (`has_custom_layering` is true for a profile or height ranges). Also `pair_count`, `object_height` (the object's top as slicing takes it) and `undo_label` (the newest undo step). With a stored profile: `ends_at_top` (false = the slicer ignores the profile, e.g. the object was scaled since) and `height_ranges_layer_height_ignored` when the object has height ranges (the profile sets every layer height, unless mixed-filament dithering or height-weighted ranges rebuild the layers at slice time; the ranges' other options still apply). A profile read here with `ends_at_top` true can be given back to set_layer_height_profile unchanged while the printer and process presets stay the same (their min/max layer height bound it). Read-only.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object"
+   ],
+   "type": "object"
+  },
+  "name": "get_layer_height_profile",
+  "title": "Get variable layer height profile"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Sets an object's variable layer height profile (FFF), or runs the Prepare editor's Adaptive / Smooth / Reset. Give either `profile` or `action`, not both. `profile`: [[z, height], ...] in mm above the object's bottom, an empty array clears it. A non-empty one needs 2 to 20000 pairs of finite numbers, the first z 0, z never going down, the last z at the object's top (`object_height` of get_layer_height_profile, within 0.001), every height within the printer's min/max layer height (widened to the first layer height and the height ranges' layer heights); e.g. [[0, 0.2], [20, 0.2]] for a 20 mm object. Anything else is refused with invalid_argument and `rule` (pair_count, finite, first_z, ascending, last_z, height) plus `max_pairs`, and except for too many pairs also `object_height`, `min_layer_height`, `max_layer_height`. `action`: `reset` (clear), `adaptive` (`quality` 0..1, default 0.5: Quality/Speed) or `smooth` (`radius` 1..10 default 5, `keep_min`); `quality` goes only with adaptive, `radius` / `keep_min` only with smooth. Adaptive and Smooth use the editor's math (same slicing parameters, shrinkage compensation included). A stored profile is used before the height ranges: their layer_height no longer applies (reply `height_ranges_layer_height_ignored`). A slice can still refuse or replace it: Organic tree supports take no variable layer height, mixed-filament dithering / height-weighted ranges rebuild the layers. Refused with no_height for a fully sunk object, and when Adaptive / Smooth give a profile the slicer would drop (an object shorter than its first layer: the result ends above the top); their results pass the same check as `profile`. One undo step, none when nothing changed (`changed`) or on a refusal. Reply as get_layer_height_profile plus `changed`.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "description": "Editor action; omit when giving profile.",
+     "enum": [
+      "reset",
+      "adaptive",
+      "smooth"
+     ],
+     "type": "string"
+    },
+    "keep_min": {
+     "description": "Smooth only: keep the minimum heights; default false.",
+     "type": "boolean"
+    },
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "profile": {
+     "description": "[[z, height], ...] pairs from z 0 to the object's top; empty clears. Omit when using action.",
+     "items": {
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+     },
+     "type": "array"
+    },
+    "quality": {
+     "description": "Adaptive only: Quality/Speed; default 0.5.",
+     "maximum": 1,
+     "minimum": 0,
+     "type": "number"
+    },
+    "radius": {
+     "description": "Smooth only: radius; default 5.",
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object"
+   ],
+   "type": "object"
+  },
+  "name": "set_layer_height_profile",
+  "title": "Set variable layer height profile"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The project's plates: index, name, current, locked, printable (it has something to print), sliced (it has a current slice result), was_sent (a printer action was recorded), print_history (newest first: uid, time_utc, connection, action, file_name, printer fields — same data as the plate icon pop-up; in this test copy a Send to Bambu Connect is only a stub and is recorded with connection bambu_connect_stub: a file in <datadir>/mcp/out/bambu-connect/, nothing launched), the names of its objects, and for a sliced plate time_s, filament_mm3, filament_g, filament_changes, flush_g / flush_total_g (flushed grams per filament slot and total), filament_map (the plate's own manual map when it has one, else the project's; filament_map_source says plate or project), filament_nozzle_map and nozzle_diameter (the current presets'), gcode_file (the app's own working copy of the G-code in its temporary folder, to read, gone when the plate is sliced again or the app ends). problems: what the app has told about the plate, sliced or not, errors first: level (error keeps it from slicing, or warning), source (check: before a slice; slice: while slicing; gcode: about the G-code), text, and what the notification's Jump to leads to when there is something: objects (index and name as in object_list, instance when one is meant), setting (its key, with nozzle for one nozzle's own process) and the slicing step. At most 50, texts up to 1000 bytes (cut: true; problems_left_out counts the rest). checked: current; outdated, when the project changed since the app last checked the plate; or no: the app checks a plate when it is the current one, and reading this checks nothing. warnings: the same texts alone. layer_commands: the pauses, custom G-code and filament changes set at its layers (see layer_command; of a .gcode file only what its pause and custom G-code marks say, without text or filament changes: get_gcode_text has them): z in mm, type, `filament` (1-based) and color of a filament_change, `gcode` of custom_gcode (the first 1000 bytes, `cut` when there is more), and `layer` (1-based) on the plate the Preview shows. `gcode_viewer` is true when a sliced file opened with project_open is on screen instead of a project. With a .gcode file the current plate has the file's numbers, `sliced` stays false and gcode_file is the app's copy of it; a .gcode.3mf file has its own plates, `sliced`. `slicing` says whether a slice is running.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "plate_list",
+  "title": "List plates"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Make a plate the current one, as a click on it does. Refused while a slice runs.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "plate": {
+     "description": "Plate index from plate_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "plate"
+   ],
+   "type": "object"
+  },
+  "name": "plate_select",
+  "title": "Select plate"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Add an empty plate and make it the current one, as the Add plate button over the 3D view does (Prepare is shown). One undo step. Agent test mode only. Refused: slicing, busy, too_many_plates. Reply: plate (its index), count, current, objects_on_no_plate.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "plate_add",
+  "title": "Add plate"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Delete a plate, as the cross beside it in the 3D view does (Prepare is shown). Its objects stay in the project, on no plate; the plates after it move up by one. One undo step brings it back. Agent test mode only. Refused: no_such_plate, slicing, busy, last_plate (a project keeps one plate). Reply: deleted, count, current, objects_on_no_plate.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "plate": {
+     "description": "Plate index from plate_list.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "plate"
+   ],
+   "type": "object"
+  },
+  "name": "plate_delete",
+  "title": "Delete plate"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Slice the current plate, one plate by index, or all plates, the way the Slice button does, and wait for the result; a slice that outlasts the reply comes back as a job id for `app_wait {job}`. Each plate asked for reports ok, error (with the message as error, and what the app's Jump to leads to: error_objects, each with index and name as in object_list, and error_setting; absent when the app names none), cancelled, empty or skipped; `status` is done, or superseded when someone sliced again or changed the project while it ran. An ok plate carries time_s, filament_mm3, filament_g, filament_changes, flush_g / flush_total_g, filament_map / filament_map_source / filament_nozzle_map / nozzle_diameter and warnings (slice messages as text); an ok, error or skipped plate has problems and checked as in plate_list. A skipped plate has reason and reason_code in agent test mode: check_failed (the error that keeps it from slicing), not_reached (the slice ended before it) or gone. Other changes are refused until it ends; `job_cancel` stops it. It slices and stops: nothing is exported, sent or printed. If the app asks something before it slices (a filament arrangement to confirm, mixed temperatures), the reply is blocked_by_dialog: answer with dialog_answer, then app_wait the job. With `no_dialog` the filament arrangement is not asked for, as when the phone starts the slice: a plate slices with its own filament map, or grouped automatically (other questions still come up). Refused with code `slicing` while another slice runs, and `plate_empty` for one plate with nothing to print.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "no_dialog": {
+     "description": "Slice without asking for the filament arrangement, as a slice from the phone (default false).",
+     "type": "boolean"
+    },
+    "plates": {
+     "description": "\"current\" (default), \"all\", or a plate index.",
+     "type": [
+      "string",
+      "integer"
+     ]
+    },
+    "timeout_s": {
+     "description": "Stop waiting after this long (default 1800): the call fails, the slice goes on.",
+     "maximum": 7200,
+     "minimum": 10,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "plate_slice",
+  "title": "Slice"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Lists the layers of the G-code of a sliced plate. Each layer has its height above the bed (z), its print time (time_s), the number of tool changes and the material slots that print in it (0-based). With include_roles it also has the print time of each kind of extrusion (role_times_s), for example Perimeter or InternalInfill. The layers are returned in pages; layer_count tells how many layers the G-code has and total_time_s is the sum of every layer's time. The plate must be sliced first (plate_slice) or show a .gcode file opened with project_open; refused when the slice result has no move data (for example after a low-memory release).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "first_layer": {
+     "description": "The index of the first returned layer. The lowest layer is 0.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "include_roles": {
+     "description": "Add the print time of each kind of extrusion to every layer.",
+     "type": "boolean"
+    },
+    "max_layers": {
+     "description": "The largest number of returned layers (default 100, at most 500).",
+     "maximum": 500,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "plate": {
+     "description": "Plate index from plate_list; default the current plate.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_gcode_layers",
+  "title": "Get G-code layers"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Arrange the objects on one Edge plate the way the plate's Arrange action does (current plate, or `plate` by index). Starts the arrange job and waits until the UI worker is idle (or `timeout_s`). One undo step when the arrange finishes. Refused while slicing, while another UI job runs, for an empty or locked plate, or when arrange cannot start. Reply: plate, objects arranged names, undo_label, waited_ms.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "plate": {
+     "description": "Plate index; default the current plate.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "timeout_s": {
+     "description": "Stop waiting after this long (default 60); the arrange may still finish.",
+     "maximum": 300,
+     "minimum": 1,
+     "type": "number"
+    }
+   },
+   "type": "object"
+  },
+  "name": "plate_arrange",
+  "title": "Arrange plate"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Add, change or remove what happens at the start of a layer of the current plate, as the right-click menu of the Preview's layer slider does. In agent test mode only (not_test_mode). `action`:\n- add, with `type`: pause; custom_gcode with `gcode` (1 to 65536 bytes; the app's own box has no limit); template (the printer's template_custom_gcode); filament_change with `filament` (1-based). A layer holds one (already_there).\n- change: another `gcode` for a custom_gcode, another `filament` for a filament_change.\n- remove: any of them. `type`, if given with change or remove, must be what is there (wrong_type).\n`layer` is 1-based as in view_set (get_gcode_layers counts from 0). The slider's limits hold: nothing is added while the plate prints object by object (by_object); filament_change needs two filaments or more in the list (one_filament) and a plate that prints with one of them (several_filaments); template needs a template (no_template); the slider cannot add a colour change (unsupported), but one a project has can be removed. The Preview must be shown with the plate's G-code (not_shown, not_sliced): plate_slice, then view_set {tab: \"preview\"}. More can be changed on the same Preview before the next slice.\nThe reply: `layer_commands`, what the plate then holds (as in plate_list), `needs_slice` (the G-code does not have it yet: plate_slice) and `undo_steps_added`. The app takes no undo step for these, so undo does not take them back: change or remove them. Read them in the G-code with get_gcode_text {layer}.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "description": "What to do.",
+     "enum": [
+      "add",
+      "change",
+      "remove"
+     ],
+     "type": "string"
+    },
+    "filament": {
+     "description": "For filament_change: the filament to change to, 1-based.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "gcode": {
+     "description": "For custom_gcode: the text.",
+     "type": "string"
+    },
+    "layer": {
+     "description": "Layer, 1-based as the slider shows it.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "type": {
+     "description": "What it is.",
+     "enum": [
+      "pause",
+      "custom_gcode",
+      "template",
+      "filament_change",
+      "color_change"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "action",
+    "layer"
+   ],
+   "type": "object"
+  },
+  "name": "layer_command",
+  "title": "Layer command"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Reads the text of a sliced plate's G-code, or of the .gcode file open in the G-code viewer: the app's own file, never a path you give. Pick lines with `layer` (1-based as the layer slider and view_set number them, one more than get_gcode_layers' index; 0 is what comes before the first layer), with `first_line` / `last_line` (1-based, of the whole file) and with `search` (plain text, case ignored); they can be combined, and without any the file is read from its start. The reply: `lines`, each with its number `n`, `layer` (null in the settings block and behind it) and `text`; `matching`, how many lines the call asks for; line_count and layer_count of the file; with `layer` also `layer_lines` [first, last] and `layer_z` in mm. At most `max_lines` lines (default 200, up to 1000) and 64 KB come back: `truncated` is then true and `next_line` is the `first_line` that goes on, with the same other arguments. A line longer than 500 bytes has `cut` and its `length`; `column` 501 gives what follows. `hidden_lines` counts lines left out because they can hold a printer's password, key, user name or access code; a search never finds those. Refused with not_sliced, slicing, and layers_unclear when the file's layer marks are not the layers the Preview shows.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "column": {
+     "description": "Give each line from this byte on (default 1).",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "first_line": {
+     "description": "From this line of the file on.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "last_line": {
+     "description": "Up to and with this line of the file.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "layer": {
+     "description": "Only this layer, 1-based; 0: what comes before the first.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "max_lines": {
+     "description": "The most lines returned (default 200).",
+     "maximum": 1000,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "plate": {
+     "description": "Plate index from plate_list; default the current plate.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "search": {
+     "description": "Only lines holding this text (at most 200 bytes), case ignored.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_gcode_text",
+  "title": "Get G-code text"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Write the current (or `plate`) plate's sliced G-code to <datadir>/mcp/out/<name>. `name` is a file name (letters, digits, space, '-', '_', '.'), never a path: with or without `.gcode` or `.gcode.3mf`; a bare stem becomes `<stem>.gcode`. Plain `.gcode` is a copy of the plate's working slice file (same bytes as `plate_list`'s `gcode_file`). `.gcode.3mf` is the plate-sliced archive File > Export plate sliced file writes. An existing file of that name is replaced only with `overwrite` true. Refused when the plate is not sliced or not ready to export (not_sliced), for a plate that is not there (no_such_plate), and when something other than a plain file has the name (export_failed). Only these two file types are written, only into that folder. Never sends, prints, or opens another program.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "description": "File name, with or without .gcode / .gcode.3mf.",
+     "type": "string"
+    },
+    "overwrite": {
+     "description": "Replace an existing file of that name; default false.",
+     "type": "boolean"
+    },
+    "plate": {
+     "description": "Plate index; default is the current plate.",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "name": "export_gcode",
+  "title": "Export G-code"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Paints model-part facets by rule (not a brush): kind supports|seam|multi_material|fuzzy_skin; select all|height_band|normal_direction|painted_with. Edge `object` / optional `part` indexes. state none|enforcer|blocker|fuzzy_skin|extruder (+ extruder slot). One undo step, none when nothing changes (reply changed false, undo_label null). At most 300000 facets per call (too_many_facets). Refused for paint-depth (bounded paint_depth_mode with MM paint, or starting multi_material under bounded depth); clear_painting is the way out.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "direction": {
+     "description": "normal_direction world vector; default [0,0,-1].",
+     "items": {
+      "maximum": 1000000.0,
+      "minimum": -1000000.0,
+      "type": "number"
+     },
+     "maxItems": 3,
+     "minItems": 3,
+     "type": "array"
+    },
+    "extruder": {
+     "description": "1-based filament slot for state extruder.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "instance": {
+     "description": "Instance for world Z/normals; default 0.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "kind": {
+     "description": "Painting kind.",
+     "enum": [
+      "supports",
+      "seam",
+      "multi_material",
+      "fuzzy_skin"
+     ],
+     "type": "string"
+    },
+    "max_angle": {
+     "description": "normal_direction max angle degrees.",
+     "type": "number"
+    },
+    "object": {
+     "description": "Object index from object_list.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "painted_extruder": {
+     "description": "painted_with extruder when painted_state is extruder.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "painted_state": {
+     "description": "painted_with current state.",
+     "enum": [
+      "none",
+      "enforcer",
+      "blocker",
+      "fuzzy_skin",
+      "extruder"
+     ],
+     "type": "string"
+    },
+    "part": {
+     "description": "Part index; all model parts when omitted.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "select": {
+     "description": "Facet selection rule.",
+     "enum": [
+      "all",
+      "height_band",
+      "normal_direction",
+      "painted_with"
+     ],
+     "type": "string"
+    },
+    "split_facets": {
+     "description": "height_band: split triangles at band edges; default true.",
+     "type": "boolean"
+    },
+    "state": {
+     "description": "Paint state.",
+     "enum": [
+      "none",
+      "enforcer",
+      "blocker",
+      "fuzzy_skin",
+      "extruder"
+     ],
+     "type": "string"
+    },
+    "z_max": {
+     "description": "height_band upper Z (mm); object top when omitted.",
+     "type": "number"
+    },
+    "z_min": {
+     "description": "height_band lower Z (mm); object bottom when omitted.",
+     "type": "number"
+    }
+   },
+   "required": [
+    "object",
+    "kind",
+    "state",
+    "select"
+   ],
+   "type": "object"
+  },
+  "name": "paint_facets",
+  "title": "Paint facets"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Clears one painting kind from the object's model parts (or one `part`). One undo step, none when there was nothing to clear (changed false). Works on an object with multi-material paint even while paint_depth_mode is bounded (owner D3): clearing kind multi_material is the way out of paint_facets' paint_depth refusal. At most 300000 facets per call.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "kind": {
+     "description": "Painting kind to clear.",
+     "enum": [
+      "supports",
+      "seam",
+      "multi_material",
+      "fuzzy_skin"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "description": "Object index.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "part": {
+     "description": "Part index; all model parts when omitted.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object",
+    "kind"
+   ],
+   "type": "object"
+  },
+  "name": "clear_painting",
+  "title": "Clear painting"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Lists painting states per model part for an object: area, triangle_count, z_min/z_max per state, for each kind that has paint. Edge `object` / optional `part`.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "instance": {
+     "description": "Instance for world heights; default 0.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "object": {
+     "description": "Object index.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "part": {
+     "description": "Part index; all model parts when omitted.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "object"
+   ],
+   "type": "object"
+  },
+  "name": "get_painting",
+  "title": "Get painting"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "System printer vendors: those already loaded into this scratch datadir (`installed: true`, with models and enabled nozzle variants) and those still only in the app's resources (`installed: false`; call `preset_add_system` to copy them into the datadir and enable models). The filament library is omitted. `query` keeps vendors or models whose id or name contains the text, case ignored.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "query": {
+     "description": "Keep vendors or models containing this text.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "vendor_list",
+  "title": "List system vendors"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Enable one or more system printer models in this scratch datadir (what the Printer Selection wizard writes into EdgeSlicer.conf's models list), so their presets become visible to `preset_list` / `preset_select` without a restart. If the vendor is not yet in the datadir's system folder (`vendor_list` shows `installed: false`), it is copied from the app's resources first (same as the wizard). `vendor` is the bundle id (\"BBL\", \"Elegoo\", \"Snapmaker\", …). With only `vendor`, every FFF model is enabled. With `model`, that model alone (id or display name). `nozzle` limits to one diameter (default: every nozzle). Default materials of newly enabled models are marked installed. Does not select a printer; call `preset_select` afterwards. Refused while a slice runs. `vendor` must be an id `vendor_list` gives, spelled exactly (no_such_vendor otherwise). Copying in a new vendor reloads every preset, so with unsaved preset edits it is refused (unsaved_changes) unless `unsaved` is \"discard\". Not undoable. In a test copy every system printer's address, URL, credential, certificate, port name and serial number keys are emptied when presets load (host_type stays), so an installed printer points nowhere.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "model": {
+     "description": "One printer model id or name; omit to enable every FFF model of the vendor.",
+     "type": "string"
+    },
+    "nozzle": {
+     "description": "One nozzle diameter such as \"0.4\"; omit to enable every nozzle of the model(s).",
+     "type": "string"
+    },
+    "unsaved": {
+     "description": "Unsaved preset edits when a new vendor is loaded: refuse (default) or discard them.",
+     "enum": [
+      "refuse",
+      "discard"
+     ],
+     "type": "string"
+    },
+    "vendor": {
+     "description": "Vendor bundle id from vendor_list (BBL, Elegoo, …).",
+     "type": "string"
+    }
+   },
+   "required": [
+    "vendor"
+   ],
+   "type": "object"
+  },
+  "name": "preset_add_system",
+  "title": "Enable system printer"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The presets of one type the selectors offer (shown, and fitting the selected printer for process and filament): name, system (it ships with the app), selected. `selection` gives the selected printer and process, the filament of each slot, and which of the three have unsaved edits. `query` keeps names that contain the text, case ignored; at most `limit` (default 200) names come back, `omitted` says how many more there are.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "description": "Most names to list; default 200.",
+     "maximum": 2000,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "query": {
+     "description": "Keep names containing this text.",
+     "type": "string"
+    },
+    "type": {
+     "description": "Which presets.",
+     "enum": [
+      "printer",
+      "process",
+      "filament"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "name": "preset_list",
+  "title": "List presets"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Select a printer, process or filament preset by the name preset_list gives, as its selector does. For a filament, `slot` (from 0, default 0) is the filament slot. The app would ask what to do with unsaved edits of the preset it leaves; this command never asks: `unsaved` is \"refuse\" (default: fail with code unsaved_changes), \"discard\" (edits of a preset that gets replaced are dropped; edits of one that stays, as a filament that still fits the new printer, stay) or \"keep\" (carry the edits over to the new preset, where they stay unsaved). A process or filament preset that does not fit the selected printer is refused with code incompatible, as the selector does not offer it. Selecting a printer can change the process and the filaments to ones that fit it, and the app carries the process settings over to the new printer's process, which then shows as modified: the reply's `selection` says what is selected and modified afterwards. A printer preset may name a printer's address; agent test mode refuses every contact with it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "description": "The preset's name.",
+     "type": "string"
+    },
+    "slot": {
+     "description": "Filament slot, from 0; default 0.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "description": "Which preset.",
+     "enum": [
+      "printer",
+      "process",
+      "filament"
+     ],
+     "type": "string"
+    },
+    "unsaved": {
+     "description": "What to do with unsaved edits; default refuse.",
+     "enum": [
+      "refuse",
+      "discard",
+      "keep"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "name"
+   ],
+   "type": "object"
+  },
+  "name": "preset_select",
+  "title": "Select preset"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read settings of the selected printer, process (default) or filament preset as the app holds them now, unsaved edits included. `keys` names the settings (their config names, as in a saved preset: layer_height, wall_loops, sparse_infill_density, ...); without it the reply holds the settings with unsaved edits. Values are text in the form a preset file has them (a per-filament or per-extruder setting is a comma-separated list). `modified` lists the keys with unsaved edits. A filament's settings are those of the preset the Filament tab shows (`preset`). The keys that hold a printer's credentials, its certificate file or its serial number are not read, nor an address that carries a user name or password: the reply lists them under `refused`.\nWith `target` object, part or height_range it reads what that object, part or height range carries itself: `values` (its own value, null where it has none), `effective` (what it prints with: its own, else the object's, else the process preset's) and `overrides` (every key it sets). Without `keys`, `values` holds its overrides, and an object's reply lists its `parts` (index, name, kind, overrides) and `height_ranges` (min_z, max_z, overrides). A key the target does not take goes to `unknown`. The project's own keys (wipe_tower_x / wipe_tower_y, flush_volumes_matrix, flush_multiplier, filament_map*) are read with project_get_settings.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "keys": {
+     "description": "Setting names; default: the modified ones.",
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 200,
+     "type": "array"
+    },
+    "max_z": {
+     "description": "Target height_range: the range's top, mm.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "min_z": {
+     "description": "Target height_range: the range's bottom, mm.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "object": {
+     "description": "Object index from object_list, for target object, part and height_range; default the one object selected in Prepare.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "part": {
+     "description": "Target part: the part's index in the object (settings_get target object lists them).",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "scope": {
+     "description": "Which preset; default process.",
+     "enum": [
+      "printer",
+      "process",
+      "filament"
+     ],
+     "type": "string"
+    },
+    "target": {
+     "description": "Where they apply: global (default), the selected preset of `scope`; object, part or height_range, the settings an object, one of its parts or modifiers, or one of its height ranges carries itself (process settings, and extruder: its filament).",
+     "enum": [
+      "global",
+      "object",
+      "part",
+      "height_range"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "settings_get",
+  "title": "Read settings"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Change settings of the selected printer, process (default) or filament preset, as edits in its settings tab do: they stay unsaved edits of that preset (settings_get lists them as `modified`), and nothing is saved as a preset. An undo does not revert a preset-scoped change (same as the app: preset edits are outside the project undo stack). `values` maps setting names to values: text in the form a preset file has, or a number, a boolean, or a list for a setting with one value per extruder or flow type (settings_get shows how many): give them all, a shorter list drops the others' values and is refused in agent test mode (invalid_value, the count in `wanted`). All are checked before any is applied. Refused, with code refused_key and the key's class: where a printer is reached (print_host, host_type, printhost_*, ...), what runs a program (post_process*, plugin keys) and files the app opens by itself (bed_custom_model, bed_custom_texture). The app's own preferences are not settings of a preset and cannot be reached. If a value makes the app ask something (a setting that conflicts with another), the reply is blocked_by_dialog: answer with dialog_answer, then app_wait the job. A slice made earlier is no longer current afterwards.\nWith `target` object, part or height_range it sets what that object, part or height range carries itself, as its settings in Prepare's object list do: the keys it takes (process settings: an object's object and region settings, a part's region and part support settings, a height range's layer_height and region settings; and extruder, its filament from 1, 0 for the default). null removes an override (a height range keeps its layer_height). One undo step (undo reverts it); the object list shows the object's settings row. Refused with unknown_key: a key the target does not take. The project's own keys (wipe_tower_x / wipe_tower_y, flush_volumes_matrix, flush_multiplier, filament_map*, curr_bed_type) are set with project_set_settings, and refused here with code project_key.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "max_z": {
+     "description": "Target height_range: the range's top, mm.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "min_z": {
+     "description": "Target height_range: the range's bottom, mm.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "object": {
+     "description": "Object index from object_list, for target object, part and height_range; default the one object selected in Prepare.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "part": {
+     "description": "Target part: the part's index in the object (settings_get target object lists them).",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "scope": {
+     "description": "Which preset; default process.",
+     "enum": [
+      "printer",
+      "process",
+      "filament"
+     ],
+     "type": "string"
+    },
+    "target": {
+     "description": "Where they apply: global (default), the selected preset of `scope`; object, part or height_range, the settings an object, one of its parts or modifiers, or one of its height ranges carries itself (process settings, and extruder: its filament).",
+     "enum": [
+      "global",
+      "object",
+      "part",
+      "height_range"
+     ],
+     "type": "string"
+    },
+    "values": {
+     "description": "Setting name to value; null removes an object's override.",
+     "maxProperties": 100,
+     "minProperties": 1,
+     "type": "object"
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "type": "object"
+  },
+  "name": "settings_set",
+  "title": "Change settings"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The Process panel of the sidebar: `region` (global, the process preset; objects, the settings of what the object list has selected), `shown` (the settings tab on screen: process, object, part, height_range or plate; null when Objects has nothing selected), `page` (the page picked in its page list) and `tabs`: each tab's list of pages, whether it is open or closed (index, `title` as settings_page_select takes it, `label` as the page list shows it), the page picked, whether it is shown and, for the object tabs, `has_target` (it holds an object's, part's or range's settings). It only reads; widget_list then reads the rows of the page on screen.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "description": "Only this settings tab.",
+     "enum": [
+      "process",
+      "object",
+      "part",
+      "height_range",
+      "plate"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "settings_list_pages",
+  "title": "List settings pages"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Show a page of the Process panel, as clicks do: `region` turns its Global / Objects switch; `object` (index in object_list) selects that object's row in the object list, with `part` (its index in the object; an object of one part has no part rows) a part's or modifier's row, or with `min_z` and `max_z` a height range's row; `page` then picks a page of the page list by its title or label, any case (Quality, Strength, Speed, Support, Multimaterial, Others, Filament, ...). An object row turns the switch to Objects unless `region` says otherwise. Nothing changes a setting. The page draws a moment later: read it with settings_list_pages and widget_list. Refused: no_such_page (the reply lists the pages), not_shown (Objects with nothing selected has no page to pick). The sidebar shows on Prepare and Preview; from another tab this shows Prepare.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "max_z": {
+     "description": "With object and min_z: the range's top, mm.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "min_z": {
+     "description": "With object and max_z: select this height range's row.",
+     "minimum": 0,
+     "type": "number"
+    },
+    "object": {
+     "description": "Select this object's row (index in object_list).",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "page": {
+     "description": "The page to pick, by title or label.",
+     "type": "string"
+    },
+    "part": {
+     "description": "With object: select this part's row (index in the object).",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "region": {
+     "description": "The Global / Objects switch.",
+     "enum": [
+      "global",
+      "objects"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "settings_page_select",
+  "title": "Show a settings page"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read the project's own settings from its project_config (what a saved 3MF's project_settings.config holds):\n- Per-plate prime tower: wipe_tower_x / wipe_tower_y (mm from the plate's front left corner). `values` holds the current plate's, `per_plate` every plate's.\n- Project-wide flush / filament map: flush_volumes_matrix, flush_multiplier, filament_map, filament_map_2, filament_volume_map, filament_nozzle_map, filament_map_mode. Values are text in the form a project file has them (a matrix or map is a comma-separated list).\n- curr_bed_type: the plate type (\"Textured PEI Plate\") the sidebar's Bed type shows. `bed_type` has it as `project`, `plate_own` (the type `plate` has of its own; null: it follows the project), `plate_uses`, and the types to choose from for each (`project_choices`, `plate_choices`; empty when the printer has one type).\n`plate_filament_map`: the filament_map and filament_map_mode of `plate` itself; Manual with a map wins over the project's, Auto For Flush (map null) means it has none of its own.\n`keys` limits them; without it every key above is returned. A key that is not one of these goes to `unknown`.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "keys": {
+     "description": "Project keys to read; default the tower and flush/filament-map keys.",
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 30,
+     "type": "array"
+    },
+    "plate": {
+     "description": "Plate index from plate_list; default the current plate.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "project_get_settings",
+  "title": "Read the project's settings"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Change the project's own settings (one undo step). `values` may mix:\n- wipe_tower_x / wipe_tower_y: mm from the plate's front left corner (a number for `plate`, default the current plate, or {index, value} for another plate). Selects that plate, shows Prepare, stores the position and redraws; the 3D view keeps the tower on the plate, so a position past the edge is moved back (`moved`).\n- flush_volumes_matrix, flush_multiplier, filament_map, filament_map_2, filament_volume_map, filament_nozzle_map, filament_map_mode: text as a project file holds them, or a number / list. Written into project_config (same place as Flushing volumes / filament map UI). Checked first, refused with invalid_value: the matrix is filaments x filaments values (or one such block per extruder), each 0..20000 mm3, the diagonal (a filament into itself) at most 0.5; flush_multiplier 0..3; filament_map an extruder 1..n per filament; the other maps a whole number 0..64 per filament (a map may be shorter than the filament list, as the app's own often is). A plate with its own (manual) filament map keeps it: after filament_map the reply lists them in `plates_with_own_filament_map`.\n- With `plate`, filament_map and filament_map_mode are that plate's own, not the project's: a map (one extruder per filament; the mode becomes Manual), or mode \"Auto For Flush\" to take it away again. Manual without a map keeps the plate's, and is refused when it has none. `level` in the reply says plate or project. The next slice asks about a changed arrangement (plate_slice no_dialog does not).\n- curr_bed_type, alone in its call: the plate type by its name in a project file (project_get_settings lists the choices). Without `plate` it is picked in the sidebar's Bed type list, as a person does: the project's, and no undo step, as in the app. With `plate` that plate is selected and gets a type of its own, as its Plate Settings does (one undo step); null or \"Default Plate\" makes it follow the project again. Refused with one_bed_type on a printer without a choice.\nAll values are checked before any is applied: a refusal, or values that are there already (`changed` false), takes no undo step. Refused: unknown_key (another key; presets' settings change with settings_set), invalid_value, locked (a locked plate when moving the tower), slicing. A slice made earlier is no longer current.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "plate": {
+     "description": "Plate index from plate_list; default the current plate.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "values": {
+     "description": "wipe_tower_x/y (mm or {index,value}) and/or flush/filament-map project keys; or curr_bed_type alone.",
+     "maxProperties": 20,
+     "minProperties": 1,
+     "type": "object"
+    }
+   },
+   "required": [
+    "values"
+   ],
+   "type": "object"
+  },
+  "name": "project_set_settings",
+  "title": "Change the project's settings"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Opens the Device tab's Skip objects window on a sample plate instead of a printer, so it can be read, clicked and pictured without a printer that is printing. Nothing goes to a printer or the network: the window's title says \"Skip objects (sample)\", and a skip marks the objects skipped in this window's own sample (after about a second, with the same confirm, the select-all refusal and the status texts as a printer's). The plate: eight objects on a 256 x 256 mm bed, one skipped already, one with no outline (a dot), a small one inside a bigger one's outline, two copies of one object, a long name and a name that is not ASCII. `printer_type`: moonraker (default: Klipper's ids such as RING_ID_2_COPY_0, and one object marked Printing now) or bambu (Bambu's numeric ids, no object printing now). `state`: printing (default), not_printing (the objects listed, nothing can be skipped) or labels_off (the route's refusal: sliced without object labels). The window is modal and opens right after the reply (`queued: true`): follow with `app_wait {for:\"dialog\"}`, then `widget_list {target:\"dialog\"}` (the list's check boxes, Refresh, Skip selected and Close), `widget_click` on a check box and on Skip selected, `dialog_answer {button:\"Skip\"}` for the confirm, `window_screenshot {target:\"dialog\"}`, and `dialog_answer {button:\"close\"}` to close it. The reply lists the sample's `objects` (id, name, skipped, current); in widget_list each object's check box is named by its id. Refused while a modal dialog is open or another call holds the project, like any change. A new call makes a new sample.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "printer_type": {
+     "description": "Which printer's sample; default moonraker",
+     "enum": [
+      "moonraker",
+      "bambu"
+     ],
+     "type": "string"
+    },
+    "state": {
+     "description": "What the sample printer is doing; default printing",
+     "enum": [
+      "printing",
+      "not_printing",
+      "labels_off"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "skip_objects_sample",
+  "title": "Open the Skip objects window with a sample"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Puts a pretend Bambu printer in the Device tab and selects it, so its AMS panel, slot dialog and controls can be opened, read and pictured without a printer. `sample`: x1c (made up: one AMS, an external spool), a1 (made up: an AMS lite, a bed that moves front to back, one fan), h2d (made up: an AMS 2 Pro, an AMS and an AMS HT over two extruders) or h3c (an AMS 3H with nine slots and the nozzle rack, from a real report with every serial and name replaced). It takes the place of an earlier one and empties the list of commands. It has no connection of any kind: what the app would send it is refused and listed in `commands` (would_have_sent, count, detail), camera and storage are refused, and nothing about it is saved. The Device tab comes to the front if a Bambu printer preset is selected (vendor_list, preset_add_system, preset_select); without one `device_page` is false and only the sidebar has it. Then `widget_list {query:\"ams_slot\"}` lists the slots, `{query:\"ams_slot_edit\"}` their pencils (a click opens the slot's dialog: `app_wait {for:\"dialog\"}`, `widget_list {target:\"dialog\"}`) and `{query:\"ams_unit\"}` the pages of a two-extruder or AMS 3H panel. widget_click works the page's controls while it is selected, and only then (`not_pretend_printer`): `device_speed` and `device_fan` open a popup (`widget_list {target:\"popup\"}`: `step`, one step towards the one clicked and only while the printer prints; `fan_switch`, `fan_minus`, `fan_plus`, which work from the page's next update on), `device_lamp` switches, `device_axis` moves, as do the buttons named z_up_10 ... extruder_down; an axis that is not at home then asks to go home first. The camera's own buttons are not listed. The Prepare tab's plate arrangement leaves a pretend printer out.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "sample": {
+     "description": "Which printer",
+     "enum": [
+      "x1c",
+      "a1",
+      "h2d",
+      "h3c"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "sample"
+   ],
+   "type": "object"
+  },
+  "name": "pretend_printer_load",
+  "title": "Load a pretend Bambu printer"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Has the pretend printer report again, as if a push_status had arrived. `report` is {\"print\": {...}} with the fields that changed; the rest stays as last reported. Lists whose entries have an \"id\" (print.ams.ams, a unit's tray, print.vir_slot) are changed entry by entry, so one slot is {\"print\":{\"ams\":{\"ams\":[{\"id\":\"0\",\"tray\":[{\"id\":\"2\",\"tray_type\":\"PLA\",\"tray_info_idx\":\"GFA00\",\"tray_color\":\"00AE42FF\"}]}]}}}. Which slots hold a spool is print.ams.tray_exist_bits (hex, four bits per AMS). print.fun \"20000000\" turns Developer Mode off, \"0\" on. Only status reports are taken, up to 256 KB; addresses and links are taken out and named in `dropped`. The Device tab follows within a second. Works while a dialog is open too, as a printer's report does (not while a menu or a file picker waits). Replies as pretend_printer_state.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "report": {
+     "description": "{\"print\": {the fields that changed}}",
+     "type": "object"
+    }
+   },
+   "required": [
+    "report"
+   ],
+   "type": "object"
+  },
+  "name": "pretend_printer_report",
+  "title": "Send a report from the pretend printer"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The pretend printer as the app understood its reports (selected, extruders, AMS units with their slots, external spools) and `commands`: what the app would have sent to it since it was loaded, the latest first, one entry per kind with its count and the harmless fields of the latest (slot, colour, temperatures, a G-code line), and `recent`: the last 20 one by one, since moves, fans and heating all go out as print/gcode_line. Some come from the app itself, such as pushing/pushall; `secured` marks one a printer without Developer Mode drops. Works while a dialog is open.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "pretend_printer_state",
+  "title": "Read the pretend printer"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Takes the pretend printer out of the Device tab and the sidebar. The list of commands stays readable until the next load. Refused while a dialog is open: close it first.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "pretend_printer_remove",
+  "title": "Remove the pretend printer"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Whether this copy has a phone hub of its own, and if not why. Normally a test copy has none and only shows the hub of the main install, so the Work List is read-only. `edge_mcp.py start --private-hub`, on a data folder that does not exist yet, gives it one: inside this process, on 127.0.0.1 and ports the system picks, its files in the scratch data folder, ended with the copy. Then the Work List tab (view_set {user_mode:\"develop\"}) and its add, move, remove, pause and plate buttons work as in the main install. It has no phone link, cameras, notifications or remote access and never sends a job: starting one stays refused.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "private_hub_state",
+  "title": "Read the private phone hub"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "The made-up printers the private hub shows beside this copy's own, all of them: each call replaces the last, [] takes them away. They are lanes of the Work List tab and targets for its jobs; a job needs a printer of the model it was sliced for. Each is {name, model (as in the printer preset, \"Snapmaker U1\"), kind: snapmaker (default), bambu or printhost, state: idle (default), preparing, printing, paused, finished, failed, cancelled or unknown, online, age_s (seconds since it last reported; an old report makes it stale), job, error, host_type (printhost: moonraker), nozzles [0.4]}. Replies as private_hub_state, with their ids (sm:TEST-1, TEST0002, ph:TEST-3, by place in the list). They have no address: nothing can be sent to them.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "printers": {
+     "description": "Every made-up printer",
+     "items": {
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "printers"
+   ],
+   "type": "object"
+  },
+  "name": "private_hub_printers",
+  "title": "Give the private phone hub made-up printers"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "One request to the private hub, over its own listener. side \"phone\": as the phone app sends it, `path` being what follows the phone link: /summary, /state, /events, /api/instances, and /i/<pid>/api/... for this copy's window (pid from private_hub_state; for example POST /i/<pid>/api/plates/add, whose new plate then shows in plate_list). side \"control\": as the app's own pages send it: /hub/worklist, POST /hub/worklist/jobs, /hub/worklist/jobs/<id>/move, /hub/worklist/pause, /hub/worklist/printers/<id>/plate_clear, /hub/printers, /hub/events. A Work List change names the list's `rev`. The link's token is added for you and never shown. Replies {status, body}. Cameras, pairing, notifications, sending, uploads and quitting are refused (not_in_private_hub).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "description": "The JSON body of a POST",
+     "type": "object"
+    },
+    "method": {
+     "description": "GET by default",
+     "enum": [
+      "GET",
+      "POST"
+     ],
+     "type": "string"
+    },
+    "path": {
+     "description": "The path, with its query",
+     "type": "string"
+    },
+    "side": {
+     "description": "Which of the hub's two listeners",
+     "enum": [
+      "phone",
+      "control"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "side",
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "private_hub_request",
+  "title": "Send the private phone hub a request"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The web views the app has open now: `view` (for web_read), the `window` it is in, whether it is `shown`, and `readable` with its `page` (home/index.html, guide/21/index.html, orca/stream_center.html ...). A view that is not readable says why (`code`, `reason`) and never its address: foreign_page (another site, a printer's own page, a page another process such as the hub serves), login_page, canvas_page (the bundled Flutter pages, the U1's Device tab among them, are drawn on a canvas) or empty_page.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "web_list",
+  "title": "List the web pages"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Reads one of the app's own web pages as text, one element per line: `[ref] role \"name\" #id = \"value\" tip \"tooltip\" (states)`, indented by nesting: buttons, links, fields, selects with their rows, checkboxes, tabs, anything that takes a click (role clickable), and the text between. Only what the page shows is listed; \"scrolled out\" marks what lies outside the window. It only reads. A secret is never listed: a field for a password, an access code, a token or a key says (secret) and no value, and addresses, tokens and serial numbers in the text are [masked]. A frame is named, never read. `query` keeps the lines that contain it; `under` reads below one element. The reply's `revision` is for web_wait. `script_boxes`: what the page asked by confirm(), alert() or prompt(); each was cancelled at once.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "max_nodes": {
+     "description": "Most elements to list; default 300, max 1000",
+     "type": "integer"
+    },
+    "query": {
+     "description": "Keep only lines that contain this text",
+     "type": "string"
+    },
+    "under": {
+     "description": "Read only below this element's ref",
+     "type": "string"
+    },
+    "view": {
+     "description": "The page's view from web_list, for example p3; default the one page on screen",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "web_read",
+  "title": "Read a web page"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Clicks one element of one of the app's own web pages by its `ref` from web_read. It is scrolled into view first; the page's own click handlers run, inside the app: no pointer moves and no key is sent. Queued: it runs right after the reply, because it may open a dialog or another page; follow with web_wait, web_read or app_state (a picture taken in the same moment can still show the page as it was). What a click starts is held to the test copy's limits as everything else is: nothing is sent, printed, downloaded or opened outside the app. Refused: a stale ref, an element that is disabled, not shown or covered by something else on the page (`covered`), a file field, a page that is not on screen, and, while a modal dialog is open, every page outside it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "ref": {
+     "description": "The element's ref from web_read, for example p3.7.12",
+     "type": "string"
+    }
+   },
+   "required": [
+    "ref"
+   ],
+   "type": "object"
+  },
+  "name": "web_click",
+  "title": "Click in a web page"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Gives a field of one of the app's own web pages a value by its `ref` from web_read, as an edit by hand does: the page's input and change handlers run. `value`: a string or a number for a text field, a row's label or its index from 0 for a select, true or false for a checkbox, a switch or a radio button. `enter` presses Enter in the field before it is left (the page alone sees the key). Queued as web_click is; `changed: false` when it is so already. Refused as web_click refuses, and: a field that holds a secret (`secret_field`), a read-only field, a value the field cannot take.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "enter": {
+     "description": "Press Enter in the field too; default false",
+     "type": "boolean"
+    },
+    "ref": {
+     "description": "The element's ref from web_read, for example p3.7.12",
+     "type": "string"
+    },
+    "value": {
+     "description": "The text, the number, true or false, or a row's label or index",
+     "type": [
+      "string",
+      "number",
+      "boolean"
+     ]
+    }
+   },
+   "required": [
+    "ref",
+    "value"
+   ],
+   "type": "object"
+  },
+  "name": "web_set",
+  "title": "Set a field in a web page"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Scrolls one of the app's own web pages until the element `ref` (from web_read) is in view, so a picture shows it and a list that fills as it is scrolled goes on. Refused as web_click refuses a page.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "ref": {
+     "description": "The element's ref from web_read, for example p3.7.12",
+     "type": "string"
+    }
+   },
+   "required": [
+    "ref"
+   ],
+   "type": "object"
+  },
+  "name": "web_scroll",
+  "title": "Scroll a web page"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Waits until one of the app's own web pages has changed or `timeout_s` passes. `for`: change (default: anything changed, or another page was loaded, since the `revision` given in `since`; without `since`, from now on), text / no_text (a line of web_read contains `text`, or none does; masked text never matches) or loaded. Without `view` it also waits for a page to come on screen, for example after a tab was clicked. Reply: `satisfied`, `waited_ms`, `revision`. On timeout `satisfied` is false: read the page, or call again.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "for": {
+     "description": "What to wait for; default change, or text when `text` is given",
+     "enum": [
+      "change",
+      "text",
+      "no_text",
+      "loaded"
+     ],
+     "type": "string"
+    },
+    "since": {
+     "description": "The `revision` of an earlier reply, for change",
+     "type": "string"
+    },
+    "text": {
+     "description": "The text, for text and no_text",
+     "type": "string"
+    },
+    "timeout_s": {
+     "description": "Default 10.",
+     "maximum": 50,
+     "minimum": 0,
+     "type": "number"
+    },
+    "view": {
+     "description": "The page's view from web_list, for example p3; default the one page on screen",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "web_wait",
+  "title": "Wait for a web page"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "The popup menu that is open: one a click opened (a filament row's \"...\" menu with \"Print on\", a nozzle tile's), a right-click (widget_click {button:\"right\"} on a project tile or a preset list, canvas_click {button:\"right\"} in the 3D view) or a button of the app. In a test copy a menu is never drawn: it waits, and the app with it, until menu_choose picks an entry or dismisses it. `entries`, in order: path (\"Print on>T2\", what menu_choose takes), label, kind (item, or menu for a submenu, which comes before its entries), enabled, depth, checked for a check or radio entry, help. `menu` is its id, `opened_by` the window it belongs to. A menu asked for a moment ago is waited for, up to 1 s. Fails with no_menu when none is open. The main menus are in widget_list.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  },
+  "name": "menu_list",
+  "title": "Read the open popup menu"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Picks one entry of the open popup menu by its `path` from menu_list, or dismisses the menu with `dismiss: true`. The entry's own event goes to the app's handler, as after a person's click; a check entry turns. Labels match without regard to case and a trailing \"...\". The pick runs right after the reply and may open a dialog, a file picker or another menu: follow with app_state. `menu` (the id menu_list gave) makes the call fail unless that menu is still the open one. Refused: no_menu, no_such_entry, disabled, invalid_argument for a submenu (pick one of its entries), and a menu under a dialog that opened since (dialog_open). What an entry leads to stays under the test copy's cuts: no send, print, sign-in, browser or other program.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "dismiss": {
+     "description": "Close the menu without picking; default false",
+     "type": "boolean"
+    },
+    "menu": {
+     "description": "The menu's id from menu_list",
+     "type": "integer"
+    },
+    "path": {
+     "description": "The entry's path from menu_list, for example \"Print on>T2\"",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "menu_choose",
+  "title": "Pick from the open popup menu"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Reads what a pointer would find in the 3D view on screen (Prepare, Preview or Assemble): its size in pixels, the open tool and its handles with their pixels (move and rotate: x, y, z; scale: +x, -x, +x+y ...; other tools: numbers) and whether each can be reached, the ImGui panels over the scene, the selection, and with `at` what is under one place: a panel's control, a toolbar button, a handle, a part with the surface point and its outward normal, a plate or one of its buttons, or nothing. `toolbars` lists the canvas toolbars' buttons with their pixels. A panel's controls and their places are in widget_list, in the same pixels. It only reads. view_set {gizmo} opens and closes a tool.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "at": {
+     "additionalProperties": false,
+     "description": "A place in the 3D view, one of: {x, y} canvas pixels as in window_screenshot {target:\"canvas\"}; {object, position:[x,y,z]} the point of the object's surface nearest to it, at most 1 mm away (`space` world, the default, or object); {object, direction} the outermost surface point that way from its middle: top, bottom, front, rear, left, right or [x,y,z]; {handle} a handle of the open tool from canvas_state, with offset:[dx,dy,dz] in mm beside it, or, for a ring of the rotate tool, turn: degrees (reach: distance from the ring's middle in ring radii); {position:[x,y,z]} a point of the scene, whatever is there. `part` (as in paint_facets) and `instance` narrow an object.",
+     "properties": {
+      "direction": {
+       "description": "top, bottom, front, rear, left, right or [x, y, z]",
+       "type": [
+        "string",
+        "array"
+       ]
+      },
+      "handle": {
+       "description": "A handle's name from canvas_state",
+       "type": "string"
+      },
+      "instance": {
+       "description": "Instance index; default 0",
+       "type": "integer"
+      },
+      "object": {
+       "description": "Object index from object_list",
+       "type": "integer"
+      },
+      "offset": {
+       "description": "[dx, dy, dz] in mm from the handle, world axes",
+       "items": {
+        "type": "number"
+       },
+       "maxItems": 3,
+       "minItems": 3,
+       "type": "array"
+      },
+      "part": {
+       "description": "Part index in the object",
+       "type": "integer"
+      },
+      "position": {
+       "description": "[x, y, z] in mm",
+       "items": {
+        "type": "number"
+       },
+       "maxItems": 3,
+       "minItems": 3,
+       "type": "array"
+      },
+      "reach": {
+       "description": "With turn: distance from the ring's middle in ring radii (0.5: 45 degree steps, 1.05: 5 degree steps, 1.15 the handle's own and no steps, the default)",
+       "type": "number"
+      },
+      "space": {
+       "description": "What position is measured in; default world",
+       "enum": [
+        "world",
+        "object"
+       ],
+       "type": "string"
+      },
+      "turn": {
+       "description": "Degrees about the ring's axis, counter-clockwise seen against it",
+       "type": "number"
+      },
+      "x": {
+       "description": "Pixels from the left",
+       "type": "number"
+      },
+      "y": {
+       "description": "Pixels from the top",
+       "type": "number"
+      }
+     },
+     "type": "object"
+    },
+    "toolbars": {
+     "description": "List the toolbar buttons too",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "canvas_state",
+  "title": "Read the 3D view"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Clicks in the 3D view as a hand would, for a test copy: the panels, the toolbars, the open tool and the scene take it in their usual order. A plain click selects, `ctrl` adds to the selection, a click on empty space clears it; in a painting tool a click dabs. `button` none only moves the pointer there (hover) and, without `at`, out of the view. `button` wheel turns the wheel there by `notches` (1 away from the hand: zooms in; -1 towards it; `ctrl`, `shift` and `alt` as a tool uses them): the camera zooms, a tool changes its brush, Preview's layer and move sliders move (`sliders` in `changes`), a panel scrolls. The reply comes once the view has taken everything and is drawn again (`settled`; an airbrush stroke and a job a button started, like arrange, are waited for, at most 20 s): `landed_on` what the press met, `changes` what is different (moved: offset, rotation in degrees and scale before and after; painted: per state triangle_count, area and box; selection; camera; tool), `undo` the steps added. Refused before anything is sent: `outside_view`, `hidden` (with covered_by), `under_panel`, `not_on_surface` (with the nearest point), `no_such_handle`, `slicing`, `not_shown`. A right-click opens the view's menu: `menu` names it, menu_list reads it and menu_choose answers it. No real pointer moves and no real key is pressed.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "alt": {
+     "description": "Hold Alt",
+     "type": "boolean"
+    },
+    "at": {
+     "additionalProperties": false,
+     "description": "A place in the 3D view, one of: {x, y} canvas pixels as in window_screenshot {target:\"canvas\"}; {object, position:[x,y,z]} the point of the object's surface nearest to it, at most 1 mm away (`space` world, the default, or object); {object, direction} the outermost surface point that way from its middle: top, bottom, front, rear, left, right or [x,y,z]; {handle} a handle of the open tool from canvas_state, with offset:[dx,dy,dz] in mm beside it, or, for a ring of the rotate tool, turn: degrees (reach: distance from the ring's middle in ring radii); {position:[x,y,z]} a point of the scene, whatever is there. `part` (as in paint_facets) and `instance` narrow an object.",
+     "properties": {
+      "direction": {
+       "description": "top, bottom, front, rear, left, right or [x, y, z]",
+       "type": [
+        "string",
+        "array"
+       ]
+      },
+      "handle": {
+       "description": "A handle's name from canvas_state",
+       "type": "string"
+      },
+      "instance": {
+       "description": "Instance index; default 0",
+       "type": "integer"
+      },
+      "object": {
+       "description": "Object index from object_list",
+       "type": "integer"
+      },
+      "offset": {
+       "description": "[dx, dy, dz] in mm from the handle, world axes",
+       "items": {
+        "type": "number"
+       },
+       "maxItems": 3,
+       "minItems": 3,
+       "type": "array"
+      },
+      "part": {
+       "description": "Part index in the object",
+       "type": "integer"
+      },
+      "position": {
+       "description": "[x, y, z] in mm",
+       "items": {
+        "type": "number"
+       },
+       "maxItems": 3,
+       "minItems": 3,
+       "type": "array"
+      },
+      "reach": {
+       "description": "With turn: distance from the ring's middle in ring radii (0.5: 45 degree steps, 1.05: 5 degree steps, 1.15 the handle's own and no steps, the default)",
+       "type": "number"
+      },
+      "space": {
+       "description": "What position is measured in; default world",
+       "enum": [
+        "world",
+        "object"
+       ],
+       "type": "string"
+      },
+      "turn": {
+       "description": "Degrees about the ring's axis, counter-clockwise seen against it",
+       "type": "number"
+      },
+      "x": {
+       "description": "Pixels from the left",
+       "type": "number"
+      },
+      "y": {
+       "description": "Pixels from the top",
+       "type": "number"
+      }
+     },
+     "type": "object"
+    },
+    "button": {
+     "description": "Default left",
+     "enum": [
+      "left",
+      "right",
+      "middle",
+      "none",
+      "wheel"
+     ],
+     "type": "string"
+    },
+    "ctrl": {
+     "description": "Hold Ctrl",
+     "type": "boolean"
+    },
+    "double": {
+     "description": "Double click",
+     "type": "boolean"
+    },
+    "hold_ms": {
+     "description": "Keep the button down this long, 0 to 10000",
+     "type": "integer"
+    },
+    "notches": {
+     "description": "Needed with button wheel: 1 to 50 away from the hand, -1 to -50 towards it",
+     "type": "integer"
+    },
+    "shift": {
+     "description": "Hold Shift",
+     "type": "boolean"
+    },
+    "trace": {
+     "description": "Also reply what the view held after each event",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "canvas_click",
+  "title": "Click in the 3D view"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Presses a mouse button at the first place of `path`, moves through the others and lets go at the last, in the 3D view of a test copy: a tool's handle ([{handle:\"x\"}, {handle:\"x\", offset:[20,0,0]}]; `shift` snaps as by hand), a brush stroke over an object's surface, a part, a rectangle (`shift` on empty space), or the camera (right and middle button). An axis handle follows the pointer exactly only when the camera looks square at its axis (view_set {camera:\"top\"} for x and y). The reply comes once the view has taken everything and is drawn again (`settled`; an airbrush stroke and a job a button started, like arrange, are waited for, at most 20 s): `landed_on` what the press met, `changes` what is different (moved: offset, rotation in degrees and scale before and after; painted: per state triangle_count, area and box; selection; camera; tool), `undo` the steps added. Refused before anything is sent: `outside_view`, `hidden` (with covered_by), `under_panel`, `not_on_surface` (with the nearest point), `no_such_handle`, `slicing`, `not_shown`. A right-click opens the view's menu: `menu` names it, menu_list reads it and menu_choose answers it. No real pointer moves and no real key is pressed. Every surface place of the path must be in view; path_index says which was not.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "alt": {
+     "description": "Hold Alt",
+     "type": "boolean"
+    },
+    "button": {
+     "description": "Default left",
+     "enum": [
+      "left",
+      "right",
+      "middle"
+     ],
+     "type": "string"
+    },
+    "ctrl": {
+     "description": "Hold Ctrl",
+     "type": "boolean"
+    },
+    "hold_ms": {
+     "description": "Keep the button down this long at the end, 0 to 10000",
+     "type": "integer"
+    },
+    "path": {
+     "description": "A place in the 3D view, one of: {x, y} canvas pixels as in window_screenshot {target:\"canvas\"}; {object, position:[x,y,z]} the point of the object's surface nearest to it, at most 1 mm away (`space` world, the default, or object); {object, direction} the outermost surface point that way from its middle: top, bottom, front, rear, left, right or [x,y,z]; {handle} a handle of the open tool from canvas_state, with offset:[dx,dy,dz] in mm beside it, or, for a ring of the rotate tool, turn: degrees (reach: distance from the ring's middle in ring radii); {position:[x,y,z]} a point of the scene, whatever is there. `part` (as in paint_facets) and `instance` narrow an object.",
+     "items": {
+      "additionalProperties": false,
+      "description": "A place",
+      "properties": {
+       "direction": {
+        "description": "top, bottom, front, rear, left, right or [x, y, z]",
+        "type": [
+         "string",
+         "array"
+        ]
+       },
+       "handle": {
+        "description": "A handle's name from canvas_state",
+        "type": "string"
+       },
+       "instance": {
+        "description": "Instance index; default 0",
+        "type": "integer"
+       },
+       "object": {
+        "description": "Object index from object_list",
+        "type": "integer"
+       },
+       "offset": {
+        "description": "[dx, dy, dz] in mm from the handle, world axes",
+        "items": {
+         "type": "number"
+        },
+        "maxItems": 3,
+        "minItems": 3,
+        "type": "array"
+       },
+       "part": {
+        "description": "Part index in the object",
+        "type": "integer"
+       },
+       "position": {
+        "description": "[x, y, z] in mm",
+        "items": {
+         "type": "number"
+        },
+        "maxItems": 3,
+        "minItems": 3,
+        "type": "array"
+       },
+       "reach": {
+        "description": "With turn: distance from the ring's middle in ring radii (0.5: 45 degree steps, 1.05: 5 degree steps, 1.15 the handle's own and no steps, the default)",
+        "type": "number"
+       },
+       "space": {
+        "description": "What position is measured in; default world",
+        "enum": [
+         "world",
+         "object"
+        ],
+        "type": "string"
+       },
+       "turn": {
+        "description": "Degrees about the ring's axis, counter-clockwise seen against it",
+        "type": "number"
+       },
+       "x": {
+        "description": "Pixels from the left",
+        "type": "number"
+       },
+       "y": {
+        "description": "Pixels from the top",
+        "type": "number"
+       }
+      },
+      "type": "object"
+     },
+     "maxItems": 200,
+     "minItems": 2,
+     "type": "array"
+    },
+    "shift": {
+     "description": "Hold Shift",
+     "type": "boolean"
+    },
+    "step_ms": {
+     "description": "Wait before each move, 0 to 1000; an airbrush sprays by time; the whole drag takes at most 60 s",
+     "type": "integer"
+    },
+    "steps": {
+     "description": "Mouse moves between two places, 1 to 200; default 12",
+     "type": "integer"
+    },
+    "trace": {
+     "description": "Also reply what the view held after each event",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "canvas_drag",
+  "title": "Drag in the 3D view"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Presses a key in the 3D view of a test copy as if it had the keyboard: a panel's text field that is being edited, the open tool and the view take it in their usual order. `key`: a character, or enter, escape, tab, space, backspace, delete, left, right, up, down, home, end, pageup, pagedown; `shift`, `ctrl` and `alt` are held with it. Arrows move the selection 10 mm (`shift` 1 mm), pageup and pagedown turn it, delete, ctrl+a, c, x, v, z, y, d, k edit, ctrl+0 to 7 pick a view, a letter opens its tool, a digit sets the filament, tab goes to Preview (which slices the plate) and back; in Preview the arrows move the layers and moves shown. `repeat` holds it down for that many presses and one release (one undo step). `key` shift, ctrl or alt with `action` down stays held for the canvas commands after it until `action` up (canvas_state shows `held`). The reply comes once the view has taken everything and is drawn again (`settled`; an airbrush stroke and a job a button started, like arrange, are waited for, at most 20 s): `landed_on` what the press met, `changes` what is different (moved: offset, rotation in degrees and scale before and after; painted: per state triangle_count, area and box; selection; camera; tool), `undo` the steps added. Refused with `refused_shortcut`: the shortcuts of the window and the system (ctrl+g, ctrl+shift+g, ctrl+r, ctrl+s, function keys, alt+letter ...), which this view never sees; with `clipboard`: ctrl+c, x, v while a panel's text field is edited. No real key is pressed.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "description": "down and up hold and let go of key shift, ctrl or alt; default press",
+     "enum": [
+      "press",
+      "down",
+      "up"
+     ],
+     "type": "string"
+    },
+    "alt": {
+     "description": "Hold Alt",
+     "type": "boolean"
+    },
+    "ctrl": {
+     "description": "Hold Ctrl",
+     "type": "boolean"
+    },
+    "key": {
+     "description": "The key, for example delete, left, z",
+     "type": "string"
+    },
+    "repeat": {
+     "description": "Presses before the release, 1 to 50; default 1",
+     "type": "integer"
+    },
+    "shift": {
+     "description": "Hold Shift",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "type": "object"
+  },
+  "name": "canvas_key",
+  "title": "Press a key in the 3D view"
+ }
+]
