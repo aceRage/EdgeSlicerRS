@@ -12,6 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// Which address the system's browser is handed.
+pub use edge_devices::web::web_page;
+
 // ---------------------------------------------------------------------
 // Bambu Connect (BambuConnect.cpp)
 // ---------------------------------------------------------------------
@@ -60,19 +63,6 @@ pub fn connect_url(path: &str, name: &str) -> String {
 pub fn is_connect_url(url: &str) -> bool {
     url.starts_with("bambu-connect://import-file?path=")
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-/// A web page for the system's browser: a plain `https` address, as it is
-/// written out; None for any other, which is not opened.
-pub fn web_page(address: &str) -> Option<String> {
-    let url = url::Url::parse(address).ok()?;
-    let plain = url.scheme() == "https"
-        && url.host_str().is_some()
-        && url.username().is_empty()
-        && url.password().is_none();
-    let written = url.to_string();
-    let clean = !written.chars().any(|c| c.is_whitespace() || c.is_control());
-    (plain && clean && written.len() <= 16 * 1024).then_some(written)
 }
 
 fn ends_with_ignoring_case(text: &str, suffix: &str) -> bool {

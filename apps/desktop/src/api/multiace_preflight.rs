@@ -23,13 +23,13 @@ use serde_json::{Value, json};
 use super::multiace_device::filled;
 use super::multiace_sync::{left_out, place};
 use super::print_history::{Sending, Way};
-use super::print_host::{file_filaments, has_virtual_tools};
+use super::print_host::{apply_sliced_nozzles, file_filaments, has_virtual_tools};
 use super::spoolman::Used;
 use super::{Session, i18n, i18n::tr, lock, needed};
 use crate::hosts::multiace::loadout::{self, Feed, HEADS, Loadout, slot_of};
 use crate::hosts::multiace::preflight::{self, Job, Report, Start, Target};
 use crate::hosts::multiace::{self, PAGE};
-use crate::hosts::snapmaker::{FileFilament, apply_sliced_nozzles};
+use crate::hosts::snapmaker::FileFilament;
 use crate::hosts::{self, Http, Progress};
 
 /// The calls answered here.
