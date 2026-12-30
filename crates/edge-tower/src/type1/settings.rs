@@ -9,6 +9,8 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings as Config};
 use edge_gcode::FlowTable;
 
+use crate::interface::Interfaces;
+
 /// The tower's lines are this many nozzle diameters wide
 /// (WipeTower.hpp `Width_To_Nozzle_Ratio`).
 pub(crate) const WIDTH_TO_NOZZLE: f32 = 1.25;
@@ -219,12 +221,15 @@ pub struct Settings {
     /// How fast each extruder's nozzle cools, in °C a second
     /// (`hotend_cooling_rate`).
     pub cooling_rates: Vec<f32>,
-    /// Any of Edge's own tower interface options is on
-    /// (`wipe_tower_interface_temp`, `wipe_tower_interface_run_in` with the
-    /// wall gap, `wipe_tower_interface_extra_prime`;
-    /// WipeTowerInterface.cpp `Settings::from_config`). Bambu's switch
-    /// turns them off where it acts.
-    pub edge_interface: bool,
+    /// Edge's own tower interface options (`wipe_tower_interface_temp`,
+    /// `wipe_tower_interface_run_in` with the wall gap,
+    /// `wipe_tower_interface_extra_prime`; WipeTowerInterface.cpp
+    /// `Settings::from_config`). Bambu's switch turns them off where it acts.
+    pub interfaces: Interfaces,
+    /// The run-in is for changes onto another nozzle instead
+    /// (`wipe_tower_run_in_trigger`, `m_entry_run_in`), with Bambu's switch
+    /// on too.
+    pub entry_run_in: bool,
     /// A Bambu Lab printer (`printer_model`, or failing that the preset's
     /// name; Print.cpp `is_BBL_printer`). Another printer set to this tower
     /// (`wipe_tower_type` `type1`) primes `prime_volume` on every change.
@@ -425,6 +430,28 @@ pub(crate) fn rack_line_width(nozzle: f32) -> Option<f32> {
         .into_iter()
         .find(|(size, _): &(f32, f32)| (nozzle - size).abs() < 1e-3)
         .map(|(_, width)| width)
+}
+
+/// The room beside the tower that runs in from outside need between
+/// `filaments`, its lines `line` wide, before it is planned
+/// (WipeTowerInterface.cpp `run_in_reserve`, `entry_run_in_reserve`).
+pub fn run_in_room(config: &Config, filaments: &[usize], line: f64) -> Result<f64, ConfigError> {
+    let on = |key: &str| Ok::<_, ConfigError>(config.flag(key)? == Some(true));
+    if !on("wipe_tower_interface_run_in")? {
+        return Ok(0.0);
+    }
+    let tower = Settings::from_settings(config, 0)?;
+    let entry = tower.entry_run_in && filaments.len() > 1 && interface_features_supported(config)?;
+    let longest = (filaments.iter().filter(|_| entry))
+        .filter_map(|filament| tower.filaments.get(*filament))
+        .map(|own| f64::from(own.run_in_distance))
+        .fold(0.0, f64::max);
+    let entry = if longest > 1e-4 {
+        longest + line / 2.0
+    } else {
+        0.0
+    };
+    Ok(tower.interfaces.reserve(filaments, line).max(entry))
 }
 
 impl Settings {
@@ -795,10 +822,13 @@ impl Settings {
 
         let interface_features = flag("enable_tower_interface_features", false)?
             && interface_features_supported(config)?;
-        let edge_interface = !interface_features
-            && (flag("wipe_tower_interface_temp", false)?
-                || (flag("wipe_tower_interface_run_in", false)? && wall_gap)
-                || flag("wipe_tower_interface_extra_prime", false)?);
+        let by_nozzle = config.text("wipe_tower_run_in_trigger") == Some("nozzle_change");
+        let entry_run_in = flag("wipe_tower_interface_run_in", false)? && wall_gap && by_nozzle;
+        let mut interfaces = Interfaces::from_settings(config, wall_gap)?;
+        interfaces.run_in &= !by_nozzle;
+        if interface_features || !interfaces.any() {
+            interfaces = Interfaces::default();
+        }
         let hotends = config.hotends_as_extruders()?;
         let tail = super::Tail {
             volume: (number("prime_tower_tail_slowdown_volume", 10.0)? as f32).max(0.0),
@@ -855,7 +885,8 @@ impl Settings {
             interface_features,
             interface_cooldown: flag("enable_tower_interface_cooldown_during_tower", false)?,
             side_scrape: side_scrape(config)?,
-            edge_interface,
+            interfaces,
+            entry_run_in,
             bambu: config
                 .text("printer_model")
                 .filter(|model| !model.is_empty())
@@ -1010,6 +1041,18 @@ impl Settings {
         self.physical_extruders.first().copied().unwrap_or(0)
     }
 
+    /// Whether the nozzle that comes is another than the one that goes
+    /// (`physical_nozzle_change`): off the tower till then, its filament
+    /// pulled back.
+    pub fn changes_nozzle(&self, change: &super::Change) -> bool {
+        let known = |filament: usize| filament < self.filaments.len();
+        change.nozzle_change.is_some()
+            || self.nozzle_diameters.len() > 1
+                && known(change.old)
+                && known(change.new)
+                && self.physical_extruder(change.old) != self.physical_extruder(change.new)
+    }
+
     /// What the tower primes after a change to `filament`
     /// (WipeTower.cpp `bambu_prime_volume`): 15 mm³ when saving, else the
     /// filament's `filament_prime_volume`, or `filament_prime_volume_nc`
@@ -1145,7 +1188,7 @@ mod tests {
         assert_eq!(s.first_layer_flow_ratio, 1.0);
         assert_eq!(s.prime_volume_mode, PrimeVolumeMode::Default);
         assert!(!s.skip_sparse && !s.combine_sparse && !s.interface_features);
-        assert!(!s.edge_interface);
+        assert!(!s.interfaces.any() && !s.entry_run_in);
         assert_eq!(s.filaments.len(), 1);
         let pla = &s.filaments[0];
         assert_eq!(pla.category, 100);

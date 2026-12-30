@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/hub"]
 # The desktop app is a workspace of its own, so this one builds no web view.
 # `vendor` holds other people's crates, changed and patched in below; they
 # keep their own formatting and are not held to this workspace's lints.
-exclude = ["apps", "vendor"]
+exclude = ["apps/desktop", "vendor"]
 
 [workspace.package]
 version = "0.0.0"
@@ -21,7 +21,7 @@ edge-avoid = { path = "crates/edge-avoid" }
 edge-clip = { path = "crates/edge-clip" }
 edge-config = { path = "crates/edge-config" }
 edge-contour = { path = "crates/edge-contour" }
-edge-devices = { path = "crates/edge-devices" }
+edge-devices = { path = "crates/edge-devices", default-features = false }
 edge-hub = { path = "crates/edge-hub" }
 edge-edit = { path = "crates/edge-edit" }
 edge-engine = { path = "crates/edge-engine" }
@@ -136,3 +136,11 @@ opt-level = 1
 lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
+
+# The Mobile Hub on its own (`apps/hub`), small enough for a small computer.
+[profile.hub]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+debug = false
+strip = true

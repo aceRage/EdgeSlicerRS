@@ -31,7 +31,7 @@ mod tail;
 mod writer;
 
 pub use edge_gcode::Cools;
-pub use lay::{NozzleVisit, Visit, lay};
+pub use lay::{NozzleVisit, RunIn, Visit, lay};
 pub use merge::{Ladder, Merged, Slabs};
 pub use plan::{
     Block, Box2, Change, ChangeIn, Layer, LayerIn, LayerType, NozzleChange, Plan, PlanError,
@@ -42,6 +42,6 @@ pub use scrape::{ScrapeHeight, SideScrape};
 pub(crate) use settings::rack_line_width;
 pub use settings::{
     Filament, PrimeVolumeMode, Settings, Wall, adhesiveness_category, interface_features_supported,
-    scrape_reach,
+    run_in_room, scrape_reach,
 };
 pub use tail::Tail;

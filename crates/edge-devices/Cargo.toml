@@ -7,6 +7,15 @@ publish.workspace = true
 description = "The connections to printers: their state, controls, cameras and files, without a window or the slicing engine"
 
 [features]
+default = ["keychain"]
+# The system's own store for passwords. Without it they are in a file only
+# its owner reads: a small computer without a desktop has no such store,
+# and on Linux it would bring D-Bus along.
+keychain = [
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+]
 # The mock printers, and a build that reaches neither the system's keychain
 # nor the network's announcements: for the tests of what uses this crate,
 # never for a program that ships.
@@ -49,16 +58,16 @@ tiny_http = { version = "0.12", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The login keychain (Security.framework's file-based keychain), which
 # needs no entitlement; not the data-protection keychain ("protected").
-apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
+apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Windows Credential Manager; without its search (regex).
-windows-native-keyring-store = { version = "=1.1.0", default-features = false }
+windows-native-keyring-store = { version = "=1.1.0", default-features = false, optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The Secret Service over D-Bus, in Rust (zbus; no libdbus to build
 # against), its session encrypted in Rust.
-zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"], optional = true }
 
 [dev-dependencies]
 # For one test, which asks for the nozzle a file's filament was sliced on.

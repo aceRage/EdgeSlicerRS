@@ -1,0 +1,29 @@
+[package]
+name = "edge-hub-program"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The Mobile Hub on its own: for a computer without a window, such as a Raspberry Pi"
+
+[[bin]]
+name = "edge-hub"
+path = "src/main.rs"
+
+[dependencies]
+# Without the system's keychain: such a computer has none, and the secrets
+# are in a file only its owner reads (`edge_devices::secrets`).
+edge-devices = { path = "../../crates/edge-devices", default-features = false }
+edge-hub = { path = "../../crates/edge-hub" }
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The signals a service is stopped with, waited for without `unsafe`. MIT.
+nix = { version = "0.31", default-features = false, features = ["signal"] }
+
+[dev-dependencies]
+edge-devices = { path = "../../crates/edge-devices", default-features = false, features = ["mock"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
