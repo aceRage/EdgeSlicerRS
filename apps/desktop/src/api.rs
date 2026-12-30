@@ -14,6 +14,7 @@
 //! large for JSON and are answered as bytes, through
 //! [`Session::call_bytes`], which is `call` in every other way.
 
+mod agent;
 mod all_printers;
 mod ams_sync;
 mod arrange;

@@ -269,8 +269,6 @@ impl Mcp {
     }
 
     /// Takes the project for a long operation of `job`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[allow(dead_code, reason = "asked by the tools that slice, which come next")]
     fn hold(&self, job: &Job) -> Result<(), Fail> {
         self.jobs.hold(job).map_err(|other| busy(&other))
     }

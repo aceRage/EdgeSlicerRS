@@ -125,7 +125,30 @@ window.EdgeAgent = (() => {
     dialogs,
     state: stateNow,
     said: () => noted.splice(0),
+    refresh,
+    question: ({ title, text, yes, no }) => (no ? confirmBox(title || '', text || '', yes || t('Yes'), no) : inform(title || '', text || '')),
+    selected: () => [...window.EdgeGL.stage.selection()],
+    async select({ copies }) {
+      if (state.tab !== 'prepare') await selectTab('prepare');
+      window.EdgeGL.stage.select(copies);
+    },
   };
+
+  // Puts a change made past the page on it: every project's pictures and
+  // results are fetched anew, and the one shown is shown again.
+  async function refresh({ tab }) {
+    if (!loaded()) return;
+    for (const mine of state.kept.values()) {
+      mine.plateViews.clear();
+      Object.assign(mine, { summary: null, shown: null });
+    }
+    if (tab && !['prepare', 'preview'].includes(state.tab)) await selectTab(tab);
+    state.project = null;
+    await applyListing(await call('projects'));
+    if (tab && tab !== state.tab && !(tab === 'prepare' && state.project.preview_only)) await selectTab(tab);
+    await refreshHeld();
+    if (window.EdgeGL.objects) window.EdgeGL.objects.render();
+  }
 
   // ---- questions ----
 

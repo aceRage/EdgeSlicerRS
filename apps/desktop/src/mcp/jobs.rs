@@ -36,7 +36,6 @@ impl Job {
     }
 
     /// Whether `job_cancel` asked it to stop.
-    #[allow(dead_code, reason = "asked by the tools that slice, which come next")]
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
