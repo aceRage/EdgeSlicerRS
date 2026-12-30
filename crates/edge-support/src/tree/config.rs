@@ -66,6 +66,9 @@ pub(crate) struct TreeConfig {
     pub roof_gap: f64,
     /// `Flow::spacing` as the reference's floats have it, in mm.
     pub spacing_mm: f64,
+    /// The same of a roof's line, which the nozzle chosen for the dense
+    /// layers lays.
+    pub roof_spacing_mm: f64,
 }
 
 impl TreeConfig {
@@ -74,6 +77,7 @@ impl TreeConfig {
         let flow = s.flow(job.layer_height, false)?;
         let layer_height = whole(job.layer_height);
         let line_width = flow.scaled_width();
+        let roof = s.dense_flow(job.layer_height)?;
         let external_perimeter_width = job.widest_wall()?;
         let top_gap = s.top_z_distance.max(0.0);
         let bottom_gap = s.bottom_z_distance.max(0.0);
@@ -147,12 +151,13 @@ impl TreeConfig {
             top_rate: (s.tree_top_rate * 100.0).max(1.0),
             roof_layers: s.interface_top_layers,
             floor_layers: s.interface_bottom_layers,
-            roof_line_distance: whole(s.top_gap()) + line_width,
+            roof_line_distance: whole(s.top_gap()) + roof.scaled_width(),
             minimum_roof_area: (whole(1.0) as f64).powi(2),
             honeycomb: s.base_pattern == crate::settings::Pattern::Honeycomb,
             swept: s.tree_wall_count > 0 || spacing_mm / (s.base_spacing + spacing_mm) > 0.95,
             roof_gap: s.top_gap(),
             spacing_mm,
+            roof_spacing_mm: f64::from(roof.float_spacing()),
         })
     }
 
@@ -285,6 +290,58 @@ mod tests {
         assert!(near(beside(&[0.63, 0.42]), 0.315));
         // No more than the distance asked for.
         assert!(near(beside(&[0.84]), 0.35));
+    }
+
+    /// Tips stand along the lines of the roof over them, which are those of
+    /// the nozzle chosen for the dense layers, or the plate's where one is
+    /// chosen for the bodies alone (`support_roof_line_distance`).
+    #[test]
+    fn a_roof_s_lines_are_those_of_the_nozzle_that_lays_them() {
+        let width = edge_config::FloatOrPercent::Value;
+        let settings = SupportSettings {
+            support_line_width: width(0.42),
+            ..SupportSettings::default()
+        };
+        let nozzle = crate::nozzles::Nozzle {
+            filament: 3,
+            diameter: 0.6,
+            line_width: width(0.0),
+            support_line_width: width(0.62),
+            initial_layer_line_width: width(0.0),
+            heights: (0.12, 0.42),
+            bands: None,
+            soluble: false,
+        };
+        let lines = |body: Option<usize>, dense: Option<usize>| {
+            let nozzles = crate::nozzles::Nozzles {
+                all: vec![nozzle.clone()],
+                body,
+                dense,
+                ..Default::default()
+            };
+            let widened = nozzles.widened(&settings);
+            let job = Job {
+                slices: &[],
+                first_layer_height: 0.2,
+                layer_height: 0.2,
+                settings: widened.as_ref().unwrap_or(&settings),
+                gap_above: 1,
+                gap_below: 1,
+                air: crate::air::Air::default(),
+                bed: None,
+                annotations: &crate::NO_ANNOTATIONS,
+                raft: None,
+                nozzles: None,
+            };
+            let config = TreeConfig::new(&job).unwrap();
+            let roof = unscaled(config.roof_line_distance) - settings.top_gap();
+            let hundredths = |mm: f64| (mm * 100.0).round() as i64;
+            (hundredths(unscaled(config.line_width)), hundredths(roof))
+        };
+        assert_eq!(lines(None, None), (42, 42));
+        assert_eq!(lines(None, Some(0)), (42, 62));
+        assert_eq!(lines(Some(0), None), (62, 42));
+        assert_eq!(lines(Some(0), Some(0)), (62, 62));
     }
 
     #[test]

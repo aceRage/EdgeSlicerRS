@@ -195,9 +195,21 @@ pub struct SupportSettings {
     pub initial_layer_line_width: FloatOrPercent,
     pub outer_wall_line_width: FloatOrPercent,
     pub nozzle_diameter: f64,
+    /// The line of the dense layers where another nozzle is chosen for them
+    /// than for the bodies, whose widths are above; put in by
+    /// [`crate::generate_with`].
+    pub(crate) dense_line: Option<DenseLine>,
     /// Settings present in the input that are not honoured, each with what
     /// is done instead.
     pub unsupported: Vec<String>,
+}
+
+/// The nozzle the dense layers are laid from, and its widths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DenseLine {
+    pub support_line_width: FloatOrPercent,
+    pub line_width: FloatOrPercent,
+    pub nozzle_diameter: f64,
 }
 
 impl Default for SupportSettings {
@@ -264,6 +276,7 @@ impl Default for SupportSettings {
             initial_layer_line_width: FloatOrPercent::Value(0.4),
             outer_wall_line_width: FloatOrPercent::Value(0.4),
             nozzle_diameter: 0.4,
+            dense_line: None,
             unsupported: Vec::new(),
         }
     }
@@ -621,6 +634,7 @@ impl SupportSettings {
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
                 .unwrap_or(defaults.nozzle_diameter),
+            dense_line: None,
             unsupported,
         })
     }
@@ -693,16 +707,35 @@ impl SupportSettings {
     }
 
     /// A support line on a layer `height` mm thick: `support_line_width`,
-    /// or the general width, or the first layer's own on the first layer
+    /// or the general width, or the first layer's own on the first layer,
+    /// or as wide as the nozzle where none of them is set
     /// (Flow.cpp `support_material_flow`).
     pub fn flow(&self, height: f64, first_layer: bool) -> Result<Flow, FlowError> {
         Flow::from_widths(
             &self.widths(),
             self.support_line_width,
-            Flow::auto_width(self.nozzle_diameter),
+            Flow::auto_support_width(self.nozzle_diameter),
             height,
             first_layer,
         )
+    }
+
+    /// A line of the dense layers, `height` mm high, above the first layer:
+    /// of the nozzle chosen for them (Flow.cpp
+    /// `support_material_interface_flow`), and a body's where there are no
+    /// dense layers at all (SupportParameters.hpp).
+    pub(crate) fn dense_flow(&self, height: f64) -> Result<Flow, FlowError> {
+        let dense = self.interface_top_layers > 0 || self.interface_bottom_layers > 0;
+        match self.dense_line.filter(|_| dense) {
+            Some(line) => Self {
+                support_line_width: line.support_line_width,
+                line_width: line.line_width,
+                nozzle_diameter: line.nozzle_diameter,
+                ..self.clone()
+            }
+            .flow(height, false),
+            None => self.flow(height, false),
+        }
     }
 
     /// Why an organic tree cannot be laid as set, if it cannot: a branch
