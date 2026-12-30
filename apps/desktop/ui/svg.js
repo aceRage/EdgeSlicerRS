@@ -108,6 +108,7 @@
         // The models after the drawings (`import_svg_files` comes first).
         const models = (paths || []).filter(isModel);
         if (models.length) await this.editor.takeFiles(models);
+        for (const path of (paths || []).filter(window.ZipImport.is)) await attempt(() => window.ZipImport.open(path));
       });
     },
 

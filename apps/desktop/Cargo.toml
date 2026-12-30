@@ -54,6 +54,9 @@ ring = "0.17"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 
+# "Import Zip Archive" (`src/api/zipped.rs`), and the tests read back the 3MF
+# files the exports write. As the engine has it.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # The Bambu sign-in window's guard (`src/ultranet/account.rs`): the
 # addresses it may go to, read as a browser reads them. Already in the
 # tree through Tauri.
@@ -82,8 +85,6 @@ zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = fal
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # A folder of its own for each test's settings and profiles.
 tempfile = "3"
-# To read back the 3MF files the exports write.
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints.rust]
 unsafe_code = "deny"

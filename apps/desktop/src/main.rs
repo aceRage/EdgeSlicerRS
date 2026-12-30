@@ -130,6 +130,10 @@ fn pick(
             }
             dialog.blocking_pick_file()
         }
+        // "Import Zip Archive" (MainFrame.cpp).
+        "zip" => dialog
+            .add_filter("Zip files", &["zip"])
+            .blocking_pick_file(),
         "import" => dialog
             .add_filter(
                 "Models",

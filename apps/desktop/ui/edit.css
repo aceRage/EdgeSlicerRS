@@ -648,3 +648,10 @@ dialog label.io-turn[hidden] { display: none; }
 .it-height { align-self: flex-end; font-size: var(--size-label); font-variant-numeric: tabular-nums; }
 @media (max-height: 640px) { .io-source { height: 84px; } .io-source img { max-height: 76px; } }
 .image-object.working .io-body { opacity: 0.6; pointer-events: none; }
+
+/* "Import Zip Archive..." (zip.js). */
+.zip-dialog { width: min(560px, 92vw); }
+.zip-list { list-style: none; margin: var(--space-2) 0; padding: 0; max-height: 46vh; overflow: auto; border: 1px solid var(--line-1); border-radius: var(--radius-m); }
+.zip-list label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); color: var(--text-1); }
+.zip-list label > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zip-dialog .zip-others { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); }
