@@ -8,17 +8,15 @@
 //! (`print_host`). Nothing is asked of a printer but when the page asks,
 //! while Device is looked at. No answer holds a key or an access code.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, sync::Mutex};
 
 use serde_json::{Value, json};
 
 use super::{Session, all_printers::BAMBU, lock, print_host::Chosen, snapmaker_account::CLOUD};
 use crate::api::i18n::tr;
-use crate::device::{self, Caps, Command, Device};
-use crate::hosts::{self, Connection, Http, Timeouts, snapmaker};
+use crate::device::{self, Command};
+use crate::hosts::{self, Connection, Http, snapmaker};
+use edge_devices::desk::{Desk, Found, Reach};
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 11] = [
@@ -35,44 +33,25 @@ pub(super) const JSON: [&str; 11] = [
     "device_online",
 ];
 
-/// What each printer's page has, kept while Device is looked at (asked
-/// again with `refresh`), and whether an "Octo/Klipper" address is a
-/// Moonraker or an OctoPrint.
+/// The way to each printer and what is kept of it (`edge_devices::desk`),
+/// and what only the app keeps.
 #[derive(Default)]
 pub(super) struct Devices {
-    caps: Mutex<HashMap<String, Caps>>,
-    kinds: Mutex<HashMap<String, &'static str>>,
+    desk: Desk,
     /// "Storage"'s starts the person was asked about: the advice they
     /// read, by printer and file; one confirmation, one start
     /// (ElegooSdcpFiles.cpp `m_confirmed_plan`).
     pub(super) confirmed: Mutex<HashMap<String, String>>,
-    /// The cameras of U1s running (`u1_camera`).
-    pub(super) monitors: Arc<device::u1_camera::Monitors>,
-    /// The cameras of Centauri Carbons being read (`elegoo_camera`).
-    pub(super) relays: Arc<device::elegoo_camera::Relays>,
-    /// What the CANVASes of Centauri Carbons last said (`elegoo_canvas`).
-    pub(super) canvases: Arc<device::elegoo_canvas::Canvases>,
-    /// The connections to Centauri Carbon 2s (`cc2`), one a printer.
-    pub(super) cc2: Arc<device::cc2::Links>,
     /// What each printer of "Printers" last answered (`all_printers`).
     pub(super) board: Mutex<HashMap<String, super::all_printers::Known>>,
 }
 
-/// A printer's page: its adapter, the key its facts are kept under, its
-/// name for the questions.
-pub(super) struct Found {
-    pub(super) device: Box<dyn Device>,
-    key: String,
-    name: String,
-}
+impl std::ops::Deref for Devices {
+    type Target = Desk;
 
-/// A print host as it is asked, its secrets with it: what a page is made
-/// of. Never shown.
-pub(super) struct Reach {
-    pub(super) key: String,
-    name: String,
-    connection: Connection,
-    timeouts: Timeouts,
+    fn deref(&self) -> &Desk {
+        &self.desk
+    }
 }
 
 /// The HMS files' name for a language (`de_DE` "de", `pt_BR` "pt-BR",
@@ -88,91 +67,12 @@ fn hms_language(code: &str) -> String {
 }
 
 impl Devices {
-    /// Which kind of host an "Octo/Klipper" address is: a Moonraker answers
-    /// `server/info`; an OctoPrint `api/version` with "OctoPrint". Asked
-    /// once for an address.
-    fn octo_kind(
-        &self,
-        connection: &Connection,
-        timeouts: Timeouts,
-    ) -> Result<&'static str, String> {
-        let address = connection.print_host.trim().to_owned();
-        if let Some(kind) = lock(&self.kinds).get(&address) {
-            return Ok(kind);
-        }
-        let http = Http::new(connection, timeouts)?;
-        let moonraker = http.get("server/info")?;
-        let kind = if moonraker.ok() && moonraker.json().is_some_and(|j| j.get("result").is_some())
-        {
-            "moonraker"
-        } else if moonraker.status == 401 || moonraker.status == 403 {
-            // A Moonraker that wants a key it was not given, or OctoPrint
-            // refusing the key: OctoPrint answers `api/version` 403 too.
-            match http.get("api/version") {
-                Ok(answer) if answer.json().is_some_and(|j| j.get("api").is_some()) => "octoprint",
-                _ => return Err(hosts::http_error(&moonraker)),
-            }
-        } else {
-            hosts::octoprint::version(&http)?;
-            "octoprint"
-        };
-        lock(&self.kinds).insert(address, kind);
-        Ok(kind)
-    }
-
-    /// The page of a print host; none for a family without a native one.
-    fn page(&self, reach: Reach) -> Result<Option<Found>, String> {
-        let Reach {
-            key,
-            name,
-            connection,
-            timeouts,
-        } = reach;
-        let device: Box<dyn Device> = match connection.host_type.as_str() {
-            "octoprint" if snapmaker::is_u1(&connection.printer_model) => {
-                Box::new(device::klipper::Klipper {
-                    http: Http::new(&connection, timeouts)?,
-                    u1: true,
-                    monitors: self.monitors.clone(),
-                })
-            }
-            "octoprint" => match self.octo_kind(&connection, timeouts)? {
-                "moonraker" => Box::new(device::klipper::Klipper {
-                    http: Http::new(&connection, timeouts)?,
-                    u1: false,
-                    monitors: self.monitors.clone(),
-                }),
-                _ => Box::new(device::octo::Octo {
-                    http: Http::new(&connection, timeouts)?,
-                }),
-            },
-            "elegoolink" if hosts::elegoo::is_cc2(&connection.printer_model) => {
-                Box::new(device::cc2::Cc2::new(
-                    &connection,
-                    timeouts,
-                    self.cc2.clone(),
-                    self.relays.clone(),
-                )?)
-            }
-            "elegoolink" => Box::new(device::sdcp::Sdcp {
-                link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
-                relays: self.relays.clone(),
-                canvases: self.canvases.clone(),
-            }),
-            "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
-                http: Http::new(&connection, timeouts)?,
-            }),
-            _ => return Ok(None),
-        };
-        Ok(Some(Found { device, key, name }))
-    }
-
     /// What a print host shows now, as `device_read` answers it.
     pub(super) fn ask(&self, reach: Reach, refresh: bool) -> Value {
-        self.read(self.page(reach), refresh)
+        self.answer(self.page(reach), refresh)
     }
 
-    pub(super) fn read(&self, found: Result<Option<Found>, String>, refresh: bool) -> Value {
+    pub(super) fn answer(&self, found: Result<Option<Found>, String>, refresh: bool) -> Value {
         let offline =
             |error: String| json!({ "online": false, "said": tr("Offline"), "error": error });
         let found = match found {
@@ -180,31 +80,18 @@ impl Devices {
             Ok(None) => return json!({ "native": false }),
             Err(error) => return offline(error),
         };
-        let kept = if refresh {
-            None
-        } else {
-            lock(&self.caps).get(&found.key).cloned()
-        };
-        let caps = match kept {
-            Some(caps) => caps,
-            None => match found.device.caps() {
-                Ok(caps) => {
-                    lock(&self.caps).insert(found.key.clone(), caps.clone());
-                    caps
-                }
-                Err(error) => return offline(error),
-            },
-        };
-        match found.device.read(&caps) {
-            Ok(reading) => json!({
+        match self.read(&found, refresh) {
+            Ok((caps, reading)) => json!({
                 "printer": found.name,
                 "caps": device::caps_json(&caps),
                 "reading": device::reading_json(&reading),
             }),
-            Err(error) => {
-                let mut answer = offline(error);
-                answer["printer"] = json!(found.name);
-                answer["caps"] = device::caps_json(&caps);
+            Err(silent) => {
+                let mut answer = offline(silent.error);
+                if let Some(caps) = &silent.caps {
+                    answer["printer"] = json!(found.name);
+                    answer["caps"] = device::caps_json(caps);
+                }
                 answer
             }
         }
@@ -221,9 +108,7 @@ impl Session {
     /// The app ends: no printer is left with its camera running for it, or
     /// with a connection of the few it has.
     pub fn cameras_off(&self) {
-        self.devices.monitors.end();
-        self.devices.relays.end();
-        self.devices.cc2.end();
+        self.devices.end();
     }
 
     pub(super) fn device_json(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -393,7 +278,7 @@ impl Session {
         if let (true, Some(id)) = (refresh, cloud(args)) {
             self.snapmaker_afresh(id);
         }
-        Ok(self.devices.read(self.found(args), refresh))
+        Ok(self.devices.answer(self.found(args), refresh))
     }
 
     /// A command: without `confirmed` the question to ask (`{ confirm }`),
@@ -411,7 +296,7 @@ impl Session {
             _ => device::command_of(args)?,
         };
         let found = self.found(args)?.ok_or_else(|| tr(device::NOT_HERE))?;
-        let caps = match lock(&self.devices.caps).get(&found.key).cloned() {
+        let caps = match self.devices.known(&found) {
             Some(caps) => caps,
             None => found.device.caps()?,
         };
@@ -471,4 +356,4 @@ impl Session {
 
 #[cfg(test)]
 #[path = "device_tests.rs"]
-mod tests;
+pub(super) mod tests;

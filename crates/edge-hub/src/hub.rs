@@ -4,7 +4,7 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use edge_devices::test_mode;
@@ -12,10 +12,12 @@ use serde_json::{Value, json};
 
 use crate::{
     announce::{Announcer, Place, Told},
-    http::{Answer, Request, percent_encode},
+    events::Events,
+    http::{Answer, Request, form, percent_decode, percent_encode},
     known::{CHALLENGE_MS, Challenges},
     net, pairing,
     pairing::{Created, Requests, State},
+    printers::{Board, Hide, Printers},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
 };
@@ -26,13 +28,18 @@ const SMALL: usize = 4 * 1024;
 /// What this hub can do, as the apps look for it (`pair_features`). What a
 /// later stage brings is left out, so that an app shows what it shows with
 /// a hub from before it.
-const FEATURES: [&str; 5] = [
+const FEATURES: [&str; 7] = [
     "events",
+    "control",
     "summary",
+    "thumbnail",
     "hubid",
     "lan_discovery",
     "known_device",
 ];
+
+/// How long a phone waits for printers that have not been asked lately.
+const FRESH: Duration = Duration::from_millis(1200);
 
 pub struct Config {
     /// A folder of the hub's own.
@@ -42,12 +49,23 @@ pub struct Config {
     pub reach: Reach,
     /// Whether the apps can find it on the network.
     pub announce: bool,
+    /// The printers it tells of.
+    pub printers: Arc<dyn Printers>,
+    /// What opens `/hub/...` to a program of the same person on this
+    /// computer ([`secret`]); none, and there is no such door.
+    pub control: Option<String>,
+}
+
+/// A secret for [`Config::control`].
+pub fn secret() -> Result<String, String> {
+    Ok(crate::settings::hex(&crate::settings::random::<32>()?))
 }
 
 #[derive(Default)]
 struct Door {
     listening: Option<Listening>,
     announcer: Option<Announcer>,
+    board: Option<Arc<Board>>,
     /// Why it is not open though it is turned on.
     trouble: String,
 }
@@ -60,6 +78,7 @@ struct Inner {
     challenges: Mutex<Challenges>,
     wrong: Mutex<Wrong>,
     door: Mutex<Door>,
+    events: Arc<Mutex<Events>>,
 }
 
 /// One hub. It closes when this is dropped.
@@ -84,6 +103,8 @@ impl Hub {
             config.announce = false;
         }
         let settings = Settings::open(&config.folder)?;
+        (config.printers).hide(Hide::new(&settings.ids));
+        let events = Events::open(config.folder.join("events.json"));
         let on = settings.phone;
         let hub = Self(Arc::new(Inner {
             host: net::host_name(),
@@ -92,6 +113,7 @@ impl Hub {
             requests: Mutex::default(),
             challenges: Mutex::default(),
             wrong: Mutex::default(),
+            events: Arc::new(Mutex::new(events)),
             door: Mutex::default(),
         }));
         if on {
@@ -117,6 +139,7 @@ impl Hub {
                 }
                 drop(settings);
                 door.listening = Some(listening);
+                door.board = Some(Arc::new(inner.board()?));
                 door.trouble.clear();
                 inner.announce(&mut door);
                 Ok(())
@@ -148,24 +171,13 @@ impl Hub {
     /// "New link": every phone paired by the one before is out. `forget`
     /// also the ones that could come back by themselves, first.
     pub fn new_link(&self, forget: bool) -> Result<(), String> {
-        {
-            let mut settings = lock(&self.0.settings);
-            if forget {
-                settings.known.forget_all();
-            }
-            settings.new_link()?;
-        }
-        lock(&self.0.requests).drop_all();
-        if let Some(listening) = &lock(&self.0.door).listening {
-            listening.cut_all();
-        }
-        Ok(())
+        self.0.new_link(forget)
     }
 
     /// The person's word on a phone that asks to be paired. False when it
     /// does not wait any more.
     pub fn decide(&self, id: &str, allow: bool) -> bool {
-        lock(&self.0.requests).decide(id, allow, now())
+        self.0.decide(id, allow)
     }
 
     /// Lets a phone paired before not come back by itself any more; all of
@@ -209,10 +221,60 @@ impl Hub {
         self.0.links().into_iter().next()
     }
 
+    pub fn port(&self) -> Option<u16> {
+        self.0.port()
+    }
+
+    /// The printers as the phones are shown them.
+    pub fn printers(&self, wait: Duration) -> Vec<Value> {
+        let Some(board) = self.0.printers() else {
+            return Vec::new();
+        };
+        board.look(wait);
+        board.rows("")
+    }
+
     /// What the person at this computer is shown. It holds the link: never
     /// for a log.
     pub fn state(&self) -> Value {
-        let inner = &self.0;
+        self.0.state()
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        *lock(&self.0.door) = Door::default();
+    }
+}
+
+impl Inner {
+    /// "New link": every phone paired by the one before is out. `forget`
+    /// also the ones that could come back by themselves, first.
+    fn new_link(&self, forget: bool) -> Result<(), String> {
+        {
+            let mut settings = lock(&self.settings);
+            if forget {
+                settings.known.forget_all();
+            }
+            settings.new_link()?;
+        }
+        lock(&self.requests).drop_all();
+        if let Some(listening) = &lock(&self.door).listening {
+            listening.cut_all();
+        }
+        Ok(())
+    }
+
+    /// The person's word on a phone that asks to be paired. False when it
+    /// does not wait any more.
+    fn decide(&self, id: &str, allow: bool) -> bool {
+        lock(&self.requests).decide(id, allow, now())
+    }
+
+    /// What the person at this computer is shown. It holds the link: never
+    /// for a log.
+    fn state(&self) -> Value {
+        let inner = self;
         let links = inner.links();
         let pending = lock(&inner.requests).pending(now());
         let door = lock(&inner.door);
@@ -237,15 +299,20 @@ impl Hub {
             })),
         })
     }
-}
 
-impl Drop for Hub {
-    fn drop(&mut self) {
-        *lock(&self.0.door) = Door::default();
+    /// The printers are watched while the door is open.
+    fn board(&self) -> Result<Board, String> {
+        let events = self.events.clone();
+        let instance = lock(&self.settings).instance.clone();
+        Board::start(self.config.printers.clone(), move |event| {
+            lock(&events).add(event, &instance, now());
+        })
     }
-}
 
-impl Inner {
+    fn printers(&self) -> Option<Arc<Board>> {
+        lock(&self.door).board.clone()
+    }
+
     /// Whether a request has the link.
     fn knows(&self, request: &Request) -> bool {
         let link = request.path.strip_prefix("/r/").unwrap_or_default();
@@ -332,16 +399,34 @@ impl Inner {
         let mut out = self.who();
         out["lan_url"] = out["urls"]["lan"].clone();
         out["remote_url"] = json!("");
-        out["last_id"] = json!(0);
-        out["printers"] = json!([]);
+        out["last_id"] = json!(lock(&self.events).last());
+        out["printers"] = json!(self.rows());
         out
+    }
+
+    fn rows(&self) -> Vec<Value> {
+        let Some(board) = self.printers() else {
+            return Vec::new();
+        };
+        board.look(FRESH);
+        let link = format!("/r/{}", lock(&self.settings).token);
+        board.rows(&link)
     }
 
     /// The camera wall and the ways here (`state_for_phone`).
     fn wall(&self) -> Value {
         let link = self.links().into_iter().next().unwrap_or_default();
+        let cameras = self.printers().map(|board| board.cameras());
+        let hosts: Vec<Value> = (cameras.into_iter().flatten())
+            .map(|(id, alias, kind)| {
+                json!({
+                    "id": id, "alias": alias, "rkind": kind, "rname": "", "rurl": "",
+                    "relay": false, "qnames": {},
+                })
+            })
+            .collect();
         json!({
-            "hosts": [],
+            "hosts": hosts,
             "active": [],
             "webrtc": false,
             "video_note": "",
@@ -352,13 +437,113 @@ impl Inner {
             "remote_url": "",
             "relay_url": "",
             "ips": self.ips(),
-            "printers": [],
+            "printers": self.rows(),
             "hub_instance": lock(&self.settings).instance,
         })
     }
 
-    fn events(&self) -> Value {
-        json!({ "events": [], "last_id": 0, "hub_instance": lock(&self.settings).instance })
+    fn events(&self, since: u64) -> Value {
+        let instance = lock(&self.settings).instance.clone();
+        lock(&self.events).after(since, &instance)
+    }
+
+    /// The hub's own row of `/api/instances`: the apps ask a slicer window
+    /// for the printers and their controls, and it stands for one.
+    fn instances(&self) -> Value {
+        let pid = std::process::id();
+        json!({ "instances": [{
+            "id": pid, "pid": pid, "index": 1, "title": "", "path": "", "hidden": false,
+            "slicing": false, "needs_attention": false, "attention_reason": "",
+        }] })
+    }
+
+    /// `/i/<pid>/api/...`: of what a slicer window answers, the printers.
+    fn window(&self, request: &Request, rest: &str, body: &[u8]) -> Answer {
+        let get = matches!(request.method.as_str(), "GET" | "HEAD");
+        let (pid, route) = rest.split_once('/').unwrap_or((rest, ""));
+        let Some(board) = self
+            .printers()
+            .filter(|_| pid == std::process::id().to_string())
+        else {
+            return Answer::error(404, "no such slicer instance");
+        };
+        if get && route == "api/printers" {
+            return Answer::json(200, &json!({ "printers": self.rows() }));
+        }
+        if get && let Some(number) = route.strip_prefix("api/jobs/") {
+            return match number.parse().ok().and_then(|number| board.job(number)) {
+                Some(job) => Answer::json(200, &job),
+                None => Answer::error(404, "no such job"),
+            };
+        }
+        let of = (route.strip_prefix("api/printers/")).and_then(|r| r.strip_suffix("/control"));
+        match of.filter(|_| request.method == "POST") {
+            Some(id) => {
+                let body = String::from_utf8_lossy(body);
+                let asked = form(if body.is_empty() {
+                    &request.query
+                } else {
+                    &body
+                });
+                match board.control(&percent_decode(id), &asked) {
+                    Ok(job) => Answer::json(200, &job),
+                    Err((status, why)) => Answer::error(status, &why),
+                }
+            }
+            None => Answer::error(404, "route not proxied; see /api"),
+        }
+    }
+
+    /// The pictures of a printer's camera, which go on until the phone
+    /// leaves.
+    fn camera(&self, request: &Request) -> Reply {
+        let id = request.asked("id").unwrap_or_default();
+        let watched = match self.printers() {
+            Some(board) => board.watch(&id),
+            None => Err("the hub is closing".into()),
+        };
+        // As the C++ relay: a number of no use is every picture.
+        let fps = request.asked("fps").and_then(|fps| fps.parse().ok());
+        let fps = fps.filter(|fps| *fps <= 60).unwrap_or(0);
+        match watched {
+            Ok(viewer) => Reply::Stream(Box::new(move |stream| viewer.play(stream, fps))),
+            Err(why) if why.starts_with("no such") => Answer::text(404, "unknown camera").into(),
+            Err(why) => Answer::json(503, &json!({ "state": "failed", "message": why }))
+                .with("X-Elegoo-Camera: failed")
+                .into(),
+        }
+    }
+
+    /// `/hub/...`: for the commands of `apps/hub` on this computer.
+    fn control(&self, request: &Request, what: &str, body: &[u8]) -> Answer {
+        let known = match (&self.config.control, request.header("x-hub-secret")) {
+            (Some(own), Some(said)) => pairing::same(own, said),
+            _ => false,
+        };
+        let here = request.from.ip().to_canonical().is_loopback()
+            && ["forwarded", "x-forwarded-for", "via", "origin"]
+                .iter()
+                .all(|name| request.header(name).is_none());
+        if !known || !here || request.method != "POST" {
+            return Answer::text(404, "not found");
+        }
+        let said = object(body).unwrap_or_default();
+        let done = match what {
+            "state" => Ok(()),
+            "new_link" => self.new_link(said["forget"] == true),
+            "decide" => {
+                let id = said["id"].as_str().unwrap_or_default();
+                match self.decide(id, said["allow"] == true) {
+                    true => Ok(()),
+                    false => Err("no such phone waits".into()),
+                }
+            }
+            _ => Err("there is no such command".into()),
+        };
+        match done {
+            Ok(()) => Answer::json(200, &self.state()),
+            Err(why) => Answer::error(400, &why),
+        }
     }
 
     /// What is under the link, for a request whose token was right.
@@ -372,12 +557,37 @@ impl Inner {
             "/pair" | "/pair/" if get => Answer::json(200, &self.pair()).into(),
             "/summary" | "/summary/" if get => Answer::json(200, &self.summary()).into(),
             "/state" | "/state/" if get => Answer::json(200, &self.wall()).into(),
-            "/events" if get => Answer::json(200, &self.events()).into(),
-            "/api/instances" if get => Answer::json(200, &json!({ "instances": [] })).into(),
+            "/events" if get => {
+                let since = request.asked("since").and_then(|since| since.parse().ok());
+                Answer::json(200, &self.events(since.unwrap_or(0))).into()
+            }
+            "/api/instances" if get => Answer::json(200, &self.instances()).into(),
+            "/bambu" | "/elegoo" if request.method == "GET" => self.camera(request),
+            "/elegoo/status" if get => {
+                let id = request.asked("id").unwrap_or_default();
+                match self.printers() {
+                    Some(board) => Answer::json(200, &board.camera_state(&id)).into(),
+                    None => Answer::text(503, "the hub is closing").into(),
+                }
+            }
             "/known-device" if matches!(request.method.as_str(), "POST" | "DELETE") => {
                 self.known_device(request, body).into()
             }
-            _ => Answer::error(404, "no such route; see /api").into(),
+            _ => {
+                if let Some(window) = rest.strip_prefix("/i/") {
+                    return self.window(request, window, body).into();
+                }
+                let picture = rest.strip_prefix("/printers/");
+                let picture = picture.and_then(|rest| rest.strip_suffix("/thumbnail.png"));
+                if let Some(id) = picture.filter(|_| get) {
+                    let found = self.printers().and_then(|b| b.picture(&percent_decode(id)));
+                    return match found {
+                        Some((bytes, kind)) => Answer::new(200, kind, bytes).into(),
+                        None => Answer::error(404, "no picture").into(),
+                    };
+                }
+                Answer::error(404, "no such route; see /api").into()
+            }
         }
     }
 
@@ -586,6 +796,9 @@ impl Inner {
                 return Answer::error(421, "wrong_host").into();
             }
             return self.discover(request, rest, body).into();
+        }
+        if let Some(what) = request.path.strip_prefix("/hub/") {
+            return self.control(request, what, body).into();
         }
         let Some(link) = request.path.strip_prefix("/r/") else {
             return Answer::text(404, "not found").into();

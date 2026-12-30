@@ -8,6 +8,7 @@
 //! The desktop app and the phone hub both use it. Nothing here looks for a
 //! printer or speaks to one unless it is asked to.
 
+pub mod desk;
 pub mod device;
 pub mod hosts;
 pub mod secrets;

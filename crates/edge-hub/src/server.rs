@@ -52,7 +52,6 @@ const STACK: usize = 256 * 1024;
 pub enum Reply {
     Answer(Answer),
     /// The connection itself, for what goes on: a camera's pictures.
-    #[expect(dead_code, reason = "the cameras come next")]
     Stream(Box<dyn FnOnce(TcpStream) + Send>),
 }
 

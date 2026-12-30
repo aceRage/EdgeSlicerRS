@@ -614,6 +614,7 @@ fn main() {
         None => Arc::new(Session::new(model.map(std::path::PathBuf::from))),
     };
     let mcp = agent.map(|(_, mcp)| mcp);
+    session.share_printers();
     if let Some(at) = serving {
         let port = args.get(at + 1).and_then(|port| port.parse().ok());
         // An agent's copy takes a free port where none is given, so that

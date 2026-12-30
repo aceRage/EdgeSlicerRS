@@ -27,7 +27,6 @@ pub struct Request {
     pub method: String,
     /// Before the `?`, as it was sent (still percent-encoded).
     pub path: String,
-    #[cfg_attr(not(test), expect(dead_code, reason = "the printers' routes read it"))]
     pub query: String,
     /// When all of it has to have come.
     until: Instant,
@@ -59,18 +58,8 @@ impl Request {
     }
 
     /// The value of `name` in the query, decoded.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the printers' routes read it"))]
     pub fn asked(&self, name: &str) -> Option<String> {
         field(&self.query, name)
-    }
-
-    /// A cookie's value.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the printers' routes read it"))]
-    pub fn cookie(&self, name: &str) -> Option<&str> {
-        self.header("cookie")?.split(';').find_map(|pair| {
-            let (key, value) = pair.trim().split_once('=')?;
-            (key == name).then_some(value)
-        })
     }
 
     pub fn is_json(&self) -> bool {
@@ -204,7 +193,6 @@ fn parse(head: &[u8], rest: Vec<u8>, from: SocketAddr) -> Option<Request> {
 }
 
 /// The value of `name` in a query or a form's body, decoded; the first.
-#[cfg_attr(not(test), expect(dead_code, reason = "the printers' routes read it"))]
 pub fn field(text: &str, name: &str) -> Option<String> {
     text.split('&').find_map(|pair| {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -212,8 +200,15 @@ pub fn field(text: &str, name: &str) -> Option<String> {
     })
 }
 
+/// A form's fields, decoded, in their order.
+pub fn form(text: &str) -> Vec<(String, String)> {
+    (text.split('&').filter(|part| !part.is_empty()))
+        .map(|part| part.split_once('=').unwrap_or((part, "")))
+        .map(|(name, value)| (percent_decode(name), percent_decode(value)))
+        .collect()
+}
+
 /// `%XX` put back; what is no such thing stays as it is.
-#[cfg_attr(not(test), expect(dead_code, reason = "the printers' routes read it"))]
 pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -353,6 +348,34 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
+/// A `data:` URL's picture. Only what is a picture, so that no printer can
+/// have the hub serve a page.
+pub fn decoded(url: &str) -> Option<(Vec<u8>, &'static str)> {
+    let (kind, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    let kind = ["image/png", "image/jpeg", "image/webp"]
+        .into_iter()
+        .find(|k| *k == kind)?;
+    let mut out = Vec::with_capacity(data.len() / 4 * 3);
+    let (mut held, mut bits) = (0u32, 0);
+    for byte in data.bytes().filter(|byte| *byte != b'=') {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        held = (held << 6 | u32::from(value)) & 0xffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+        }
+    }
+    Some((out, kind))
+}
+
 /// A request as if it came from `from`, for a test.
 #[cfg(test)]
 pub(crate) fn request(head: &str, from: &str) -> Request {
@@ -378,7 +401,6 @@ mod tests {
         assert_eq!(read.asked("since").as_deref(), Some("12"));
         assert_eq!(read.asked("x").as_deref(), Some("a b c"));
         assert_eq!(read.asked("y"), None);
-        assert_eq!(read.cookie("rt"), Some("tok"));
         for bad in [
             "",
             "GET /",
@@ -424,5 +446,18 @@ mod tests {
         assert_eq!(percent_decode("sm%3AU1%20%232%2F%C3%A9"), "sm:U1 #2/é");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz%4"), "%zz%4");
+    }
+
+    #[test]
+    fn only_a_picture_is_served_as_one() {
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let (bytes, kind) = decoded(png).unwrap();
+        assert_eq!(
+            (bytes.as_slice(), kind),
+            (&b"\x89PNG\r\n\x1a\n"[..], "image/png")
+        );
+        assert!(decoded("data:text/html;base64,PGI+").is_none());
+        assert!(decoded("data:image/png;base64,<b>").is_none());
+        assert!(decoded("http://x/").is_none());
     }
 }
