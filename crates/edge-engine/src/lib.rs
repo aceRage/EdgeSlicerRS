@@ -254,7 +254,7 @@ pub use rack::{
     rack_text,
 };
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
-pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
+pub use regions::{Scope, Settable, counts_on_a_part, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use sequential::InTheWay;
 pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};

@@ -1,0 +1,546 @@
+# Every setting an object can have, with a value that changes what is laid of
+# the shape of object_settings.rs. "plate" starts a group: what the plate is
+# set to for it; "own:" before a setting there makes it the object's. The last
+# group, "untold", has those this shape has nothing for.
+plate	enable_support=1	support_type=normal(auto)	ironing_type=top	brim_type=outer_only	brim_width=2
+alternate_extra_wall	1
+bottom_layer_direction	0
+bottom_shell_layers	4
+bottom_shell_thickness	1
+bottom_solid_infill_flow_ratio	1.3
+bottom_surface_density	10%
+bottom_surface_expansion	1
+bottom_surface_pattern	monotonicline
+bridge_acceleration	65%
+bridge_angle	1
+bridge_density	10%
+bridge_flow	1.3
+bridge_global_fill	1
+bridge_no_support	1
+bridge_pattern	onewayrectilinear
+bridge_speed	32.5
+brim_fins	auto
+brim_flow_ratio	1.3
+brim_object_gap	1
+brim_type	inner_only
+brim_use_efc_outline	1
+brim_width	1
+cantilever_bridge_pattern	onewayrectilinear
+default_acceleration	650
+default_jerk	1
+detect_narrow_internal_solid_infill	0
+detect_overhang_wall	0
+detect_thin_wall	1
+dont_filter_internal_bridges	limited
+elefant_foot_compensation	1
+elefant_foot_compensation_layers	2
+elefant_foot_layers_density	50%
+enable_circle_compensation	1
+enable_extra_bridge_layer	external_bridge_only
+enable_overhang_speed	0
+enable_support	0
+ensure_vertical_shell_thickness	none
+extra_perimeters_on_overhangs	1
+fill_multiline	2
+filter_out_gap_fill	1
+fine_detail	balanced
+first_layer_travel_acceleration	1
+first_layer_travel_jerk	1
+fuzzy_skin	external
+gap_fill_target	everywhere
+gap_infill_speed	39
+hole_to_polyhole	1
+infill_anchor	520%
+infill_anchor_max	0
+infill_combination	1
+infill_direction	58.5
+infill_jerk	11.7
+infill_wall_overlap	19.5%
+initial_layer_acceleration	390
+initial_layer_travel_acceleration	1
+inner_wall_acceleration	13000
+inner_wall_jerk	11.7
+inner_wall_line_width	0
+inner_wall_speed	78
+internal_bridge_angle	1
+internal_bridge_density	125%
+internal_bridge_flow	1.3
+internal_bridge_speed	195%
+internal_solid_infill_acceleration	130%
+internal_solid_infill_pattern	monotonic
+internal_solid_infill_speed	130
+ironing_angle	1
+ironing_angle_fixed	1
+ironing_flow	13%
+ironing_inset	1
+ironing_pattern	concentric
+ironing_spacing	0.13
+ironing_speed	26
+ironing_type	no ironing
+is_infill_first	1
+layer_height	0.26
+make_overhang_printable	1
+min_width_top_surface	390%
+minimum_sparse_infill_area	19.5
+obj_additional_cooling_fan_speed	0
+obj_fan_max_speed	0
+obj_fan_min_speed	0
+obj_filament_max_volumetric_speed	0
+obj_internal_bridge_fan_speed	0
+obj_overhang_fan_threshold	10%
+obj_retraction_length	0
+obj_retraction_minimum_travel	0
+obj_retraction_speed	0
+obj_slow_down_for_layer_cooling	on
+obj_support_material_interface_fan_speed	0
+obj_wipe_distance	0
+obj_z_hop	0
+obj_z_hop_types	Normal Lift
+offset_layers	1
+only_one_wall_bottom	1
+only_one_wall_first_layer	1
+only_one_wall_top	0
+outer_wall_acceleration	650
+outer_wall_jerk	11.7
+outer_wall_speed	78
+over_support_surfaces	1
+overhang_1_4_speed	1
+overhang_2_4_speed	1
+overhang_4_4_speed	1
+overhang_ramp_acceleration	1
+overhang_reverse	1
+overhang_shadow_inner_wall	1
+precise_outer_wall	1
+precise_z_height	1
+print_flow_ratio	1.3
+raft_first_layer_density	100%
+raft_first_layer_expansion	2.6
+raft_layers	1
+resin_well_mode	lower_highest
+retract_after_outer_wall	1
+role_based_wipe_speed	0
+seam_gap	13%
+seam_position	nearest
+seam_slope_type	external
+separated_infills	1
+slice_closing_radius	0.0637
+slicing_mode	even_odd
+slowdown_for_curled_perimeters	1
+small_area_infill_flow_compensation	1
+small_support_perimeter_threshold	1
+solid_infill_direction	58.5
+solid_infill_filament	2
+solid_infill_rotate_template	0,30
+sparse_infill_acceleration	130%
+sparse_infill_density	26%
+sparse_infill_filament	2
+sparse_infill_line_width	0
+sparse_infill_pattern	lightning
+sparse_infill_rotate_template	0,30
+sparse_infill_speed	130
+staggered_inner_seams	1
+support_angle	1
+support_base_pattern	rectilinear-grid
+support_base_pattern_spacing	3.25
+support_expansion	1
+support_fin_walls	auto
+support_fins	auto
+support_interface_pattern	concentric
+support_interface_spacing	0.65
+support_interface_speed	104
+support_interface_top_layers	4
+support_ironing	1
+support_object_first_layer_gap	0.26
+support_object_xy_distance	0.455
+support_speed	104
+support_style	snug
+support_top_z_distance	0
+support_type	tree(auto)
+thick_bridges	1
+thick_internal_bridges	0
+top_bottom_infill_wall_overlap	32.5%
+top_layer_direction	0
+top_shell_layers	0
+top_solid_infill_flow_ratio	1.3
+top_surface_acceleration	650
+top_surface_density	0%
+top_surface_expansion	1
+top_surface_jerk	11.7
+top_surface_pattern	monotonic
+top_surface_speed	130
+travel_acceleration	13000
+travel_jerk	15.6
+tree_support_wall_count	1
+under_top_infill_layers	1
+wall_direction	cw
+wall_filament	2
+wall_generator	arachne
+wall_loops	3
+wipe_before_external_loop	1
+wipe_inward	1
+wipe_inward_distance	65%
+wipe_speed	104%
+xy_contour_compensation	1
+xy_hole_compensation	1
+zaa_enabled	1
+plate	enable_support=1	support_type=tree(auto)	support_ironing=1	raft_layers=2	support_interface_interlock=1	support_interface_filament=2
+max_bridge_length	0
+min_feature_size	0%
+raft_expansion	1.95
+support_bottom_z_distance	0
+support_filament_matching	1
+support_interface_filament	1
+support_ironing_direction	1
+support_ironing_flow	13%
+support_ironing_inset	1
+support_ironing_pattern	concentric
+support_ironing_spacing	0.13
+support_ironing_speed	1
+tree_support_angle_slow	32.5
+tree_support_branch_angle_organic	0
+tree_support_branch_diameter_organic	2.6
+tree_support_tip_diameter	1.04
+tree_support_top_rate	39%
+plate	brim_fins=auto	brim_type=brim_ears	brim_width=3
+brim_ears_detection_length	1.3
+brim_ears_max_angle	162.5
+brim_fin_corner_radius	2.6
+brim_fin_count	1
+brim_fin_gap	0.26
+brim_fin_height	2.6
+brim_fin_radius	7.8
+brim_fin_web_gap	0.3
+brim_fin_web_layout	side
+brim_fin_web_width	1
+plate	own:obj_override_filament=1	own:obj_slow_down_for_layer_cooling=on	own:obj_slow_down_layer_time=30	own:obj_nozzle_temperature_delta=5	ironing_type=top
+obj_close_fan_the_first_x_layers	6
+obj_deretraction_speed	11
+obj_dont_slow_down_outer_wall	on
+obj_full_fan_speed_layer	9
+obj_retract_before_wipe	30%
+obj_retract_lift_above	2
+obj_retract_lift_below	2
+obj_slow_down_layer_time	60
+obj_slow_down_min_speed	5
+obj_wipe	off
+plate	sparse_infill_pattern=lockedzag	sparse_infill_density=20%	only_one_wall_top=1
+infill_instead_top_bottom_surfaces	1
+infill_lock_depth	1.3
+locked_skeleton_infill_pattern	crosszag
+locked_skin_infill_pattern	rectilinear
+skeleton_infill_density	32.5%
+skeleton_infill_line_width	130%
+skin_infill_density	32.5%
+skin_infill_depth	2.6
+skin_infill_line_width	130%
+symmetric_infill_y_axis	1
+plate	enable_support=1	support_type=tree(auto)	support_style=tree_slim	tree_support_brim_width=3	tree_support_auto_brim=0
+support_critical_regions_only	1
+support_on_build_plate_only	1
+support_threshold_angle	39
+tree_support_branch_angle	52
+tree_support_branch_diameter	6.5
+tree_support_branch_diameter_angle	6.5
+tree_support_branch_distance	6.5
+tree_support_brim_width	3.9
+plate	fuzzy_skin=allwalls	fuzzy_skin_mode=combined	wall_generator=arachne	fuzzy_skin_thickness=0.4
+fuzzy_skin_mode	extrusion
+fuzzy_skin_thickness	0.26
+min_bead_width	40%
+min_even_wall_line_width	0.6
+min_odd_wall_line_width	0.6
+outer_wall_line_width	0.55
+small_perimeter_threshold	6
+wall_transition_length	300%
+plate	support_fins=auto	support_fin_walls=auto	support_fin_wall_cutouts=diamond
+support_fin_depth	1
+support_fin_gap	0.26
+support_fin_height	1
+support_fin_spacing	2
+support_fin_thickness	1.56
+support_fin_tine_base_rows	0
+support_fin_tine_depth	0.39
+support_fin_tine_spacing	3.9
+plate	top_surface_pattern=archimedeanchords	bottom_surface_pattern=archimedeanchords	bridge_angle=30
+align_infill_direction_to_model	1
+bottom_surface_fill_order	outward
+bottom_surface_global_fill	1
+calib_flowrate_topinfill_special_order	1
+center_of_surface_pattern	each_model
+relative_bridge_angle	1
+top_surface_global_fill	1
+top_surface_line_width	0.55
+plate	wall_generator=classic	detect_thin_wall=1	wall_loops=3	seam_slope_type=all
+scarf_joint_flow_ratio	1.3
+scarf_joint_speed	1%
+seam_slope_conditional	1
+seam_slope_entire_loop	1
+seam_slope_inner_walls	1
+seam_slope_min_length	26
+seam_slope_start_height	1
+seam_slope_steps	13
+plate	wall_loops=4	fuzzy_skin=allwalls	fuzzy_skin_noise_type=perlin	staggered_inner_seams=1
+fuzzy_skin_first_layer	1
+fuzzy_skin_noise_type	classic
+fuzzy_skin_octaves	5
+fuzzy_skin_persistence	0.65
+fuzzy_skin_point_distance	0.39
+fuzzy_skin_scale	1.3
+overhang_3_4_speed	1
+wipe_on_loops	1
+plate	make_overhang_printable=1	elefant_foot_compensation=0.2	enable_circle_compensation=1	hole_to_polyhole=1
+apply_scarf_seam_on_circles	0
+circle_compensation_manual_offset	1
+hole_to_polyhole_max_edges	3
+hole_to_polyhole_twisted	0
+make_overhang_printable_angle	71.5
+plate	default_acceleration=3000	enable_height_slowdown=1	slowdown_start_height=1	slowdown_end_height=5	slowdown_start_speed=100	slowdown_end_speed=60	slowdown_start_acc=2500	slowdown_end_acc=1500
+slowdown_end_acc	888
+slowdown_end_height	4
+slowdown_end_speed	33
+slowdown_start_height	2
+plate	ironing_type=top	top_surface_pattern=monotonic
+filament_ironing_flow	33%
+filament_ironing_inset	0.7
+filament_ironing_spacing	0.33
+filament_ironing_speed	11
+plate	overhang_ramp_acceleration=1000	enable_overhang_speed=1	overhang_reverse=1	enable_height_slowdown=1
+overhang_reverse_internal_only	1
+overhang_reverse_threshold	0%
+slowdown_start_acc	0
+slowdown_start_speed	0
+plate	top_surface_expansion=0.5	bottom_surface_expansion=0.5
+bottom_surface_expansion_direction	inward
+bottom_surface_expansion_margin	1
+top_surface_expansion_direction	inward
+top_surface_expansion_margin	1
+plate	under_top_infill_layers=3	under_top_infill_density=70%	sparse_infill_density=10%	top_shell_layers=2	top_shell_thickness=0	undertop_surface_pattern=zig-zag
+top_shell_thickness	2
+under_top_infill_density	52%
+under_top_infill_min_width	4
+under_top_infill_scope	topmost
+plate	zaa_enabled=1	ironing_type=top
+zaa_dont_alternate_fill_direction	1
+zaa_max_segment_rate	1
+zaa_min_z	0.065
+zaa_speed_scaling	0
+plate	enable_prime_tower=1	wall_filament=2	enable_support=1	support_type=normal(auto)	ironing_type=top	brim_type=outer_only	brim_width=2
+flush_into_infill	1
+support_filament	1
+support_interface_loop_pattern	1
+plate	fuzzy_skin=external	fuzzy_skin_mode=combined	fuzzy_skin_noise_type=ripple
+fuzzy_skin_layers_between_ripple_offset	2
+fuzzy_skin_ripple_offset	65%
+fuzzy_skin_ripples_per_layer	20
+plate	sparse_infill_pattern=3dhoneycomb	over_support_surfaces=1	enable_support=1
+infill_complete_top	1
+over_support_flow	1.3
+over_support_speed	1
+plate	sparse_infill_pattern=gyroid	adaptive_infill_mode=lobes	gyroid_optimized=1
+adaptive_infill_gradient	exponential
+adaptive_infill_interior_density	6.5%
+adaptive_infill_mode	disabled
+plate	sparse_infill_pattern=gyroid	sparse_infill_density=20%	infill_combination=1	infill_combination_max_layer_height=100%	layer_height=0.08
+brim_filament_id	2
+extra_solid_infills	10#2
+gyroid_optimized	1
+plate	sparse_infill_pattern=lightning	under_top_infill_layers=3
+lightning_overhang_angle	58.5
+lightning_prune_angle	58.5
+lightning_straightening_angle	58.5
+plate	enable_overhang_speed=1	overhang_shadow_inner_wall=1	slow_down_layers=0
+overhang_shadow_distance	500%
+overhang_shadow_speed_ratio	80%
+plate	enable_prime_tower=1	wall_filament=2	flush_into_infill=0	flush_into_support=0	flush_into_objects=0	enable_support=1
+bridge_line_width	0.35
+internal_solid_infill_line_width	0.55
+plate	enable_support=1	support_type=normal(auto)	ironing_type=top	brim_type=outer_only	brim_width=3	skirt_loops=1	support_interface_filament=2
+bottom_surface_filament	2
+ironing_filament	2
+plate	enable_support=1	support_type=normal(auto)	support_interface_interlock=1	support_interface_top_layers=4	support_interface_bottom_layers=3	support_interface_filament=2
+support_interface_interlock_beam_lines	3
+support_interface_interlock_layers	3
+plate	offset_layers=1	bridge_pattern=wave	cantilever_bridge_pattern=wave	infill_combination=1	detect_narrow_internal_solid_infill=0
+thick_wave_bridges	0
+wave_bridge_speed	9.1
+plate	sparse_infill_pattern=lateral-lattice	sparse_infill_density=20%	seam_slope_type=external	seam_slope_conditional=1	seam_slope_min_length=5
+lateral_lattice_angle_1	-58.5
+lateral_lattice_angle_2	58.5
+plate	wall_generator=arachne	wall_loops=4	wall_maximum_deviation=0.005	wall_maximum_resolution=0.01
+wall_maximum_deviation	0.05
+wall_maximum_resolution	0.5
+plate	bridge_pattern=spiralinset
+bridge_fill_order	outward
+plate	default_jerk=9	outer_wall_jerk=8	inner_wall_jerk=8	infill_jerk=8	top_surface_jerk=8	travel_jerk=10	initial_layer_jerk=7
+initial_layer_jerk	11.7
+plate	enable_height_slowdown=0	slowdown_start_height=1	slowdown_end_height=5	slowdown_start_speed=100	slowdown_end_speed=60	slowdown_start_acc=2500	slowdown_end_acc=1500
+enable_height_slowdown	1
+plate	enable_prime_tower=1	sparse_infill_filament=2	object_prime_tower=1
+top_surface_filament	2
+plate	enable_support=1	support_type=normal(auto)	small_support_perimeter_threshold=20
+small_support_perimeter_speed	30%
+plate	enable_support=1	support_type=normal(auto)	support_threshold_angle=0	support_line_width=0.6	support_remove_small_overhang=1
+support_line_width	0
+plate	enable_support=1	support_type=tree(auto)	support_style=tree_hybrid
+tree_support_auto_brim	0
+plate	enable_support=1	support_type=tree(auto)	support_style=tree_hybrid	support_anchors=auto	tree_support_auto_brim=0
+wall_sequence	outer wall/inner wall
+plate	fine_detail=fine_text
+fine_detail_speed	11
+plate	fuzzy_skin=allwalls	fuzzy_skin_thickness=0.4
+fuzzy_skin_skip_overhangs	1
+plate	hole_to_polyhole=1	only_one_wall_top=0
+hole_to_polyhole_threshold	0.2
+plate	hollow_interior=0	hollow_shell_thickness=0.8
+hollow_interior	1
+plate	hollow_interior=1	hollow_shell_thickness=1
+hollow_shell_thickness	0.5
+plate	infill_combination=1	infill_combination_max_layer_height=100%	layer_height=0.08	sparse_infill_density=20%
+infill_combination_max_layer_height	40%
+plate	ironing_type=top
+enforce_support_layers	25
+plate	outer_wall_line_width=0	inner_wall_line_width=0
+line_width	0.5
+plate	own:obj_override_filament=1	own:obj_fan_min_speed=20	own:obj_fan_max_speed=60	own:obj_slow_down_layer_time=30	own:obj_full_fan_speed_layer=3	own:obj_overhang_fan_speed=90
+obj_overhang_fan_speed	22
+plate	raft_layers=2	raft_contact_distance=0.1
+raft_contact_distance	0.3
+plate	resin_well_mode=lower_all	resin_rim_layers=3	resin_rim_wall_loops=0
+resin_rim_layers	5
+plate	seam_slope_type=all	seam_slope_conditional=1	seam_slope_min_length=3
+scarf_angle_threshold	179
+plate	skirt_loops=2	skirt_type=perobject
+skirt_start_angle	40
+plate	small_perimeter_threshold=5	small_perimeter_speed=20	travel_acceleration=5000	initial_layer_travel_acceleration=4000
+small_perimeter_speed	31
+plate	sparse_infill_pattern=crosshatch	sparse_infill_density=20%
+sparse_infill_smooth_factor	100%
+plate	sparse_infill_pattern=crosszag	infill_combination=1	top_surface_pattern=concentric
+top_surface_fill_order	outward
+plate	sparse_infill_pattern=crosszag	sparse_infill_density=20%	locked_zag=1
+infill_shift_step	0.52
+plate	sparse_infill_pattern=cubic	sparse_infill_density=20%
+sparse_infill_strategy	non_crossing
+plate	sparse_infill_pattern=lateral-honeycomb	sparse_infill_density=20%	seam_slope_type=all	seam_slope_conditional=1	seam_slope_min_length=5
+infill_overhang_angle	75
+plate	sparse_infill_pattern=triangles	sparse_infill_density=30%	wall_generator=arachne	wall_loops=3
+wall_distribution_count	3
+plate	stabilizer_supports=auto	stabilizer_bracing=1
+stabilizer_ring_spacing	2
+plate	support_fins=auto
+support_fin_lean_side_only	0
+plate	top_surface_density=60%	top_shell_layers=4	undertop_surface_pattern=monotonic
+undertop_surface_pattern	concentric
+plate	wall_filament=2	solid_infill_filament=2	support_interface_filament=2	enable_support=1	flush_into_infill=1
+outer_wall_filament	1
+plate	zaa_enabled=1	zaa_minimize_perimeter_height=35	top_surface_pattern=monotonicline
+zaa_minimize_perimeter_height	5
+plate	own:obj_temperature_change_in_layers=1
+obj_nozzle_temperature_delta	7
+plate	enable_pressure_advance=1
+obj_pressure_advance	0.07
+plate	own:obj_nozzle_temperature_delta=5
+obj_temperature_change_in_layers	1
+plate	untold
+bottom_color_penetration_layers	-
+bridge_expansion_extra	-
+brim_ears_outer_only	-
+brim_fin_corner_angle	-
+brim_fin_web_offset	-
+counterbore_hole_bridging	-
+curved_tops_dev_allow_by_object	-
+curved_tops_dev_allow_material_beside	-
+curved_tops_dev_allow_multi_filament	-
+curved_tops_dev_allow_multiple_objects	-
+curved_tops_dev_allow_raft	-
+curved_tops_dev_allow_supports_in_reach	-
+curved_tops_dev_allow_tall_skirt	-
+curved_tops_dev_allow_unverified_head	-
+curved_tops_dev_allow_variable_layer_height	-
+curved_tops_dev_allow_z_contouring	-
+curved_tops_dev_angle_ceiling	-
+curved_tops_dev_clearance_margin	-
+curved_tops_dev_contact_warning_only	-
+curved_tops_dev_flank_margin	-
+curved_tops_dev_head_lowest_part	-
+curved_tops_dev_land_tolerance	-
+curved_tops_dev_nozzle_tolerance_unrecorded	-
+curved_tops_dev_reach_margin	-
+curved_tops_dev_safe_lift	-
+curved_tops_dev_speed_cap	-
+curved_tops_dev_wipe_speed_cap	-
+curved_tops_enabled	-
+curved_tops_layers	-
+curved_tops_max_angle	-
+curved_tops_nozzle_tolerance	-
+curved_tops_pattern	-
+default_junction_deviation	-
+first_layer_infill_first	-
+flush_into_objects	-
+flush_into_support	-
+initial_layer_min_bead_width	-
+interface_shells	-
+interlocking_beam	-
+interlocking_beam_layer_count	-
+interlocking_beam_width	-
+interlocking_boundary_avoidance	-
+interlocking_depth	-
+interlocking_orientation	-
+make_overhang_printable_hole_size	-
+min_length_factor	-
+mmu_segmented_region_interlocking_depth	-
+obj_fan_cooling_layer_time	-
+obj_ironing_fan_speed	-
+obj_optional_cooling_fan_speed	-
+obj_override_filament	-
+object_prime_tower	-
+override_paint	-
+paint_depth_mm	-
+paint_depth_mode	-
+paint_depth_solid_interfaces	-
+paint_depth_walls	-
+paint_infill_override	-
+resin_rim_wall_loops	-
+scarf_overhang_threshold	-
+seam_prefer_part_joints	-
+stabilizer_brace_max_span	-
+stabilizer_brace_max_unbraced	-
+stabilizer_bracing	-
+stabilizer_column_length	-
+stabilizer_column_min_height	-
+stabilizer_column_shape	-
+stabilizer_column_width	-
+stabilizer_infill_density	-
+stabilizer_infill_pattern	-
+stabilizer_max_island_width	-
+stabilizer_pillar_base_diameter	-
+stabilizer_pillar_diameter	-
+stabilizer_points_per_ring	-
+stabilizer_rib_grip_from	-
+stabilizer_rib_tine_spacing	-
+stabilizer_supports	-
+stabilizer_tip_diameter	-
+stabilizer_tip_gap	-
+stabilizer_wall_loops	-
+support_anchor_count	-
+support_anchor_direction	-
+support_anchor_gap	-
+support_anchor_spacing	-
+support_anchor_tip_diameter	-
+support_anchors	-
+support_bottom_interface_spacing	-
+support_fin_wall_cutouts	-
+support_fin_wall_spacing	-
+support_interface_bottom_layers	-
+support_interface_interlock	-
+support_interface_not_for_body	-
+support_interface_nozzle_temperature	-
+support_remove_small_overhang	-
+support_threshold_overlap	-
+thin_feature_line_width	-
+thin_feature_min_size	-
+top_color_penetration_layers	-
+tree_support_branch_distance_organic	-
+unsupported_wall_last	-
+wall_transition_angle	-
+wall_transition_filter_deviation	-
