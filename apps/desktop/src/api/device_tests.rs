@@ -2884,6 +2884,7 @@ fn a_centauri_carbon_2_is_drawn_and_told_to_pause() {
             "led": { "status": 0 },
         }),
     );
+    mock.printer.lock().unwrap().spool = json!({ "filament_type": "ASA", "filament_name": "ASA", "brand": "Generic", "filament_color": "#445566" });
     mock.used();
     let probe = Probe::plain();
     probe.project("Elegoo", "Elegoo Centauri Carbon 2 0.4 nozzle");
@@ -2915,6 +2916,40 @@ fn a_centauri_carbon_2_is_drawn_and_told_to_pause() {
     assert!(!mock.printer.lock().unwrap().methods.contains(&1021));
     probe.confirmed(json!({ "action": "pause" }));
     assert!(mock.printer.lock().unwrap().methods.contains(&1021));
+    // What a slot holds: from its own dialog, not while it prints.
+    let slot = json!({ "unit": -1, "slot": 0 });
+    let why = "There is a print on the printer: what a slot holds cannot be changed now.";
+    let until = |shown: &dyn Fn(&Value) -> bool| {
+        for _ in 0..200 {
+            if shown(&probe.read()["reading"]) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("it never came");
+    };
+    until(&|r| r["slots"][0]["slots"][0]["can"]["edit"] == why);
+    assert_eq!(probe.refused("device_slot", slot.clone()), why);
+    mock.printer.lock().unwrap().changes = vec![
+        json!({ "id": 1, "method": 6000, "result": { "machine_status": { "status": 1, "sub_status": 0 } } }),
+    ];
+    until(&|r| r["state"] == "idle");
+    let shown = probe.ask("device_slot", slot.clone());
+    assert_eq!(
+        (&shown["canvas"], &shown["filament"]),
+        (&json!(true), &json!("Generic 0x0800"))
+    );
+    let holds = json!({ "action": "holds", "unit": -1, "slot": 0, "filament": "ELEGOO 0x0103", "color": "#a1b2c3" });
+    probe.confirmed(holds);
+    assert_eq!(
+        mock.printer.lock().unwrap().params["filament_color"],
+        "#A1B2C3"
+    );
+    let now = probe.read()["reading"]["slots"][0]["slots"][0].clone();
+    assert_eq!(
+        (&now["type"], &now["color"]),
+        (&json!("PETG"), &json!("#A1B2C3"))
+    );
     probe.never_said("cc2-key-5519");
     crate::device::cc2::TEST_PORT.store(0, std::sync::atomic::Ordering::SeqCst);
 }

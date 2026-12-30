@@ -615,6 +615,8 @@ function drawSlots(caps, r) {
   if (!shown) return;
   $('dv-slots-title').textContent = { ams: t('AMS'), canvas: t('CANVAS'), toolheads: t('Toolheads') }[caps.slots];
   const groups = r ? r.slots : [];
+  // The one spool of a Carbon 2 without a CANVAS (`elegoo_filament`).
+  if (caps.slots === 'canvas' && groups[0].slots.some((slot) => slot.can && slot.can.unit < 0)) $('dv-slots-title').textContent = groups[0].name;
   const box = $('dv-slots');
   const drawn = JSON.stringify([groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
   if (box.dataset.for !== drawn) {
@@ -657,20 +659,27 @@ function slotTile(slot) {
   const tile = el('div', { className: `dv-canister${slot.active ? ' active' : ''}${slot.loaded ? '' : ' empty'}` },
     el('span', { className: 'dv-can-name', textContent: slot.name }), can);
   if (!key) return tile;
+  // A CANVAS's slots have nothing to pick one for but what they hold.
+  const ams = deviceState.caps.slots === 'ams';
   const pick = (on) => {
     deviceState.slot = on ? key : null;
     drawSlots(deviceState.caps, deviceState.reading);
   };
   can.type = 'button';
   can.dataset.slot = key;
-  can.setAttribute('aria-pressed', String(picked));
-  can.addEventListener('click', () => pick(!picked));
+  if (ams) {
+    can.setAttribute('aria-pressed', String(picked));
+    can.addEventListener('click', () => pick(!picked));
+  } else {
+    can.disabled = Boolean(slot.can.edit);
+    can.addEventListener('click', () => attempt(() => editSlot(slot)));
+  }
   const edit = el('button', { type: 'button', className: 'icon dv-can-edit', title: slot.can.edit || t('Edit'), disabled: Boolean(slot.can.edit) }, monitorIcon('edit'));
   edit.dataset.slot = `edit/${key}`;
   edit.setAttribute('aria-label', `${t('Edit')} ${slot.name}`);
   edit.addEventListener('click', () => attempt(async () => {
-    pick(true);
-    await editSlot();
+    if (ams) pick(true);
+    await editSlot(slot);
   }));
   tile.append(edit);
   return tile;
@@ -683,7 +692,7 @@ function pickedSlot(r) {
 // The picked slot's "Load" and "Unload", each off with why.
 function drawSlot(r) {
   const slot = pickedSlot(r);
-  const cans = (r ? r.slots : []).some((group) => group.slots.some((one) => one.can));
+  const cans = deviceState.caps.slots === 'ams' && (r ? r.slots : []).some((group) => group.slots.some((one) => one.can));
   $('dv-slot').hidden = !cans && $('dv-ams-settings').hidden;
   $('dv-slot-name').textContent = slot ? [slot.name, slot.loaded ? slot.type : t('Empty')].filter(Boolean).join(' · ') : '';
   for (const id of ['load', 'unload']) {
@@ -975,9 +984,7 @@ $('dv-print-options').addEventListener('click', () => openSwitches('print'));
 
 // "AMS Materials Setting": the filaments made for the printer, a colour;
 // the nozzle temperatures are the preset's, shown as in the reference.
-async function editSlot() {
-  const slot = pickedSlot(deviceState.reading);
-  if (!slot) return;
+async function editSlot(slot) {
   const at = { unit: slot.can.unit, slot: slot.can.slot };
   const on = onDevice();
   const held = await call('device_slot', { ...on, ...at });
@@ -988,6 +995,9 @@ async function editSlot() {
     return option;
   }));
   select.value = held.filaments.some((one) => one.id === held.filament) ? held.filament : '';
+  // A CANVAS's (`elegoo_filament`): the printer's own list, and no "Reset".
+  $('slot-title').textContent = held.canvas ? t('Edit Filament') : t('AMS Materials Setting');
+  $('slot-reset').hidden = Boolean(held.canvas);
   $('slot-name').textContent = [held.name, held.type].filter(Boolean).join(' · ');
   $('slot-color').value = held.color || '#ffffff';
   $('slot-colors').replaceChildren(...held.colors.map((color) => {

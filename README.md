@@ -222,11 +222,11 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   monitor's layout ("Status": progress with Pause / Resume / Stop, the
   camera (a Snapmaker U1's and a Centauri Carbon's own too),
   temperatures, fans, speed, lamp, axes and extruder, the AMS, the
-  toolheads or a Centauri Carbon's CANVAS (looked at only); Bambu's
+  toolheads or a Centauri Carbon's CANVAS (the first Carbon's looked at only); Bambu's
   "HMS" and "Update"), drawn from what each family's API has: Bambu
   through UltraNet, a Snapmaker U1 and any Klipper printer (Moonraker),
   OctoPrint, the Elegoo Centauri Carbon (SDCP), the Centauri Carbon 2
-  (its own MQTT: readings, its camera, the CANVAS, nozzle and bed heat,
+  (its own MQTT: readings, its camera, the CANVAS and what its slots hold, nozzle and bed heat,
   the lamp, pause, stop and resume; not tried on a real one; no print is
   sent to it yet), PrusaLink (readings only). The Elegoo printers of a model stand in a list at the left, as
   Bambu's do. A Bambu printer with two extruders or a nozzle rack, or

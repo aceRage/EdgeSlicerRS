@@ -137,6 +137,9 @@ impl Session {
     /// filaments [{ id, name, type, low, high }] }`: the dialog of a slot,
     /// or why it cannot be set.
     pub(super) fn device_slot(&self, args: &Value) -> Result<Value, String> {
+        if let Some(own) = self.found(args)?.and_then(|found| found.device.slot(args)) {
+            return own;
+        }
         let (unit, slot) = ids(args)?;
         let (model, m) = self.slot_printer(args)?;
         if let Some(why) = allowed(&m, unit, slot).edit {

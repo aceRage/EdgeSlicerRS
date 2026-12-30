@@ -261,7 +261,7 @@ impl Device for Octo {
             ),
             Command::Tool { .. }
  | Command::Filament { .. }
- | Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
+ | Command::Update { .. } | Command::Spool(_) | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
         }
     }
 }

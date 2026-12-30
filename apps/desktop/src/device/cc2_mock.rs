@@ -26,6 +26,8 @@ pub struct Printer {
     pub status: Value,
     /// "canvas_info" of 2005, or null.
     pub canvas: Value,
+    /// "mono_filament_info" of 1061, or null: a firmware without it.
+    pub spool: Value,
     /// The "error_code" a command is answered with; none, no answer.
     pub takes: Option<i64>,
     /// Changes to be told, each once.
@@ -45,6 +47,32 @@ pub struct Printer {
     pub cut: bool,
 }
 
+impl Printer {
+    /// 2003 and 1055: the slot or the spool holds what it was told.
+    fn set(&mut self, method: i64) {
+        let told = &self.params;
+        let tray = match method {
+            2003 => {
+                let at = |key: &str| told[key].as_u64().unwrap() as usize;
+                &mut self.canvas["canvas_list"][at("canvas_id")]["tray_list"][at("tray_id")]
+            }
+            1055 => &mut self.spool,
+            _ => return,
+        };
+        for key in [
+            "brand",
+            "filament_type",
+            "filament_name",
+            "filament_code",
+            "filament_color",
+        ] {
+            tray[key] = told[key].clone();
+        }
+        tray["min_nozzle_temp"] = told["filament_min_temp"].clone();
+        tray["max_nozzle_temp"] = told["filament_max_temp"].clone();
+    }
+}
+
 pub struct Mock {
     pub port: u16,
     pub http: mock::Printer,
@@ -58,6 +86,7 @@ impl Mock {
             register: "ok",
             status,
             canvas: Value::Null,
+            spool: Value::Null,
             takes: Some(0),
             changes: Vec::new(),
             methods: Vec::new(),
@@ -185,14 +214,20 @@ fn serve(mut socket: TcpStream, printer: &Mutex<Printer>) -> Option<()> {
                     let mut result = match method {
                         1002 => printer.status.clone(),
                         2005 => json!({ "canvas_info": printer.canvas }),
+                        1061 => json!({ "mono_filament_info": printer.spool }),
                         1042 => json!({ "url": printer.video }),
                         _ => {
                             printer.params = asked["params"].clone();
+                            if printer.takes == Some(0) {
+                                printer.set(method);
+                            }
                             json!({})
                         }
                     };
                     result["error_code"] = match method {
                         1002 | 2005 => json!(0),
+                        1061 if printer.spool.is_null() => json!(1001),
+                        1061 => json!(0),
                         _ => match printer.takes {
                             Some(code) => json!(code),
                             None => continue,

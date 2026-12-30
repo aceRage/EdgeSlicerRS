@@ -29,6 +29,7 @@ mod cc2_link;
 pub(crate) mod cc2_mock;
 pub mod elegoo_camera;
 pub mod elegoo_canvas;
+pub mod elegoo_filament;
 pub mod klipper;
 pub mod octo;
 pub mod prusalink;
@@ -149,7 +150,8 @@ pub struct Slot {
     pub held: bool,
     /// What a toolhead holds can be changed from here (`Command::Filament`).
     pub edit: bool,
-    /// What can be done with it: a Bambu Lab printer's AMS.
+    /// What can be done with it: a Bambu Lab printer's AMS, and what a
+    /// Carbon 2's CANVAS holds (`edit` alone).
     pub can: Option<bambu_ams::Allowed>,
 }
 
@@ -268,6 +270,8 @@ pub enum Command {
         index: usize,
         filament: u1_filament::Filament,
     },
+    /// What a slot of a CANVAS, or the one spool without, is said to hold.
+    Spool(elegoo_filament::Spool),
     /// Millimetres of filament, negative to draw it back.
     Extrude(f64),
     /// "Update firmware" to the version the person was shown.
@@ -307,6 +311,15 @@ pub trait Device: Send + Sync {
     /// The question a `Command::Bambu` asks first, or why it cannot be.
     fn ask(&self, _order: &bambu_ams::Order, _printer: &str) -> Result<Confirm, String> {
         Err(tr(NOT_HERE))
+    }
+    /// The dialog of a slot (`{ unit, slot }`) whose filaments the family
+    /// itself lists; none where they are presets (Bambu's).
+    fn slot(&self, _args: &Value) -> Option<Result<Value, String>> {
+        None
+    }
+    /// The command such a dialog's answer is.
+    fn holds(&self, _args: &Value) -> Option<Result<Command, String>> {
+        None
     }
     /// The camera as frames (`caps.camera_frames`): "start" (`{ pace }`, how
     /// long after one frame the next is asked for, where the family says),
@@ -686,6 +699,27 @@ pub fn gate(
                 false,
             )
         }
+        Command::Spool(spool) => {
+            let slots = reading.slots.iter().flat_map(|(_, slots)| slots);
+            let named = slots.filter_map(|slot| Some((slot, slot.can.as_ref()?)));
+            let Some((slot, can)) = named
+                .into_iter()
+                .find(|(_, can)| (can.unit, can.slot) == (spool.unit, spool.slot))
+            else {
+                return refuse(&tr("The printer does not report this slot."));
+            };
+            if let Some(why) = &can.edit {
+                return refuse(why);
+            }
+            confirm(
+                tr("Edit Filament"),
+                set(
+                    &slot.name,
+                    format!("{}, {}", spool.filament.shown(), spool.color),
+                ),
+                false,
+            )
+        }
         Command::Extrude(mm) => {
             if !caps.jog.as_ref().is_some_and(|jog| jog.extrude) {
                 return refuse(&tr(NOT_HERE));
@@ -796,6 +830,9 @@ pub const MOVING: &str = "The printer is printing: the axes and the extruder can
 
 /// A change of toolhead while a job is on the printer.
 pub const CHANGING: &str = "There is a print on the printer: its toolheads cannot be changed now.";
+/// What a slot of a CANVAS holds, meanwhile.
+pub const HOLDING: &str =
+    "There is a print on the printer: what a slot holds cannot be changed now.";
 
 /// `Caps` for the page.
 pub fn caps_json(caps: &Caps) -> Value {

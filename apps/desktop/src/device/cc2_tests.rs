@@ -36,6 +36,8 @@ fn read(status: Value) -> Reading {
     reading_of(
         Seen {
             status,
+            canvas: Value::Null,
+            spool: Value::Null,
             units: Vec::new(),
         },
         &caps,
@@ -229,7 +231,12 @@ fn one_connection_while_it_is_looked_at_and_none_after() {
         let printer = mock.printer.lock().unwrap();
         assert_eq!((printer.most, printer.ids.len()), (1, 2));
         assert_eq!(printer.ids[0], printer.ids[1]);
-        assert!(printer.methods.iter().all(|m| matches!(m, 1002 | 2005)));
+        assert!(
+            printer
+                .methods
+                .iter()
+                .all(|m| matches!(m, 1002 | 2005 | 1061))
+        );
     }
     links.end();
     until(&mock.printer, |p| p.open == 0);
@@ -273,6 +280,139 @@ fn the_canvas_is_on_the_cards_while_one_is_connected() {
     wait(false);
 }
 
+/// An idle printer.
+fn idle() -> Value {
+    let mut status = printing();
+    status["machine_status"] = json!({ "status": 1 });
+    status
+}
+
+#[test]
+fn what_a_slot_holds_is_set_and_shown() {
+    let mock = Mock::start("123456", idle());
+    mock.printer.lock().unwrap().canvas = canvas();
+    let links = links();
+    let device = device(&mock, &links, None);
+    let caps = device.caps().unwrap();
+    let slots = |some: fn(&Printer) -> bool| {
+        until(&mock.printer, |p| {
+            device.link.look(&device.reach);
+            some(p)
+        });
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let slots = device.read(&caps).unwrap().slots;
+            if !slots.is_empty() {
+                return slots;
+            }
+            assert!(Instant::now() < end, "it never came");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    slots(|p| p.methods.contains(&2005));
+    let at = json!({ "unit": 0, "slot": 0 });
+    let shown = device.slot(&at).unwrap().unwrap();
+    assert_eq!(
+        (&shown["name"], &shown["filament"]),
+        (&json!("1"), &json!("ELEGOO 0x0000"))
+    );
+    assert_eq!(shown["colors"], json!(["#FF8800", "#112233"]));
+    let set = |filament: &str| {
+        let args = json!({ "unit": 0, "slot": 0, "filament": filament, "color": "#00ff00" });
+        let mut command = device.holds(&args).unwrap().unwrap();
+        let reading = device.read(&caps).unwrap();
+        gate(&mut command, &caps, &reading, "Mock").map(|_| command)
+    };
+    let command = set("Generic 0x0100").unwrap();
+    device.command(&caps, &command).unwrap();
+    // Shown at once, not with the next question.
+    let slot = device.read(&caps).unwrap().slots[0].1[0].clone();
+    assert_eq!(
+        (
+            slot.kind.as_str(),
+            slot.color.as_str(),
+            slot.detail.as_str()
+        ),
+        ("PETG", "#00FF00", "Generic PETG")
+    );
+    assert_eq!(
+        mock.printer.lock().unwrap().params["filament_max_temp"],
+        260
+    );
+    assert!(
+        device
+            .slot(&json!({ "unit": 0, "slot": 7 }))
+            .unwrap()
+            .is_err()
+    );
+
+    // The printer says no: said, and nothing is changed.
+    mock.printer.lock().unwrap().takes = Some(1003);
+    let why = device
+        .command(&caps, &set("ELEGOO 0x0200").unwrap())
+        .unwrap_err();
+    assert_eq!(why, "The printer refused the request as invalid.");
+
+    // Not while a print is on it.
+    mock.printer.lock().unwrap().changes = vec![
+        json!({ "id": 1, "method": 6000, "result": { "machine_status": { "status": 2, "sub_status": 2075 } } }),
+    ];
+    let end = Instant::now() + Duration::from_secs(10);
+    while device.read(&caps).unwrap().state != "printing" {
+        assert!(Instant::now() < end, "it never prints");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(set("Generic 0x0100").unwrap_err(), super::super::HOLDING);
+    assert_eq!(
+        device.slot(&at).unwrap().unwrap_err(),
+        super::super::HOLDING
+    );
+}
+
+#[test]
+fn without_a_canvas_the_one_spool_is_set() {
+    let mock = Mock::start("123456", idle());
+    {
+        let mut printer = mock.printer.lock().unwrap();
+        // Unplugged: its trays are said empty.
+        printer.canvas = json!({ "canvas_list": [{ "canvas_id": 0, "connected": 0, "tray_list": [{ "tray_id": 0, "filament_type": "", "filament_color": "" }] }] });
+        printer.spool = json!({ "tray_id": 0, "status": 0, "filament_type": "PLA", "filament_name": "PLA", "brand": "ELEGOO",
+            "filament_code": "0x0000", "filament_color": "#FFFFFF", "min_nozzle_temp": 190, "max_nozzle_temp": 230 });
+    }
+    let links = links();
+    let device = device(&mock, &links, None);
+    let caps = device.caps().unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let slots = loop {
+        let slots = device.read(&caps).unwrap().slots;
+        if !slots.is_empty() {
+            break slots;
+        }
+        assert!(Instant::now() < end, "it never came");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        (slots.len(), slots[0].0.as_str(), slots[0].1.len()),
+        (1, "Ext Spool", 1)
+    );
+    let args = json!({ "unit": -1, "slot": 0, "filament": "ELEGOO 0x0300", "color": "#D4B1DD" });
+    // Elegoo sells no plain TPU: not on the list.
+    assert!(device.holds(&args).unwrap().is_err());
+    let args = json!({ "unit": -1, "slot": 0, "filament": "ELEGOO 0x0301", "color": "#D4B1DD" });
+    let command = device.holds(&args).unwrap().unwrap();
+    device.command(&caps, &command).unwrap();
+    assert!(mock.printer.lock().unwrap().methods.contains(&1055));
+    let slot = device.read(&caps).unwrap().slots[0].1[0].clone();
+    assert_eq!(
+        (
+            slot.kind.as_str(),
+            slot.detail.as_str(),
+            slot.color.as_str()
+        ),
+        ("TPU", "ELEGOO TPU 95A", "#D4B1DD")
+    );
+}
+
 #[test]
 fn a_command_is_sent_once_and_its_answer_is_said() {
     let mock = Mock::start("s3cret-code", printing());
@@ -284,7 +424,7 @@ fn a_command_is_sent_once_and_its_answer_is_said() {
         device.command(&caps, &command).unwrap();
     }
     let told = |printer: &Printer| -> Vec<i64> {
-        let own = [1002, 2005];
+        let own = [1002, 2005, 1061];
         let told = printer.methods.iter().filter(|m| !own.contains(m));
         told.copied().collect()
     };
@@ -328,7 +468,7 @@ fn a_command_is_sent_once_and_its_answer_is_said() {
     until(&mock.printer, |p| {
         // The page goes on asking, so it is connected again.
         device.link.look(&device.reach);
-        p.ids.len() == 2 && p.methods.last() == Some(&2005)
+        p.ids.len() == 2 && matches!(p.methods.last(), Some(2005 | 1061))
     });
     assert_eq!(told(&mock.printer.lock().unwrap()).len(), before + 1);
 }
