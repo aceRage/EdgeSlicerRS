@@ -107,7 +107,7 @@ impl Kind {
             // An agent's test copy never comes near the system's store.
             _ if crate::test_mode::enabled() => Kind::File,
             "unavailable" => Kind::Unavailable,
-            _ if crate::MOCKED => Kind::File,
+            _ if crate::MOCKED || !cfg!(feature = "keychain") => Kind::File,
             _ => Kind::System,
         }
     }
@@ -130,19 +130,18 @@ pub fn open(kind: Kind, dir: Option<&Path>) -> Box<dyn Secrets> {
     }
 }
 
-#[cfg(not(any(test, feature = "mock")))]
+#[cfg(all(feature = "keychain", not(any(test, feature = "mock"))))]
 fn system() -> Box<dyn Secrets> {
     Box::new(System::new(Box::new(KeyringItem::new(Box::new(
         platform::store,
     )))))
 }
 
-/// A test build has no way to the real keychain.
-#[cfg(any(test, feature = "mock"))]
+/// A test build has no way to the real keychain, nor has one without the
+/// feature.
+#[cfg(any(test, feature = "mock", not(feature = "keychain")))]
 fn system() -> Box<dyn Secrets> {
-    Box::new(System::new(Box::new(Refusing(
-        "not in a test build".into(),
-    ))))
+    Box::new(System::new(Box::new(Refusing("not in this build".into()))))
 }
 
 /// What the system's store is called where this app runs.
@@ -500,7 +499,7 @@ impl Item for KeyringItem {
 }
 
 /// The real back-ends: never built into a test.
-#[cfg(not(any(test, feature = "mock")))]
+#[cfg(all(feature = "keychain", not(any(test, feature = "mock"))))]
 mod platform {
     use std::sync::Arc;
 

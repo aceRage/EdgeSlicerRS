@@ -50,6 +50,9 @@ pub struct Listed {
 /// Texts of a printer are cut to this: its job's name, and what it says.
 const JOB: usize = 200;
 const SAID: usize = 500;
+/// The name of a part of it, and how many heaters, fans or slots are told of.
+const NAME: usize = 64;
+const PARTS: usize = 32;
 
 /// Makes ids that do not tell what they stand for, with the hub's own key:
 /// a serial number is short enough to be found by trying them all.
@@ -124,12 +127,32 @@ impl Listed {
         clip(&out, most).to_owned()
     }
 
+    /// Its parts by names of a sane length; one with an endless id could
+    /// not be set from a phone either.
+    fn told_caps(&self, mut caps: Caps) -> Caps {
+        caps.heaters.retain(|heater| heater.id.len() <= NAME);
+        caps.fans.retain(|fan| fan.id.len() <= NAME);
+        caps.heaters.truncate(PARTS);
+        caps.fans.truncate(PARTS);
+        for heater in &mut caps.heaters {
+            heater.label = self.told(&heater.label, NAME);
+        }
+        for fan in &mut caps.fans {
+            fan.label = self.told(&fan.label, NAME);
+        }
+        caps
+    }
+
     fn told_reading(&self, mut reading: Reading) -> Reading {
         reading.file = self.told(&reading.file, JOB);
         reading.message = self.told(&reading.message, SAID);
+        reading.slots.truncate(PARTS);
+        for (_, slots) in &mut reading.slots {
+            slots.truncate(PARTS);
+        }
         for slot in reading.slots.iter_mut().flat_map(|(_, slots)| slots) {
             for text in [&mut slot.kind, &mut slot.color, &mut slot.detail] {
-                *text = self.told(text, 64);
+                *text = self.told(text, NAME);
             }
         }
         reading
@@ -327,28 +350,28 @@ impl Board {
     /// One more phone looks at the camera of a printer.
     pub fn watch(&self, id: &str) -> Result<Viewer, String> {
         let inner = &self.0;
-        let watched = inner.cameras.watch(id, || {
-            let (caps, reading, ip) = {
+        let listed = (lock(&inner.state).known.iter())
+            .find(|known| known.listed.id == id)
+            .map(|known| known.listed.clone())
+            .ok_or("no such printer")?;
+        // What it ends with later is told as well.
+        let of = listed.clone();
+        let told = move |why: &str| of.told(why, SAID);
+        let watched = inner.cameras.watch(id, told, || {
+            let (caps, reading) = {
                 let state = lock(&inner.state);
                 let known = state.known.iter().find(|k| k.listed.id == id);
                 let known = known.ok_or("no such printer")?;
                 match (&known.caps, &known.reading) {
-                    (Some(caps), Some(reading)) => {
-                        (caps.clone(), reading.clone(), known.listed.ip.clone())
-                    }
+                    (Some(caps), Some(reading)) => (caps.clone(), reading.clone()),
                     _ => return Err("the printer does not answer".into()),
                 }
             };
             let found = (inner.source.found(&inner.desk, id)?).ok_or("no such printer")?;
-            Pictures::of(found, &caps, &reading, &ip).ok_or_else(|| "it has no camera".into())
+            Pictures::of(found, &caps, &reading, &listed.ip)
+                .ok_or_else(|| "it has no camera".into())
         });
-        watched.map_err(|error| {
-            let state = lock(&inner.state);
-            match state.known.iter().find(|k| k.listed.id == id) {
-                Some(known) => known.listed.told(&error, SAID),
-                None => error,
-            }
-        })
+        watched.map_err(|error| listed.told(&error, SAID))
     }
 
     pub fn camera_state(&self, id: &str) -> Value {
@@ -596,6 +619,7 @@ fn ask(inner: &Inner, id: &str) {
     let mut seen = None;
     match said {
         Ok((caps, reading)) => {
+            let caps = known.listed.told_caps(caps);
             let reading = known.listed.told_reading(reading);
             seen = Some(Seen {
                 id: id.to_owned(),
