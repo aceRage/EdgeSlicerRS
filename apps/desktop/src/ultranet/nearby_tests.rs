@@ -90,18 +90,13 @@ fn other_device_lists_what_the_reference_lists() {
 
 #[test]
 fn a_printer_that_announces_itself_is_listed_with_its_last_address() {
-    let free = UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let listener = Listener::new(Place::Here(free));
+    let listener = Listener::new(Place::Here(0));
     assert!(listener.printers().is_empty());
     let printer = UdpSocket::bind("127.0.0.1:0").unwrap();
     for (serial, name) in [("01P09C470100142", "b"), ("00M09A350100777", "A")] {
         let said = announcement(serial, "127.0.0.1", name, "lan", "free");
         printer
-            .send_to(said.as_bytes(), ("127.0.0.1", free))
+            .send_to(said.as_bytes(), ("127.0.0.1", listener.port()))
             .unwrap();
     }
     let until = Instant::now() + Duration::from_secs(5);

@@ -279,6 +279,24 @@ fn settings_of(object: &ModelObject, global: &Settings) -> Settings {
     laid_over(&settings, &own)
 }
 
+/// The angle, in degrees from level, an object's tree supports go by, with
+/// the angle and overlap `given` in place of its settings'; none where it
+/// has normal ones.
+pub(super) fn tree_angle(
+    object: &ModelObject,
+    global: &Settings,
+    filaments: usize,
+    given: Option<(f64, f64)>,
+) -> Result<Option<f64>, String> {
+    let mut settings = settings_of(object, global);
+    if let Some((angle, _)) = given {
+        let angle = edge_config::Value::One(angle.to_string());
+        settings.insert("support_threshold_angle", angle);
+    }
+    let rule = Rule::of(&settings, filaments).map_err(|error| error.to_string())?;
+    Ok(rule.tree.then_some(rule.angle))
+}
+
 impl Session {
     /// What automatic supports would hold up of an object: `overhang_rule
     /// { project, object, angle, overlap }`. With `angle` (degrees) and

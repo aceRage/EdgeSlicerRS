@@ -201,7 +201,7 @@ fn supports_painted_go_into_the_model() {
         args(json!({ "op": "commit", "name": "Paint fin spots" })),
     );
     assert_eq!(done["done"], "Paint fin spots");
-    let painted: Vec<String> = {
+    let painted = |session: &Session| -> Vec<String> {
         let state = lock(&session.state);
         let file = state.projects[0].file.as_ref().unwrap();
         (file.model.objects().iter())
@@ -210,10 +210,30 @@ fn supports_painted_go_into_the_model() {
             .map(|(_, code)| code)
             .collect()
     };
+    let marks = painted(&session);
     assert!(
-        !painted.is_empty() && painted.iter().all(|code| code == "1C"),
-        "{painted:?}"
+        !marks.is_empty() && marks.iter().all(|code| code == "1C"),
+        "{marks:?}"
     );
+    // So are stabilizer points and anchor points, the other marks.
+    for (state, name, code) in [
+        (3, "Paint stabilizer points", "0C"),
+        (5, "Paint anchor points", "2C"),
+    ] {
+        event(
+            &session,
+            args(
+                json!({ "op": "paint", "rays": [ray], "state": state, "tool": "fill", "angle": 30.0 }),
+            ),
+        );
+        let (done, _) = event(&session, args(json!({ "op": "commit", "name": name })));
+        assert_eq!(done["done"], name);
+        let painted = painted(&session);
+        assert!(
+            !painted.is_empty() && painted.iter().all(|kept| kept == code),
+            "{painted:?}"
+        );
+    }
     // A state the tool does not paint is refused.
     assert!(
         session
@@ -888,4 +908,155 @@ fn a_painted_colour_is_split_off_as_a_part() {
     assert_eq!(detail["edit"]["undo"], "Split by painted colour");
     ask(&session, "undo", json!({ "project": project }));
     assert_eq!(marks(&first(&session)), marks(&painted));
+}
+
+/// `overhang_layers`' answer: its JSON, and how many triangles of each mark
+/// follow it.
+fn layered(session: &Arc<Session>, args: Value) -> (Value, [usize; 2]) {
+    let bytes = session
+        .call_bytes("overhang_layers", &args)
+        .unwrap_or_else(|error| panic!("overhang_layers {args}: {error}"));
+    let length = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+    let answer: Value = serde_json::from_slice(&bytes[4..4 + length]).unwrap();
+    let marks = marks(&bytes[(4 + length).next_multiple_of(4)..]);
+    let count = answer["count"].as_u64().unwrap_or(0) as usize;
+    assert_eq!(marks[0] + marks[1], count);
+    (answer, marks)
+}
+
+/// How many triangles are marked 1, and 2.
+fn marks(triangles: &[u8]) -> [usize; 2] {
+    assert_eq!(triangles.len() % 48, 0);
+    [1, 2].map(|mark| {
+        (triangles.chunks(48))
+            .filter(|triangle| triangle[15] == mark)
+            .count()
+    })
+}
+
+/// "By layer (before slicing)": what automatic supports hold up, though the
+/// object has them off, is found on its faces and layers, kept while nothing
+/// changes, painted as one step, and is what blockers leave after that.
+#[test]
+fn what_supports_would_hold_up_is_shown_by_layer_and_painted() {
+    let session = Arc::new(Session::new(None));
+    let opened = json!({ "path": reference(SMALL) });
+    let project = ask(&session, "project_open", opened)["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, matrix, [_, high]) = first_copy(&session, project);
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let object = scene["objects"][0]["id"].as_u64().unwrap();
+    let set = |key: &str, value: &str| {
+        ask(
+            &session,
+            "scene_edit",
+            json!({ "project": project, "op": "item_set", "object": object, "key": key, "value": value }),
+        );
+    };
+    set("support_type", "normal(manual)");
+    set("enable_support", "0");
+    let args = |have: Value| json!({ "project": project, "copy": copy, "have": have });
+    // Not without the tool open.
+    let refused = session
+        .call_bytes("overhang_layers", &args(Value::Null))
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "the support painting tool is not open on this object"
+    );
+    let opened = ask(
+        &session,
+        "paint_open",
+        json!({ "project": project, "copy": copy, "kind": "supports" }),
+    );
+    let (first, [held, _]) = layered(&session, args(Value::Null));
+    assert!(held > 0, "{first}");
+    assert_eq!(first["tree"], false);
+    let tops: Vec<f64> = (first["tops"].as_array().unwrap().iter())
+        .filter_map(Value::as_f64)
+        .collect();
+    assert!((tops.last().unwrap() - high[2]).abs() < 0.3, "{tops:?}");
+    let over = first["over"].as_u64().unwrap() as usize;
+    assert!(over > 0 && over < tops.len(), "{first}");
+    assert!(
+        (first["said"].as_str().unwrap())
+            .starts_with(&format!("{over} of {} layers overhang (", tops.len()))
+    );
+    // Kept while nothing changed: the page has it, or is given it again.
+    let (same, _) = layered(&session, args(first["number"].clone()));
+    assert_eq!(same, json!({ "same": true }));
+    let (again, _) = layered(&session, args(Value::Null));
+    assert_eq!(again["number"], first["number"]);
+    // Layer by layer: as many as it says have something on them.
+    let cut = |number: &Value, layer: usize| {
+        let args = json!({ "number": number, "layer": layer });
+        session.call_bytes("overhang_layer_cut", &args)
+    };
+    let filled = (1..=tops.len())
+        .filter(|layer| {
+            let bytes = cut(&first["number"], *layer).unwrap();
+            let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+            assert_eq!(marks(&bytes[4..]).iter().sum::<usize>(), count);
+            count > 0
+        })
+        .count();
+    assert_eq!(filled, over);
+    assert!(cut(&first["number"], 0).is_err());
+    assert!(cut(&first["number"], tops.len() + 1).is_err());
+    // A steeper threshold set in the tool finds no less.
+    let mut steep = args(Value::Null);
+    steep["angle"] = json!(60);
+    steep["overlap"] = json!(50);
+    let (more, _) = layered(&session, steep);
+    assert_ne!(more["number"], first["number"]);
+    assert!(more["over"].as_u64().unwrap() >= over as u64);
+
+    // "Block highlighted" is one step, and then nothing is held up there.
+    let (first, _) = layered(&session, args(Value::Null));
+    let highlighted = |state: u8, name: &str| {
+        let args = json!({ "project": project, "matrix": matrix, "op": "highlighted", "state": state, "name": name });
+        event(&session, args)
+    };
+    let (done, painted) = highlighted(2, "Block highlighted supports");
+    let all: u64 = (opened["parts"].as_array().unwrap().iter())
+        .filter_map(|part| part["triangles"].as_u64())
+        .sum();
+    assert!(painted > 0 && (painted as u64) < all, "{painted} of {all}");
+    assert_eq!(done["done"], "Block highlighted supports");
+    assert_eq!(done["states"], json!([2]));
+    assert_eq!(
+        done["edited"]["project"]["edit"]["undo"],
+        "Block highlighted supports"
+    );
+    let (blocked, [still, loose]) = layered(&session, args(first["number"].clone()));
+    assert_ne!(blocked["number"], first["number"]);
+    assert!(loose > 0 && still < held, "{still} of {held}, {loose}");
+    // Another tool on the object has none of it.
+    ask(&session, "paint_close", json!({}));
+    assert!(cut(&blocked["number"], 1).is_err());
+}
+
+/// A preview asked for anew calls the one on its way off.
+#[test]
+fn a_preview_by_layer_gives_way_to_the_next() {
+    let session = Arc::new(Session::new(None));
+    let opened = json!({ "path": reference(SMALL) });
+    let project = ask(&session, "project_open", opened)["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, ..) = first_copy(&session, project);
+    ask(
+        &session,
+        "paint_open",
+        json!({ "project": project, "copy": copy, "kind": "supports" }),
+    );
+    let work = Arc::new(super::Work {
+        progress: Default::default(),
+        cancel: std::sync::atomic::AtomicBool::new(false),
+        memory: super::super::memory::Guard::default(),
+    });
+    session.paint.layers.on_its_way(work.clone());
+    layered(&session, json!({ "project": project, "copy": copy }));
+    assert!(work.cancel.load(std::sync::atomic::Ordering::Relaxed));
 }

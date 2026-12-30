@@ -243,10 +243,7 @@ mod tests {
 
     #[test]
     fn a_server_that_is_off_and_one_that_hangs_are_told_apart() {
-        let off = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = off.local_addr().unwrap().to_string();
-        drop(off);
-        let trouble = Spoolman::new(&address, quick())
+        let trouble = Spoolman::new("127.0.0.1:1", quick())
             .unwrap()
             .take(1, 2.0)
             .unwrap_err();

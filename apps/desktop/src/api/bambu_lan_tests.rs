@@ -1449,14 +1449,10 @@ const SENT_TO_A_P1S: &str = r##"{"ams_mapping":"[1,-1]","ams_mapping2":"[{\"ams_
 #[test]
 fn printers_on_the_network_are_listed_and_followed_to_a_new_address() {
     use crate::ultranet::nearby::{Listener, Place, tests::announcement};
-    let port = {
-        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
-    };
     let mock = Mock::new(Setup::default());
     let dir = tempfile::tempdir().unwrap();
     let mut session = Session::with_bridge(Some(dir.path().to_owned()), mock.launcher(), quick());
-    session.bambu.nearby = Listener::new(Place::Here(port));
+    session.bambu.nearby = Listener::new(Place::Here(0));
     let probe = Probe {
         session: Arc::new(session),
         answers: Mutex::new(Vec::new()),
@@ -1465,6 +1461,7 @@ fn printers_on_the_network_are_listed_and_followed_to_a_new_address() {
     // The first look begins to listen; none is there yet.
     let nearby = |probe: &Probe| probe.ask("bambu_printers", json!({}))["nearby"].clone();
     assert_eq!(nearby(&probe), json!([]));
+    let port = probe.session.bambu.nearby.port();
     let printer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let announce = |serial, name| {
         let said = announcement(serial, "127.0.0.1", name, "lan", "free");

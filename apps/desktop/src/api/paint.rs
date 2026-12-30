@@ -27,6 +27,9 @@
 //! - `overhang_rule`: what automatic supports would hold up
 //!   (`paint/overhang_rule.rs`); `overhang_angles`: from which angle, for
 //!   each object, for "Show Overhang".
+//! - `overhang_layers`, `overhang_layer_cut` (bytes),
+//!   `overhang_layers_cancel`: "By layer (before slicing)"
+//!   (`paint/overhang_layers.rs`).
 //! - `seam_auto`, `seam_auto_cancel`: "Auto-paint seam"
 //!   (`paint/auto_seam.rs`).
 
@@ -50,21 +53,28 @@ use super::{File, Session, Work, edit::push_step, lock, needed, whole};
 
 mod auto_seam;
 mod look;
+mod overhang_layers;
 mod overhang_rule;
 mod spray;
 
 /// The calls answered here as JSON.
-pub(super) const JSON: [&str; 7] = [
+pub(super) const JSON: [&str; 8] = [
     "paint_open",
     "paint_close",
     "overhang_rule",
     "overhang_angles",
+    "overhang_layers_cancel",
     "seam_auto",
     "seam_auto_cancel",
     "spray_cost",
 ];
 /// The calls answered here in bytes.
-pub(super) const BYTES: [&str; 2] = ["paint_mesh", "paint_event"];
+pub(super) const BYTES: [&str; 4] = [
+    "paint_mesh",
+    "paint_event",
+    "overhang_layers",
+    "overhang_layer_cut",
+];
 
 /// How many triangles of a part's mesh go back to the page together.
 const CHUNK: usize = 1024;
@@ -85,6 +95,8 @@ pub(super) struct Cache {
     painter: std::sync::Mutex<Option<Painter>>,
     /// The "Auto-paint seam" on its way.
     auto: std::sync::Mutex<Option<Arc<Work>>>,
+    /// "By layer (before slicing)" of the support tool.
+    layers: overhang_layers::Previews,
 }
 
 /// One printed part being painted.
@@ -453,11 +465,16 @@ impl Session {
             "paint_open" => self.paint_open(args),
             "paint_close" => {
                 self.seam_auto_cancel();
+                self.paint.layers.clear();
                 *lock(&self.paint.painter) = None;
                 Ok(json!({}))
             }
             "overhang_rule" => self.overhang_rule(args),
             "overhang_angles" => self.overhang_angles(args),
+            "overhang_layers_cancel" => {
+                self.paint.layers.clear();
+                Ok(json!({}))
+            }
             "seam_auto" => self.seam_auto(args),
             "spray_cost" => self.spray_cost(args),
             "seam_auto_cancel" => {
@@ -472,6 +489,8 @@ impl Session {
         match name {
             "paint_mesh" => self.paint_mesh(),
             "paint_event" => self.paint_event(args),
+            "overhang_layers" => self.overhang_layers(args),
+            "overhang_layer_cut" => self.overhang_layer_cut(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -682,6 +701,9 @@ impl Session {
     ///   `seen`: lays the layer of texture on from there, and with `seen`
     ///   or a frame paints what is seen and nothing else. Answers `seen`,
     ///   false when nothing is, and nothing was changed.
+    /// - `highlighted`, `state` (1 or 2), `name`: every triangle that hangs
+    ///   over by the preview held (`overhang_layers`), held up or not, is
+    ///   painted whole ("Enforce highlighted", "Block highlighted").
     /// - `erase_all`, `name`: "Erase all painting" (the step "Reset
     ///   selection", as every gizmo names it).
     /// - `remap`, `map` (`[[from, to], ...]`, filaments from 1): "Remap":
@@ -1075,6 +1097,21 @@ impl Session {
                     if only.is_none_or(|only| part.id == only) {
                         let all = 0..part.mesh.triangles.len() as u32;
                         (part.selector).load_all(all.map(|t| (t, code.as_str())), state);
+                    }
+                }
+                committed = Some(needed(args, "name")?.to_owned());
+            }
+            "highlighted" => {
+                let state = u8::try_from(whole(args, "state")?).map_err(|_| "state is too high")?;
+                if painter.kind != PaintKind::Supports || !(1..=2).contains(&state) {
+                    return Err("only supports are enforced or blocked by what hangs over".into());
+                }
+                let marks = (self.paint.layers.triangles(painter.object))
+                    .filter(|marks| marks.len() == painter.parts.len())
+                    .ok_or("what hangs over is not known yet")?;
+                for (part, marks) in painter.parts.iter_mut().zip(marks) {
+                    for at in (0..marks.len()).filter(|at| marks[*at] != 0) {
+                        part.selector.set_facet(at, state);
                     }
                 }
                 committed = Some(needed(args, "name")?.to_owned());
