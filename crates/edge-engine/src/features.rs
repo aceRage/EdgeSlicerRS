@@ -23,7 +23,7 @@ use edge_geom::Point2;
 use edge_infill::IronedSurface;
 
 use crate::regions::{Regions, StageSettings};
-use crate::sublayers::{Nth, Rise, loop_in, path_in, rises as rises_of};
+use crate::sublayers::{Laid, Nth, Rise, loop_in, path_in, rises as rises_of};
 
 /// The settings that name a feature's filament.
 pub(crate) const KEYS: [&str; 7] = [
@@ -611,7 +611,9 @@ pub(crate) fn part_out(
         let mut thinner: BTreeMap<Nth, Taken> = BTreeMap::new();
         let mut lies: BTreeMap<Nth, Vec<Option<Rise>>> = BTreeMap::new();
         for (index, height) in heights.iter().copied().enumerate().take(layers.len()) {
-            let passes = |filament: usize| sublayers.at(regions, key, filament, index);
+            let passes = |filament: usize, at: Option<Point2>| {
+                sublayers.at(regions, key, filament, (index, height), at)
+            };
             let walls = &mut slots.walls_by[slot][index];
             let fills = &mut slots.fills_by[slot][index];
             let ironing: &[usize] = ironed
@@ -693,17 +695,19 @@ pub(crate) fn part_out(
                     }
                     continue;
                 }
-                let filled =
-                    passes(into[at]).filter(|_| at < of_walls || sublayers.fills(into[at]));
+                let filled = passes(into[at], path.points.first().copied())
+                    .filter(|_| at < of_walls || sublayers.fills(into[at]));
                 let filament = match filled {
-                    Some([whole]) => whole.filament,
-                    Some(passes) => {
+                    Some(Laid {
+                        passes: [whole], ..
+                    }) => whole.filament,
+                    Some(laid) => {
                         for (order, (pass, (filament, rise))) in
-                            passes.iter().zip(rises_of(passes)).enumerate()
+                            laid.passes.iter().zip(rises_of(&laid)).enumerate()
                         {
-                            let last = order + 1 == passes.len();
-                            let share = pass.height / height;
-                            if let Some(own) = path_in(&path, share, last, height) {
+                            let last = order + 1 == laid.passes.len();
+                            let share = pass.height / laid.height;
+                            if let Some(own) = path_in(&path, share, last, laid.height) {
                                 layer_of(&mut thinner, filament, layers.len(), index)
                                     .1
                                     .push(own);
@@ -731,11 +735,20 @@ pub(crate) fn part_out(
                 continue;
             }
             let split = |line: &ExtrusionLoop| {
-                passes(features.wall_at(line.depth)).filter(|passes| passes.len() > 1)
+                passes(
+                    features.wall_at(line.depth),
+                    line.polygon.points.first().copied(),
+                )
+                .filter(|laid| laid.passes.len() > 1)
             };
             // A wall in a filament of its own goes by the whole pattern.
             let of = |line: &ExtrusionLoop| match features.wall_at(line.depth) {
-                own if let Some([whole]) = passes(own) => whole.filament,
+                own if let Some(Laid {
+                    passes: [whole], ..
+                }) = passes(own, line.polygon.points.first().copied()) =>
+                {
+                    whole.filament
+                }
                 own if own != features.wall => turns.at(own, home, index),
                 own => turns.at_wall(own, home, index, line.depth),
             };
@@ -798,9 +811,9 @@ pub(crate) fn part_out(
             for island in islands {
                 let (theirs, laid_in) = (&loops[island.clone()], &laid_in[island]);
                 // All the walls of an island a pass lays, as one island.
-                if let Some(passes) = theirs.iter().find_map(split) {
-                    for (pass, (filament, rise)) in passes.iter().zip(rises_of(passes)) {
-                        let share = pass.height / height;
+                if let Some(laid) = theirs.iter().find_map(split) {
+                    for (pass, (filament, rise)) in laid.passes.iter().zip(rises_of(&laid)) {
+                        let share = pass.height / laid.height;
                         let own: Vec<ExtrusionLoop> = (theirs.iter())
                             .filter(|line| split(line).is_some())
                             .map(|line| loop_in(line, share))

@@ -572,7 +572,7 @@ pub(crate) fn notes(
     used: &[usize],
     painted: &[usize],
     thinner: &crate::sublayers::Asked,
-    not_thinner: Option<&str>,
+    left_out: &std::collections::BTreeSet<usize>,
 ) -> Result<Vec<String>, ConfigError> {
     const WHOLE: &str = "that is not done yet, and whole layers are laid in turns";
     let on = |key: &str| Ok::<_, ConfigError>(settings.flag(key)?.unwrap_or(false));
@@ -635,9 +635,10 @@ pub(crate) fn notes(
             Way::Split | Way::Whole | Way::AsSet => None,
         };
         if let Some((what, instead)) = splits {
-            let with = not_thinner
-                .map(|with| format!(" with {with}"))
-                .unwrap_or_default();
+            let with = match left_out.contains(number) {
+                true => " on a wider nozzle that lays several layers together (nozzle_diameter)",
+                false => "",
+            };
             notes.push(format!("{name}: {what}{with}; {instead}"));
         }
         if bias && row.bias() != 0.0 {

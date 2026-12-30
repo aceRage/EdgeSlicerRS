@@ -1968,21 +1968,12 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
     let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
     // Mixes laid as a thinner layer of each filament in every layer.
     let mut thinner = crate::sublayers::Asked::of(&settings, &mixed, &mixed_used)?;
-    let own_heights: Vec<f64> = (own.iter().flat_map(|own| &own.settings))
+    let all_heights: Vec<f64> = (own.iter().flat_map(|own| &own.settings))
         .filter(|(key, _)| key == "layer_height")
         .filter_map(|(_, height)| height.trim().parse().ok())
+        .chain([layer_height])
         .collect();
-    let not_thinner = crate::sublayers::hindered(
-        &settings,
-        &thinner,
-        &mixed,
-        &on_plate,
-        &own_heights,
-        layer_height,
-    )?;
-    if not_thinner.is_some() {
-        thinner = crate::sublayers::Asked::default();
-    }
+    let by_slab = thinner.leave_out(&settings, &mixed, &on_plate, &all_heights)?;
     let thinned = crate::sublayers::Thinned::new(&thinner, &mixed, &painted);
     let plate_layers = crate::layering::PlateLayers {
         settings: &settings,
@@ -2261,7 +2252,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         &mixed_used,
         &mixed_painted,
         &thinner,
-        not_thinner,
+        &by_slab,
     )?);
     // A gradient goes over each object's own height, and so do those.
     if !thinner.is_empty() || mixed_used.iter().any(|number| mixed.is_gradient(*number)) {
@@ -3642,10 +3633,22 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         let mut printed: Vec<(usize, Vec<usize>)> = (keys.iter().zip(&used))
             .map(|(key, walls)| (*walls, regions.features(*key).lines().to_vec()))
             .collect();
+        // A mix is on the nozzle of the filaments it is made of.
+        let of_nozzles: Vec<crate::nozzle_process::Printed> = (keys.iter().zip(&printed))
+            .map(|(key, (walls, lines))| {
+                let wall = regions.features(*key).wall;
+                crate::nozzle_process::Printed {
+                    walls: *walls,
+                    all: crate::mixed::made_of(&mixed, lines.iter().copied()),
+                    by_layer: mixed.row(wall).is_some()
+                        && !(thinner.shared(wall) && thinner.region(&mixed, regions, *key, wall)),
+                }
+            })
+            .collect();
         let merging = crate::nozzle_process::merging_regions(
             settings,
             &on_plate,
-            &printed,
+            &of_nozzles,
             layer_height,
             names,
         )?;
@@ -6461,8 +6464,9 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             .map(|layer| layer.regions.as_slice())
             .collect();
         let sublayers = crate::sublayers::Sublayers::new(
-            &thinner, &mixed, regions, &keys, &shares, &whole, &cut,
+            &thinner, &mixed, regions, &keys, &shares, &whole, &cut, &slabs,
         )?;
+        size_notes.extend(sublayers.notes.iter().cloned());
         let mut pictured = crate::features::Pictured {
             regions: Default::default(),
             groups: groups.clone(),

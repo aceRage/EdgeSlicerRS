@@ -3002,8 +3002,22 @@ pub(crate) struct Merging {
     pub notes: Vec<String>,
 }
 
-/// The same for regions, each given as the filament of its inner walls and
-/// all it prints in. Not as the reference, which goes by the inner walls'
+/// What a region of a plate prints in, for [`merging_regions`].
+pub(crate) struct Printed {
+    /// The filament of its inner walls.
+    pub walls: usize,
+    /// Every one it prints in.
+    pub all: Vec<usize>,
+    /// Whether its walls are in a mix that is not laid by shares
+    /// (`crate::sublayers`): each layer is a turn of it then, so none are taken
+    /// together that the nozzle can lay alone (PrintObject.cpp
+    /// `compute_adaptive_merge_groups`: "is never banded"). Ones too thin for
+    /// it the reference lays all the same, thinner than the nozzle can; here
+    /// they are a slab, and that is a turn.
+    pub by_layer: bool,
+}
+
+/// The same for regions. Not as the reference, which goes by the inner walls'
 /// nozzle alone and so has a 0.4 mm nozzle lay outer walls 0.4 mm high: a
 /// region takes no more layers together than every nozzle it prints from
 /// can lay, and one that no two layers are left for prints layer by layer,
@@ -3011,11 +3025,11 @@ pub(crate) struct Merging {
 pub(crate) fn merging_regions(
     settings: &Settings,
     plate: &OnPlate,
-    regions: &[(usize, Vec<usize>)],
+    regions: &[Printed],
     layer_height: f64,
     names: Names,
 ) -> Result<Merging, Failure> {
-    let walls: Vec<usize> = regions.iter().map(|(walls, _)| *walls).collect();
+    let walls: Vec<usize> = regions.iter().map(|region| region.walls).collect();
     let (Some(mut layings), Some(tools)) = (
         merging(settings, plate, &walls, layer_height)?,
         mixed(settings)?,
@@ -3023,7 +3037,11 @@ pub(crate) fn merging_regions(
         return Ok(Merging::default());
     };
     let mut notes: Vec<String> = Vec::new();
-    for (laying, (walls, all)) in layings.iter_mut().zip(regions) {
+    for (laying, region) in layings.iter_mut().zip(regions) {
+        if region.by_layer && layer_height >= laying.range.min - EPSILON {
+            laying.size = 1;
+        }
+        let Printed { walls, all, .. } = region;
         // The lowest any finer nozzle it prints from lays.
         let finer = (all.iter())
             .filter(|filament| tools.size_of(**filament) < tools.size_of(*walls) - EPSILON)
