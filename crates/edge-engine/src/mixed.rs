@@ -777,9 +777,7 @@ pub(crate) fn notes(
     let split = on("dithering_local_z_mode")?;
     let parts = on("dithering_local_z_whole_objects")?;
     let bias = crate::mix_bias::asked(settings)?;
-    let inset = settings
-        .float("mixed_filament_surface_indentation")?
-        .unwrap_or(0.0);
+    let indented = crate::mix_indent::asked(settings)?.is_some();
     let mut notes = Vec::new();
     if !used.is_empty() && !mixed.dropped().is_empty() {
         notes.push(format!(
@@ -855,9 +853,10 @@ pub(crate) fn notes(
                 ));
             }
         }
-        if inset != 0.0 {
+        if indented && !on_paint {
             notes.push(format!(
-                "{name}: mixed_filament_surface_indentation is not followed: the surface stays where it is"
+                "{name}: mixed_filament_surface_indentation is for what is painted, as in the \
+                 reference: a part in it keeps its size"
             ));
         }
     }

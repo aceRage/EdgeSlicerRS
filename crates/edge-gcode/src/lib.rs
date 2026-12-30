@@ -94,7 +94,7 @@ use rayon::prelude::*;
 use timing::{Timed, Timing};
 
 pub use adaptive::{AdaptiveAdvance, AdvanceModel};
-pub use bambu_tower::{Cools, TowerRamming, TowerVisit};
+pub use bambu_tower::{Cools, TowerRamming, TowerRunIn, TowerVisit};
 pub use calib::{
     AdvanceFirmware, Calibration, CalibrationKind, Corner, JerkForm, ShaperFirmware, StringingGrid,
 };
@@ -7598,8 +7598,10 @@ impl<'a> Writer<'a> {
     /// The order walls go down in that begin at `at`: from a brim outside alone
     /// they go on inward (PerimeterGenerator.cpp `outer_walls_first_for_brim`).
     fn wall_order_at(&self, at: Option<&Point2>) -> WallOrder {
-        let from_brim =
-            self.state.first_layer && at.is_some_and(|at| self.settings.plate.outer_first_at(*at));
+        // The plate's, which a region's own settings do not hold.
+        let plate = self.all.first().map(|print| &print.plate);
+        let from_brim = self.state.first_layer
+            && (at.zip(plate)).is_some_and(|(at, plate)| plate.outer_first_at(*at));
         match from_brim {
             true => WallOrder::OuterInner,
             false => self.settings.wall_order,

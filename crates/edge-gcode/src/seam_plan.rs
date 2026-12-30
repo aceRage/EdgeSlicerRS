@@ -141,6 +141,10 @@ pub struct SeamObject<'a> {
     /// Whether its seams are kept off overhangs
     /// ([`PrintSettings::seam_off_overhangs`]), where it says so itself.
     pub off_overhangs: Option<bool>,
+    /// Whether a wall behind another starts on round from it
+    /// (`staggered_inner_seams`; SeamPlacer.cpp `place_seam` reads the
+    /// object's), where it says so itself.
+    pub staggered: Option<bool>,
 }
 
 /// One part of an object, where it stands on the bed.
@@ -184,6 +188,9 @@ struct Frame {
     part_joints: bool,
     /// Whether they are kept off overhangs.
     off_overhangs: bool,
+    /// Whether a wall behind another starts on round from it, where the
+    /// object says so itself.
+    staggered: Option<bool>,
 }
 
 /// One place an outer wall's seam might go (SeamPlacer.hpp
@@ -917,8 +924,8 @@ impl Plan {
     /// nearest it (SeamPlacer.cpp `place_seam`). `turned` says the wall
     /// is laid the other way round from its points, `nozzle` where the
     /// nozzle is, and `staggered` that a wall behind another starts on
-    /// round from it (`staggered_inner_seams`). None where the layer has
-    /// no outer wall to go by.
+    /// round from it (`staggered_inner_seams`), where its object does not
+    /// say so itself. None where the layer has no outer wall to go by.
     pub(crate) fn place(
         &self,
         layer: usize,
@@ -1068,6 +1075,7 @@ impl Plan {
             // is less than the distance to the nearest point.
             depth = (f64::from(depth * beta) / ROOT_TWO) as f32;
         }
+        let staggered = self.frames[object].staggered.unwrap_or(staggered);
         if staggered && wall.length_mm() > 0.0 {
             // "fix depth, it is sometimes strongly underestimated"
             let depth = (wall.flow.width as f32).max(depth);
@@ -1271,6 +1279,7 @@ fn frames_of(scene: &SeamScene<'_>, setup: Seam, off_overhangs: bool) -> Vec<Fra
             seam: object.seam.unwrap_or(setup),
             part_joints: object.part_joints.unwrap_or(scene.part_joints),
             off_overhangs: object.off_overhangs.unwrap_or(off_overhangs),
+            staggered: object.staggered,
         })
         .collect();
     if frames.is_empty() {
@@ -1282,6 +1291,7 @@ fn frames_of(scene: &SeamScene<'_>, setup: Seam, off_overhangs: bool) -> Vec<Fra
             seam: setup,
             part_joints: scene.part_joints,
             off_overhangs,
+            staggered: None,
         });
     }
     frames

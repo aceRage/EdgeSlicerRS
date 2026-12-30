@@ -7020,7 +7020,7 @@ fn a_nozzle_that_scrapes_on_the_towers_side_has_its_filament_back_until_then() {
         islands: &[],
         ..first
     };
-    let lines = |single_nozzle: bool| -> Vec<String> {
+    let lines_of = |second: Layer<'_>, single_nozzle: bool| -> Vec<String> {
         let mut out = Vec::new();
         let tools = [tool(single_nozzle), tool(single_nozzle)];
         write_tools(&mut out, &[first, second], &tools).unwrap();
@@ -7033,6 +7033,7 @@ fn a_nozzle_that_scrapes_on_the_towers_side_has_its_filament_back_until_then() {
             .map(str::to_owned)
             .collect()
     };
+    let lines = |single_nozzle: bool| lines_of(second, single_nozzle);
     let shared = lines(true);
     // To where the scrape starts, down beside the tower, up the slope, on
     // along the wall and to the purge, and only then the filament.
@@ -7054,6 +7055,46 @@ fn a_nozzle_that_scrapes_on_the_towers_side_has_its_filament_back_until_then() {
     assert_eq!(shared[down + 2], "G1 X109.000 Y54.000");
     assert_eq!(shared[down + 3], "G1 X105.000 Y56.000");
     assert_eq!(shared[down + 4], "G1 E2.00000 F1800", "{shared:#?}");
+    // Run in from outside the wall: the scrape ends there, the filament is
+    // pushed on there, and a thin line goes to the purge.
+    let run_in = crate::TowerRunIn {
+        start: at(112.0, 56.0),
+        end: [5.0, 6.0],
+        filament: 0.1234,
+    };
+    let mut runs_in = visits.clone();
+    runs_in[0].run_in = Some(run_in);
+    let scraped = lines_of(
+        Layer {
+            visits: &runs_in,
+            ..second
+        },
+        true,
+    );
+    let pushed = (scraped.iter())
+        .position(|line| line == "G1 E2.00000 F1800")
+        .unwrap();
+    assert_eq!(scraped[pushed + 1], "G1 X105.000 Y56.000 E0.1234 F600");
+    // Without a scrape the nozzle comes down there straight away.
+    runs_in[0].scrape = None;
+    runs_in[0].gcode = "[change_filament_gcode]\nG4 S0\nG1 X9.000 Y6.000 E0.3000 F2000\n".into();
+    let bare = lines_of(
+        Layer {
+            visits: &runs_in,
+            ..second
+        },
+        true,
+    );
+    let pushed = (bare.iter())
+        .position(|line| line == "G1 E2.00000 F1800")
+        .unwrap();
+    assert!(
+        bare[..pushed]
+            .iter()
+            .any(|l| l.contains("X112.000 Y56.000"))
+    );
+    assert!(!bare.iter().any(|l| l.contains("X108.000")), "{bare:#?}");
+    assert_eq!(bare[pushed + 1], "G1 X105.000 Y56.000 E0.1234 F600");
     // Each filament in a nozzle of its own: the one put away stays back, and
     // the new one, never pulled back, has nothing to push on.
     let own = lines(false);

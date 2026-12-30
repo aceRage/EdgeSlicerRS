@@ -595,34 +595,6 @@ impl TowerSettings {
             _ => None,
         };
         let max_purge_speed = number("wipe_tower_max_purge_speed", defaults.max_purge_speed)?;
-        if enabled && bambu_tower {
-            let on = |key: &str| settings.text(key).is_some_and(|value| value != "0");
-            // Bambu's own interface switch (`enable_tower_interface_features`)
-            // is followed where it acts, on printers of two nozzles
-            // (edge-tower `type1`); Edge's own options are not on its tower.
-            for key in [
-                "wipe_tower_interface_temp",
-                "wipe_tower_interface_run_in",
-                "wipe_tower_interface_extra_prime",
-            ] {
-                if on(key) {
-                    unsupported.push(format!(
-                        "{key} \"1\": not done on Bambu Lab's tower; a change between two kinds of \
-                         filament is primed on it as any other"
-                    ));
-                }
-            }
-            // The tower of every other printer has no such run-in.
-            if on("wipe_tower_interface_run_in")
-                && settings.text("wipe_tower_run_in_trigger") == Some("nozzle_change")
-            {
-                unsupported.push(
-                    "wipe_tower_run_in_trigger \"nozzle_change\": not done; a change to the other \
-                     nozzle starts on the tower"
-                        .to_owned(),
-                );
-            }
-        }
         // Every layer of it has to be there: not with those without a
         // change left out or laid as one, which a smooth timelapse does not
         // do.
@@ -5626,8 +5598,8 @@ mod tests {
         let bambus = read(&bambus, 0);
         assert!(bambus.wall == Wall::Box && bambus.turned == 0.0);
         assert!(bambus.unsupported[0].starts_with("wipe_tower_rotation_angle"));
-        // The interface options are done on one kind of tower and said on
-        // the other.
+        // The interface options are done on both kinds of tower: Bambu's has
+        // its own (`type1::Settings::interfaces`).
         let options = |kind: &str| {
             read(
                 &format!(
@@ -5639,9 +5611,7 @@ mod tests {
             )
         };
         let (bambus, other) = (options("type1"), options("type2"));
-        assert!(!bambus.interfaces.any() && bambus.unsupported.len() == 3);
-        assert!(bambus.unsupported[0].starts_with("wipe_tower_interface_temp"));
-        assert!(bambus.unsupported[2].starts_with("wipe_tower_run_in_trigger"));
+        assert!(!bambus.interfaces.any() && bambus.unsupported.is_empty());
         assert!(other.interfaces.heat && other.interfaces.run_in && other.unsupported.is_empty());
         // The run-in goes through the gap in the wall: none without it.
         let closed = read(
