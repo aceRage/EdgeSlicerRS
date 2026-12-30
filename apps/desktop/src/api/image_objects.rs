@@ -199,12 +199,15 @@ fn plan(colours: &[[u8; 3]], filaments: &[String], how: &str) -> Result<Plan, St
 }
 
 /// The colours of the project's filaments, the mixed ones left out.
-fn filaments_of(stage: &Stage) -> Vec<String> {
-    stage.file.as_ref().map_or_else(Vec::new, |file| {
-        let mut colours = file.model.filament_colours();
-        colours.truncate(file.model.filament_count());
-        colours
-    })
+fn filaments_of(model: &Model) -> Vec<String> {
+    let mut colours = model.filament_colours();
+    colours.truncate(model.filament_count());
+    colours
+}
+
+/// The project's model; a new project's when it has nothing yet.
+fn model_of(stage: &Stage) -> Model {
+    (stage.file.as_ref()).map_or_else(Model::new, |file| file.model.clone())
 }
 
 /// The settings a call carries, all within their limits, and which of the
@@ -326,9 +329,9 @@ fn seen(shaped: &Shaped, s: &Settings, filaments: &[String]) -> Result<Value, Ou
             // The size at which its widest place takes the switch; none
             // where it does and the switch was moved off it.
             let (has, needs) = (sections.inscribed_radius, sections.needed_radius);
-            if !sections.fits && has < needs {
+            if !sections.fits && has < needs && has > 0.0 {
                 let larger = s.silhouette.longest_side * needs / has * 1.02;
-                told["needs"] = json!(if has > 0.0 { larger.ceil() } else { 0.0 });
+                told["needs"] = json!(larger.ceil());
             }
         }
     }
@@ -389,7 +392,7 @@ impl Session {
     pub(super) fn image_objects_bytes(&self, args: &Value) -> Result<Vec<u8>, String> {
         let source = self.source_shown(args)?;
         let (mut settings, own) = settings_of(args)?;
-        let filaments = filaments_of(&self.stage_of(args)?);
+        let filaments = filaments_of(&model_of(&self.stage_of(args)?));
         let shaped = shaped(&source.shown, &settings, SHOWN_SIDE).map_err(refused)?;
         follow(&mut settings, &shaped.colours, &own, &filaments);
         let made = (settings.make(&shaped.silhouette, &shaped.detail)).map_err(refused)?;
@@ -516,7 +519,7 @@ impl Session {
     fn image_object_preview(&self, args: &Value) -> Result<Value, String> {
         let source = self.source_shown(args)?;
         let (mut settings, own) = settings_of(args)?;
-        let filaments = filaments_of(&self.stage_of(args)?);
+        let filaments = filaments_of(&model_of(&self.stage_of(args)?));
         let nothing = |error: String| Ok(json!({ "error": error, "filaments": filaments }));
         let shaped = match shaped(&source.shown, &settings, SHOWN_SIDE) {
             Ok(shaped) => shaped,
@@ -550,7 +553,7 @@ impl Session {
             .filter_map(|colour| read(colour.as_str()?))
             .take(MAX_COLOURS)
             .collect();
-        let filaments = filaments_of(&self.stage_of(args)?);
+        let filaments = filaments_of(&model_of(&self.stage_of(args)?));
         let plan = plan(&colours, &filaments, needed(args, "how")?)?;
         Ok(json!({
             "filaments": plan.filaments,
@@ -569,11 +572,8 @@ impl Session {
         let source = self.source_shown(args)?;
         let (mut settings, own) = settings_of(args)?;
         let stage = self.stage_of(args)?;
-        let filaments = filaments_of(&stage);
-        let mut model = match &stage.file {
-            Some(file) => file.model.clone(),
-            None => Model::new(),
-        };
+        let mut model = model_of(&stage);
+        let filaments = filaments_of(&model);
         let count = model.filament_count();
         let (objects, warnings) = if args.get("fit_test") == Some(&json!(true)) {
             (fit_test(&settings)?, Vec::new())
@@ -628,11 +628,6 @@ impl Session {
                 model.replace_image_objects(bed.as_ref(), object, new),
             ),
             None => {
-                if model.plates().is_empty() {
-                    model
-                        .add_plate(bed.as_ref())
-                        .map_err(|e| tr(&e.to_string()))?;
-                }
                 let plate = (args.get("plate").and_then(Value::as_u64))
                     .map(|plate| plate as u32)
                     .or(stage.plate)

@@ -759,6 +759,17 @@ selected or happening, and how many islands there are.
 - Keys go to the canvas when it has the focus: R, S, Enter, Escape, Home, F,
   and the arrows, which move what is chosen (with Shift ten times as far).
 
+### "Image to object" (`image-object.js`, `edit.css`)
+
+`dialog.image-object`: the settings on the left, which scroll, and on the
+right what they come to, which stays in view: the picture in a well, a
+`.segmented` pair for the object from above or in 3D, that in a second well,
+its sizes in `--text-2` and what is wrong in `--danger`. What a kind has no
+use for is not shown. The colours of a cutter's drawing (`.io-is-...`) are
+the C++ dialog's, as the filaments' are the project's; nothing else there
+has a colour of its own. A menu cannot open over a dialog, so the ways to
+match filaments are buttons in a row that wraps.
+
 ### What is asked before a drawing is made (`svg-made.js`, `edit.css`)
 
 Small dialogs (`dialog.svg-ask`), each a promise of what was chosen:

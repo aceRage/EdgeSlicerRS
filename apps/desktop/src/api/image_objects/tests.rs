@@ -130,6 +130,7 @@ fn a_box_goes_on_the_plate_in_one_step_and_is_changed_in_one() {
     );
     assert_eq!(added["done"], "Image to object");
     assert_eq!(added["made"].as_array().unwrap().len(), 2);
+    assert_eq!(added["scene"]["plates"].as_array().unwrap().len(), 1);
     let made = objects(&session);
     let names: Vec<_> = made.iter().map(|o| o["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["Pill.final - Box", "Pill.final - Lid"]);
@@ -260,4 +261,56 @@ fn a_colours_part_is_found_in_any_language() {
     assert_eq!(level_named("颜色 1"), Some(0));
     assert_eq!(level_named("Colour 9"), None);
     assert_eq!(level_named("Lid"), None);
+}
+
+/// What the dialog promises: every kind prints as it is added, and with
+/// supports switched on nothing asks for one.
+#[test]
+fn every_kind_is_sliced_without_supports() {
+    let machine = "Snapmaker U1 (0.4 nozzle)";
+    let dir = tempfile::tempdir().unwrap();
+    for kind in 0..3 {
+        let session = session();
+        let presets = ask(
+            &session,
+            "presets",
+            json!({ "vendor": "Snapmaker", "machine": machine }),
+        );
+        ask(
+            &session,
+            "project_set",
+            json!({
+                "source": "presets", "vendor": "Snapmaker", "machine": machine,
+                "process": presets["processes"][0],
+                "filaments": [presets["filaments"][0]], "initial": true,
+            }),
+        );
+        let (picture, mut settings) = opened(&session);
+        settings["type"] = json!(kind);
+        settings["size"] = json!(60.0);
+        ask(
+            &session,
+            "image_object_make",
+            json!({ "picture": picture, "settings": settings }),
+        );
+        ask(
+            &session,
+            "settings_set",
+            json!({ "key": "enable_support", "value": "1" }),
+        );
+        ask(&session, "slice", json!({}));
+        let status = loop {
+            let status = ask(&session, "status", json!({}));
+            if status["state"] != "slicing" {
+                break status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(status["state"], "done", "{status}");
+        let path = dir.path().join(format!("{kind}.gcode"));
+        ask(&session, "export", json!({ "path": path }));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("; enable_support = 1"));
+        assert!(!text.contains(";TYPE:Support"), "kind {kind}");
+    }
 }

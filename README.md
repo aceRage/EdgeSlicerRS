@@ -1520,6 +1520,13 @@ Working:
   reference saves them. Walls may show the picture by their width instead
   ("Layer stripes", `wm`): each layer's stay in the filament whose turn it is,
   and the outer one is wider where the picture has more of it.
+- "Image to object..." in the desktop app (`crates/edge-outline`,
+  `apps/desktop/src/api/image_objects.rs`, ImageToObjectDialog.cpp): a cookie
+  cutter, a box with a lid or a clicker for a keyboard switch from the outline
+  of a PNG or JPEG, chosen or dropped, that prints without supports. "Edit
+  image object..." changes it again, from the small copy of the picture the
+  project keeps. Tracing a picture into coloured shapes to emboss ("Trace to
+  shapes", ImageTraceDialog.cpp) is not here yet.
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and

@@ -277,17 +277,11 @@
       }
     },
 
-    // A picture dropped on the plates: what is to become of it
-    // (`ask_image_drop_action`).
-    async dropped(source, name) {
-      const choice = (value, label, text) => el('button', { type: 'submit', value, className: 'svg-choice' },
-        el('strong', { textContent: label }), el('span', { textContent: text }));
-      const dialog = el('dialog', { className: 'svg-ask' }, el('form', { method: 'dialog' },
-        el('h2', { textContent: t('Image dropped') }),
-        el('p', { textContent: fmt(t('What should be done with "%1%"?'), name) }),
-        choice('object', `${t('Make an object')}...`, t('Make a printable object from the outline of the image: a cookie cutter, a box with a lid or a clicker.')),
-        el('div', { className: 'row end' }, el('button', { type: 'submit', value: 'cancel', textContent: t('Cancel') }))));
-      if (await this.opened(dialog) !== 'object') return;
+    // A picture dropped on the plates. The C++ asks what is to become of it
+    // (`ask_image_drop_action`); of its answers this is the one there is
+    // for a picture alone.
+    async dropped(source) {
+      if (document.querySelector('dialog.image-object')) return;
       try {
         await this.add(null, typeof source === 'function' ? await source() : source);
       } catch (error) {
@@ -404,15 +398,30 @@
       for (let count = 2; count <= MOST_COLOURS; count += 1) pictures.push(fmt(t('%d colours'), count));
       const onTop = t('The image is inlaid into the top face of the lid or the cap, one filament per colour. That part is printed with its top face on the bed, so the picture is in the first layers.');
       const colours = el('div', { className: 'io-colours' });
-      const match = el('button', { type: 'button', ariaHasPopup: 'menu', textContent: `${t('Match filaments')}...`, title: t('Add filaments of the colours of the picture, give the project filaments these colours, or use the nearest existing filaments.') });
+      const matches = [
+        ['add', t('Add new filaments'), t('Add a filament of every colour of the picture; a filament of a very close colour is used instead of a new one.')],
+        ['replace', t('Replace filament colours'), t('Give filaments 1, 2, ... the colours of the picture, adding filaments when there are fewer.')],
+        ['nearest', t('Nearest existing filaments'), t('Use the filament of the nearest colour, nothing changes.')],
+      ].map(([how, label, title]) => {
+        const button = el('button', { type: 'button', textContent: label, title });
+        button.addEventListener('click', async () => {
+          // One at a time: each adds to the project's filaments.
+          for (const one of matches) one.disabled = true;
+          try { await matching(how); } catch (error) { problem(error.message); } finally { showColours(); }
+        });
+        return button;
+      });
+      const match = el('div', { className: 'io-match', role: 'group' }, el('span', { textContent: t('Match filaments') }), ...matches);
+      match.setAttribute('aria-label', t('Match filaments'));
+      match.title = t('Add filaments of the colours of the picture, give the project filaments these colours, or use the nearest existing filaments.');
       const top = group(t('Picture on top'),
         row(t('Colours'), choice('picture_colors', pictures, onTop, t('Picture on top'), [0, 2, 3, 4, 5, 6, 7, 8]), onTop),
-        colours, el('div', { className: 'row' }, match));
+        colours, match);
 
       const name = el('span', { className: 'io-name' });
       const change = el('button', { type: 'button', textContent: `${t('Change image')}...` });
       const fields = el('div', { className: 'io-fields' },
-        row(t('Image'), el('span', { className: 'io-image' }, name, change)),
+        el('div', { className: 'io-image' }, name, change),
         row(t('Object'), choice('type', kinds(), t('What is made from the outline of the image.'), t('Object')), t('What is made from the outline of the image.')),
         group(t('Shape'), ...shape.map((one) => one[1])), ...groups, top);
 
@@ -426,10 +435,10 @@
       const turning = el('label', { className: 'io-turn' }, el('span', { textContent: t('Turn') }), turn);
       const well = el('div', { className: 'io-well' }, above, canvas);
       let solid = Boolean((this.last() || {}).view_3d);
-      const views = el('div', { className: 'io-views', role: 'group' });
+      const views = el('div', { className: 'segmented io-views', role: 'group' });
       views.setAttribute('aria-label', t('Object'));
       const viewed = [[false, t('Object from above')], [true, t('Object in 3D')]].map(([is, label]) => {
-        const button = el('button', { type: 'button', textContent: label, title: t('From above shows the cross-sections and what is removed. 3D shows the objects as they are added to the plate; drag to turn them.') });
+        const button = el('button', { type: 'button', textContent: label, title: t('From above shows the cross-sections and what is removed. 3D shows the objects as they are added to the plate; it follows the settings a little slower.') });
         button.addEventListener('click', () => { solid = is; showView(); });
         views.append(button);
         return [is, button];
@@ -445,7 +454,7 @@
       };
 
       const showPicture = () => {
-        name.textContent = `${picture.name || t('Image')}  (${picture.size[0]} × ${picture.size[1]} px)`;
+        name.textContent = `${picture.name || t('Image')} (${picture.size[0]} × ${picture.size[1]} px)`;
         name.title = name.textContent;
         source.src = picture.shown;
       };
@@ -472,7 +481,8 @@
             return line;
           }),
         );
-        match.disabled = !rows.length;
+        match.hidden = !rows.length;
+        for (const one of matches) one.disabled = false;
       };
 
       // Which settings there are for what is made.
@@ -540,8 +550,8 @@
             info.textContent = told().join('\n');
             const wrong = [...answer.warnings];
             if (!answer.fits) {
-              wrong.push(answer.needs === undefined ? t('The switch is too close to the edge here. Move it back towards the middle.')
-                : answer.needs ? fmt(t('The shape is too small for the switch. Set Size to at least %.0f mm.'), answer.needs) : t('The shape is too small for the switch.'));
+              wrong.push(answer.needs ? fmt(t('The shape is too small for the switch. Set Size to at least %.0f mm.'), answer.needs)
+                : t('The switch is too close to the edge here. Move it back towards the middle.'));
             }
             problem(wrong.join('\n'));
             if (settings.auto_threshold && answer.threshold !== null) settings.threshold = answer.threshold;
@@ -580,7 +590,7 @@
         }
       });
 
-      // ---- "Match filaments..." (`match_filaments`) ----
+      // ---- "Match filaments" (`match_filaments`) ----
 
       const send = async (name, more) => {
         const answer = await this.call(name, more);
@@ -620,16 +630,6 @@
           problem([warning.textContent, fmt(t("Only %1% of %2% filaments could be added, the slicer's maximum is reached. The other colours use the nearest filament."), added, plan.add.length)].filter(Boolean).join('\n'));
         }
       };
-      match.addEventListener('click', () => {
-        const box = match.getBoundingClientRect();
-        const run = (how) => () => matching(how).catch((error) => problem(error.message));
-        this.host.menu(box.left, box.bottom + 4, [
-          [t('Add new filaments'), run('add'), { title: t('Add a filament of every colour of the picture; a filament of a very close colour is used instead of a new one.') }],
-          [t('Replace filament colours'), run('replace'), { title: t('Give filaments 1, 2, ... the colours of the picture, adding filaments when there are fewer.') }],
-          [t('Nearest existing filaments'), run('nearest'), { title: t('Use the filament of the nearest colour, nothing changes.') }],
-        ]);
-      });
-
       // ---- turning ----
 
       const turned = () => {
@@ -653,7 +653,8 @@
         el('div', { className: 'io-body' }, fields,
           el('div', { className: 'io-shown' }, el('div', { className: 'io-source' }, source), views, well, turning, info, warning)),
         el('div', { className: 'dialog-foot' },
-          el('button', { type: 'button', textContent: t('Cancel'), onclick: () => dialog.close() }), ok));
+          el('div', { className: 'grow' }), ok,
+          el('button', { type: 'button', textContent: t('Cancel'), onclick: () => dialog.close() })));
       const make = async (more) => {
         if (making) return;
         making = true;

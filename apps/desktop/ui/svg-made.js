@@ -238,5 +238,5 @@
     return { shape, filament: own ? Number(own.select.value) : 0, use_surface: surface && follow.checked };
   }
 
-  window.SvgAsk = { askImport, askFilaments, askShape };
+  window.SvgAsk = { askImport, askFilaments, askShape, filamentList };
 })();
