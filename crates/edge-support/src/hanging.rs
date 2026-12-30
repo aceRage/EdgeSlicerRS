@@ -79,6 +79,11 @@ pub(crate) fn of(
     let beside = scaled(job.settings.xy_distance + 0.1);
     (by_threshold(job, wall_width)?.into_par_iter().enumerate())
         .map(|(index, mut hangs)| {
+            // What stands on the bed hangs over nothing, though a tree is
+            // asked to hold a slim foot.
+            if index <= job.ground() {
+                return Ok(Hanging::default());
+            }
             let own = made_for.get(index).map_or(&[][..], Vec::as_slice);
             let held = if normal {
                 own.to_vec()

@@ -86,6 +86,7 @@ mod object_values;
 mod octrees;
 mod order;
 pub mod orient;
+mod overhang_faces;
 mod overhangs;
 mod owners;
 mod pace;
@@ -237,6 +238,7 @@ pub use older_project::{
     OwnCode, Replaced, changed_from_parent, own_code, vendor_versions, vendors_own,
 };
 pub use open_outlines::OpenOutlines;
+pub use overhang_faces::{FacesOf, HELD, LOOSE, OverhangFaces};
 pub use overhangs::{Overhangs, Overlay, Places};
 pub use pace::{Accelerated, Made, Pace, Spent, pace};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};

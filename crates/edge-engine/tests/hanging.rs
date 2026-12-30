@@ -6,7 +6,8 @@ use std::path::Path;
 
 use edge_config::{Kind, Settings, Vendor};
 use edge_engine::{
-    Bed, Chosen, Feature, Hanging, Model, MoveKind, Overlay, Overrides, Sliced, Unwatched,
+    Bed, Chosen, FacesOf, Feature, HELD, Hanging, LOOSE, Model, MoveKind, OverhangFaces, Overlay,
+    Overrides, Sliced, Unwatched, selector::Affine,
 };
 use edge_geom::{ExPolygon, unscaled};
 use edge_mesh::{Mesh, primitives::cuboid};
@@ -225,4 +226,141 @@ fn object_by_object_it_is_laid_over_its_own_copy() {
         let lines = extent(lines.map(|step| [step.to[0], step.to[1]]));
         assert!(close(at, lines, 0.5), "{layer}: {at:?} {lines:?}");
     }
+}
+
+/// What hangs over of the one object of a model, on its faces.
+fn on_faces(model: &Model, set: &str, grow: Option<&(dyn Fn(f64) -> f64 + Sync)>) -> OverhangFaces {
+    let object = &model.objects()[0];
+    let stands = Affine::from_transform(&object.copies()[0].transform());
+    let parts: Vec<FacesOf<'_>> = (object.shape().parts().iter())
+        .map(|part| FacesOf {
+            mesh: &part.mesh,
+            world: stands.after(&Affine::from_transform(&part.transform)),
+        })
+        .collect();
+    sliced(model, set).overhang_faces(0, &parts, grow).unwrap()
+}
+
+/// The area of triangles that look down, as seen from below (one turned the
+/// other way would take from it), and the heights they reach.
+fn spread(of: &[[[f64; 3]; 3]]) -> (f64, f64, f64) {
+    let corners = || of.iter().flatten().map(|corner| corner[2]);
+    let area = (of.iter())
+        .map(|[a, b, c]| ((b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1])) / 2.0)
+        .sum();
+    (
+        area,
+        corners().fold(f64::INFINITY, f64::min),
+        corners().fold(f64::NEG_INFINITY, f64::max),
+    )
+}
+
+fn one(name: &str, soup: impl IntoIterator<Item = edge_mesh::Triangle>) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{name}.stl"));
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    // Set down on the bed, where a slice has it.
+    let copy = model.objects()[0].copies()[0].id();
+    model.set_printable(Some(&U1), &[copy], true).unwrap();
+    model
+}
+
+/// The underside of a cap is held or not, on a raft as without: the rim
+/// round the stem, on the faces where they are, and the triangles of it
+/// count, not those on the bed.
+#[test]
+fn what_hangs_over_is_found_on_the_faces() {
+    let model = one(
+        "cap",
+        (cuboid([108.0, 108.0, 0.0], [118.0, 118.0, 4.0]).into_iter())
+            .chain(cuboid([100.0, 100.0, 4.0], [126.0, 126.0, 6.0])),
+    );
+    let normal = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
+    let raft = r#"{"enable_support": "1", "support_type": "normal(auto)", "raft_layers": "2"}"#;
+    for (set, held) in [(normal, true), (raft, true), ("{}", false)] {
+        let own = on_faces(&model, set, None);
+        assert_eq!(own.layers(), 1, "{set}");
+        let (faces, none, mark) = match held {
+            true => (&own.held_faces, &own.loose_faces, HELD),
+            false => (&own.loose_faces, &own.held_faces, LOOSE),
+        };
+        let (area, low, high) = spread(faces);
+        assert!((area - RIM).abs() < BESIDE, "{set}: {area}");
+        assert!(
+            (low - 4.0).abs() < 1e-3 && (high - 4.0).abs() < 1e-3,
+            "{set}"
+        );
+        assert!(spread(none).0 < 1.0, "{set}");
+        let on = (own.held.iter().zip(&own.loose))
+            .position(|(held, loose)| !held.is_empty() || !loose.is_empty())
+            .unwrap();
+        assert!(
+            (4.1..4.3).contains(&own.tops[on]),
+            "{set}: {}",
+            own.tops[on]
+        );
+        assert!((own.tops.last().unwrap() - 6.0).abs() < 0.15, "{set}");
+        let mesh = &model.objects()[0].shape().parts()[0].mesh;
+        for (at, found) in own.triangles[0].iter().enumerate() {
+            let corners = mesh.triangle(at).map(|corner| corner[2]);
+            let under = corners.iter().all(|z| *z == corners[0])
+                && (corners[0] - corners[1]).abs() < 1e-6
+                && mesh.triangle(at).iter().any(|corner| {
+                    // The cap's own corners, on its lower side.
+                    let wide = mesh.vertices.iter().map(|v| v[0]).fold(f32::MIN, f32::max);
+                    let narrow = mesh.vertices.iter().map(|v| v[0]).fold(f32::MAX, f32::min);
+                    corner[0] == wide || corner[0] == narrow
+                })
+                && corners[0] < mesh.vertices.iter().map(|v| v[2]).fold(f32::MIN, f32::max);
+            assert_eq!(*found, if under { mark } else { 0 }, "{set}: {at}");
+        }
+    }
+}
+
+/// A face that leans out by 20° from level is a strip on every layer: with
+/// how far a layer may stick out the strips meet and cover it.
+#[test]
+fn a_leaning_face_is_covered_when_what_is_loose_is_grown() {
+    // A wedge 20 mm deep that widens from 2 to 24 mm over 8 mm.
+    let (y0, y1) = (100.0f32, 120.0);
+    let side = [[100.0f32, 0.0], [102.0, 0.0], [124.0, 8.0], [100.0, 8.0]];
+    let mut soup = Vec::new();
+    for k in 0..4 {
+        let ([ax, az], [bx, bz]) = (side[k], side[(k + 1) % 4]);
+        let (a, b) = ([ax, y0, az], [bx, y0, bz]);
+        let (c, d) = ([bx, y1, bz], [ax, y1, az]);
+        soup.extend([[a, c, b], [a, d, c]].map(|[p, q, r]| [p, r, q]));
+    }
+    let at = |k: usize, y: f32| [side[k][0], y, side[k][1]];
+    for k in 1..3 {
+        soup.push([at(0, y0), at(k, y0), at(k + 1, y0)]);
+        soup.push([at(0, y1), at(k + 1, y1), at(k, y1)]);
+    }
+    let model = one("wedge", soup);
+    let set = r#"{"enable_support": "1", "support_type": "tree(manual)"}"#;
+    let reach = |height: f64| height / 31f64.to_radians().tan();
+    let whole = 22.0 * 20.0;
+    let bare = spread(&on_faces(&model, set, None).loose_faces).0;
+    let grown = on_faces(&model, set, Some(&reach));
+    let (area, low, high) = spread(&grown.loose_faces);
+    assert!(
+        area > 0.93 * whole && area < 1.01 * whole,
+        "{area} of {whole}"
+    );
+    assert!(bare < 0.6 * whole, "{bare} of {whole}");
+    assert!(low < 0.4 && high > 7.7, "{low} {high}");
+    assert_eq!(
+        grown.triangles[0]
+            .iter()
+            .filter(|own| **own == LOOSE)
+            .count(),
+        2
+    );
+    // A tree finds the slim foot too, but that stands on the bed.
+    let set = r#"{"enable_support": "1", "support_type": "tree(auto)"}"#;
+    let tree = on_faces(&model, set, Some(&reach));
+    assert!(tree.held[0].is_empty() && tree.loose[0].is_empty());
+    assert!(!tree.held[20].is_empty());
 }

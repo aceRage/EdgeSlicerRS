@@ -581,12 +581,13 @@ pub(super) const PRICES: &str = "gcode_include_filament_prices";
 /// last picked (`preview_last_view_type`), the print button's last
 /// action (the reference's `print_select_type`) and whether "Support
 /// Painting" follows the support settings ("Simulate Auto Supports": `auto`
-/// or `angle`), and what "Spread" is set to (GLGizmoPainterBase.cpp
+/// or `angle`), whether it shows what hangs over "By layer", and what "Spread" is set to (GLGizmoPainterBase.cpp
 /// `save_spread_settings`).
-const KEPT_QUIETLY: [&str; 9] = [
+const KEPT_QUIETLY: [&str; 10] = [
     "preview_last_view_type",
     "print_action_last",
     "support_paint_highlight_mode",
+    "support_paint_highlight_by_layer",
     "spread_paint_speed",
     "spread_paint_max_radius",
     "spread_paint_relative_to_seed",

@@ -56,6 +56,10 @@
   const FIN = [0.1, 0.7, 0.66, 1];
   const ANCHOR = [0.95, 0.55, 0.1, 1];
   const NEUTRAL = [0.8, 0.8, 0.8, 1];
+  // "By layer": what supports hold up and what they leave
+  // (LAYER_PREVIEW_SUPPORTED_COLOR, LAYER_PREVIEW_UNSUPPORTED_COLOR), by
+  // the marks they come with (overhang_layers.rs).
+  const LAYERED = { 1: [0.92, 0.1, 0.1, 0.6], 2: [1, 0.85, 0, 0.7] };
   // GLGizmoPainterBase.hpp: the sphere cursor, held with the left button,
   // the right, or not held.
   const CURSOR = { left: [0, 0, 1, 0.25], right: [1, 0, 0, 0.25], hover: [0, 0, 0, 0.25] };
@@ -187,7 +191,7 @@
       if (!this.kept[kind]) {
         this.kept[kind] = {
           tool: KINDS[kind].tools[0], radius: RADIUS.start, height: HEIGHT.start, angle: ANGLE.start, gap: GAP.start,
-          edge: true, overhangs: false, spots: 0, threshold: 30, overlap: 50, highlight: true, vertical: false, horizontal: false, filament: 1, clip: 0, clipNormal: null,
+          edge: true, overhangs: false, spots: 0, threshold: 30, overlap: 50, highlight: true, layer: 0, vertical: false, horizontal: false, filament: 1, clip: 0, clipNormal: null,
         };
       }
       return this.kept[kind];
@@ -241,6 +245,10 @@
         open.ready = true;
         open.revision = project.edit ? project.edit.revision : null;
         this.stage.scene.painting = { object: placing.object, copy };
+        if (kind === 'supports') {
+          this.settings(kind).layer = 0;
+          this.wantLayers(0);
+        }
         await this.send({ op: 'refresh' });
       } catch (error) {
         this.host.say(error.message, true);
@@ -316,6 +324,7 @@
         // Another was asked for meanwhile: that one's answer counts.
         if (this.open !== open || open.asked !== mine) return;
         open.rule = rule;
+        this.wantLayers();
       } catch (error) {
         if (this.open === open) this.host.say(error.message, true);
         return;
@@ -332,6 +341,161 @@
 
     // "Simulate Auto Supports", kept as the reference keeps it.
     simulates() { return Prefs.get('support_paint_highlight_mode') === 'auto'; },
+
+    // "By layer (before slicing)", kept as the reference keeps it.
+    byLayer() { return Prefs.get('support_paint_highlight_by_layer') === 'true'; },
+
+    // Asks for what the object's supports would hold up, after a pause in
+    // which something else may change; the session answers at once where
+    // nothing did (`update_layer_preview`).
+    wantLayers(wait = 250) {
+      const { open } = this;
+      if (!open || !open.ready || open.kind !== 'supports' || !this.byLayer()) return;
+      clearTimeout(open.layersLater);
+      open.layersLater = setTimeout(() => this.loadLayers(open), wait);
+    },
+
+    async loadLayers(open) {
+      if (this.open !== open || !this.byLayer()) return;
+      const s = this.settings('supports');
+      open.layersAsked = (open.layersAsked || 0) + 1;
+      const mine = open.layersAsked;
+      const still = () => this.open === open && open.layersAsked === mine && this.byLayer();
+      clearTimeout(open.layersSlow);
+      open.layersSlow = setTimeout(() => { if (still()) { open.layersBusy = true; this.panel(); } }, 300);
+      let failed = '';
+      try {
+        const bytes = await this.host.bytes('overhang_layers', {
+          project: open.project, copy: open.copy, have: open.layers ? open.layers.number : null,
+          ...(this.simulates() ? {} : { angle: s.threshold, overlap: s.overlap }),
+        });
+        if (!still()) return;
+        const length = new DataView(bytes).getUint32(0, true);
+        const answer = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, length)));
+        // Called off for another that is on its way.
+        if (answer.cancelled) return;
+        open.layersMany = answer.too_many || 0;
+        if (!answer.same) {
+          this.dropLayers(open);
+          if (!open.layersMany) {
+            const r = this.stage.renderer;
+            const from = 4 + length + ((4 - (length % 4)) % 4);
+            open.layers = { ...answer, mesh: answer.count ? r.mesh(bytes.slice(from), answer.count * 3) : null, cut: null, palette: r.palette(1) };
+            const colours = new Uint8Array(256 * 4);
+            for (const [mark, colour] of Object.entries(LAYERED)) colours.set(colour.map((part) => Math.round(part * 255)), mark * 4);
+            r.setPalette(open.layers.palette, colours);
+          }
+          this.setLayer(open.layers && s.layer <= open.layers.tops.length ? s.layer : 0);
+        }
+      } catch (error) {
+        failed = error.message;
+        if (still()) this.dropLayers(open);
+      }
+      if (!still()) return;
+      clearTimeout(open.layersSlow);
+      open.layersBusy = false;
+      open.layersFailed = failed;
+      this.panel();
+      this.stage.frame();
+    },
+
+    dropLayers(open) {
+      const { layers } = open;
+      if (!layers) return;
+      for (const thing of [layers.mesh, layers.cut, layers.palette]) this.stage.renderer.drop(thing);
+      open.layers = null;
+    },
+
+    // Shows one layer, from 1: the object cut at its top with what hangs over
+    // on it (`set_layer_preview_layer`); 0 the whole object.
+    async setLayer(layer) {
+      const { open } = this;
+      const s = this.settings('supports');
+      s.layer = layer;
+      const layers = open && open.layers;
+      if (!layers) return;
+      if (layer) { s.clip = 0; s.clipNormal = null; }
+      let cut = null;
+      try {
+        const bytes = layer ? await this.host.bytes('overhang_layer_cut', { number: layers.number, layer }) : null;
+        // Another was asked for meanwhile.
+        if (this.open !== open || open.layers !== layers || s.layer !== layer) return;
+        const count = bytes ? new DataView(bytes).getUint32(0, true) : 0;
+        if (count) cut = this.stage.renderer.mesh(bytes.slice(4), count * 3);
+      } catch (error) {
+        this.host.say(error.message, true);
+      }
+      this.stage.renderer.drop(layers.cut);
+      layers.cut = cut;
+      this.stage.frame();
+    },
+
+    // "By layer (before slicing)" and what stands under it while it is on.
+    layerRows(field) {
+      const { open } = this;
+      const { el } = this.host;
+      const s = this.settings('supports');
+      const on = this.byLayer();
+      const box = el('input', { type: 'checkbox', checked: on });
+      box.setAttribute('aria-label', t('By layer (before slicing)'));
+      box.addEventListener('change', async () => {
+        try {
+          await Prefs.set('support_paint_highlight_by_layer', String(box.checked));
+        } catch (error) {
+          this.host.say(error.message, true);
+        }
+        if (this.open !== open) return;
+        if (this.byLayer()) {
+          this.wantLayers(0);
+        } else {
+          open.layersBusy = false;
+          s.layer = 0;
+          this.dropLayers(open);
+          this.host.call('overhang_layers_cancel', {}).catch(() => {});
+        }
+        this.panel();
+        this.stage.frame();
+      });
+      const rows = [el('label', { className: 'edit-check', title: t('Run the support generator\'s own overhang detection on this object in the background, with the support type and settings in effect for it (its overrides, bridges, small overhang removal, build plate only, painted enforcers and blockers), and mark the result on the faces: red is held up by the support, yellow is an overhang the generator leaves (a bridge, a small overhang, above the object with "On build plate only"). Tree and organic supports are then placed as well, and red becomes only what their branches and tips reach. Supports switched off or manual are simulated as automatic.') }, box, ` ${t('By layer (before slicing)')}`)];
+      if (!on) return rows;
+      const swatch = (mark, name) => {
+        const patch = el('span', { className: 'paint-patch' });
+        patch.style.setProperty('--swatch', `rgb(${LAYERED[mark].slice(0, 3).map((part) => Math.round(part * 255)).join(' ')})`);
+        return el('span', {}, patch, name);
+      };
+      const section = el('div', { className: 'paint-layers', role: 'group' },
+        el('div', { className: 'paint-key-row' }, swatch(1, t('Supported')), swatch(2, t('Unsupported'))));
+      section.setAttribute('aria-label', t('By layer (before slicing)'));
+      const hint = (text) => el('p', { className: 'edit-hint', role: 'status', textContent: text });
+      const { layers } = open;
+      if (open.layersMany) {
+        section.append(hint(fmt(t('Too many faces for the layer preview (%1%); the angle highlight is shown.'), open.layersMany)));
+      } else if (!layers) {
+        section.append(hint(open.layersFailed || t('Computing the layers...')));
+      } else if (!layers.tops.length) {
+        section.append(hint(t('No layers to show.')));
+      } else {
+        section.append(hint(open.layersFailed || (open.layersBusy ? t('Updating...') : layers.said)));
+        const told = (layer) => (layer ? `${layer} (${layers.tops[layer - 1].toFixed(2)} ${t('mm')})` : t('All'));
+        const which = el('output', { className: 'edit-hint', textContent: told(s.layer) });
+        section.append(
+          field(t('Layer'), { min: 0, max: layers.tops.length, step: 1 }, 'layer', '', () => {
+            this.setLayer(Math.round(s.layer));
+            which.textContent = told(s.layer);
+          }, { title: t("0 shows the whole object. A layer cuts the object there and draws that layer's overhang areas on the cut.") }),
+          which);
+        const paint = (state, label, title, name) => {
+          const button = el('button', { type: 'button', textContent: label, title, disabled: Boolean(open.layersBusy) || !layers.count });
+          button.addEventListener('click', () => this.queue(() => this.send({ op: 'highlighted', state, name })));
+          return button;
+        };
+        section.append(el('div', { className: 'paint-foot' },
+          paint(1, t('Enforce highlighted'), t('Paint every highlighted face as a support enforcer (one undo step).'), 'Enforce highlighted supports'),
+          paint(2, t('Block highlighted'), t('Paint every highlighted face as a support blocker (one undo step).'), 'Block highlighted supports')));
+      }
+      rows.push(section);
+      return rows;
+    },
 
     // The angle a face must be flatter than to be held up; 0 for none.
     heldUnder() {
@@ -385,6 +549,9 @@
       this.stroke = null;
       this.waiting = [];
       if (open.kind === 'texture') GL.texturer.closed();
+      clearTimeout(open.layersLater);
+      clearTimeout(open.layersSlow);
+      this.dropLayers(open);
       const r = this.stage.renderer;
       r.drop(open.base);
       for (const block of open.blocks.values()) r.drop(block);
@@ -1153,7 +1320,8 @@
         });
         rows.push(
           el('label', { className: 'edit-check', title: tip(t('Use the support settings in effect for this object (its own override, else the process) and follow them when they change. Off, the threshold angle and overlap above are free preview values.')) }, box, ` ${t('Simulate Auto Supports')}`),
-          el('p', { className: 'edit-hint', textContent: rule.source }));
+          el('p', { className: 'edit-hint', textContent: rule.source }),
+          ...this.layerRows(field));
       }
       // "Vertical" and "Horizontal" hold a drag to a line: the colour
       // gizmo's for every tool, the support gizmo's for its brushes, the
@@ -1460,6 +1628,8 @@
       if (!open) return;
       const s = this.settings(open.kind);
       s.clip = ratio;
+      // One section at a time: a layer's goes.
+      if (ratio > 0 && s.layer) this.setLayer(0);
       if (ratio > 0 && !s.clipNormal) s.clipNormal = M.scale(this.stage.camera.forward, -1);
       if (ratio === 0) s.clipNormal = null;
       this.panel();
@@ -1478,6 +1648,7 @@
       const open = this.open;
       if (!open) return null;
       const s = this.settings(open.kind);
+      if (open.layers && s.layer) return { normal: [0, 0, 1], offset: open.layers.tops[s.layer - 1] };
       if (!(s.clip > 0) || !s.clipNormal) return null;
       const data = this.host.data();
       const placing = data.placings.find((one) => one.id === open.copy);
@@ -1505,7 +1676,8 @@
       const clip = plane ? [...plane.normal, plane.offset] : null;
       // TriangleSelectorPatch: the object's own triangles, grey but for the
       // colour gizmo, where each part is its filament's colour.
-      const held = open.kind === 'supports' ? this.heldUnder() : 0;
+      const { layers } = open;
+      const held = open.kind === 'supports' && !layers ? this.heldUnder() : 0;
       const slope = held > 0 ? -Math.cos((held * Math.PI) / 180) : null;
       r.drawMesh(open.base, frame, placing.matrix, { palette: open.palette, tint: open.kind === 'color' ? [0, 0, 0, -1] : NEUTRAL, clip, slope });
       // The paint over them, a hair in front.
@@ -1518,7 +1690,20 @@
         for (const [key, block] of open.sprays) r.drawMesh(block, frame, placing.matrix, { palette: open.palettes.get(Number(key.split(':')[0])), clip });
         r.blend(false);
       }
+      // What supports would hold up and what they leave, over all of it.
+      if (layers && layers.mesh) {
+        gl.polygonOffset(-2, -4);
+        r.blend(true);
+        r.drawMesh(layers.mesh, frame, placing.matrix, { palette: layers.palette, clip });
+        r.blend(false);
+      }
       gl.disable(gl.POLYGON_OFFSET_FILL);
+      // One layer's, on the cut.
+      if (layers && layers.cut && s.layer) {
+        r.blend(true);
+        r.drawMesh(layers.cut, frame, placing.matrix, { palette: layers.palette });
+        r.blend(false);
+      }
       if (open.kind === 'texture') GL.unwrapper.draw3d(frame, placing.matrix);
       if (open.kind === 'texture' && GL.unwrapper.marking) return;
       this.drawCursor(frame);
