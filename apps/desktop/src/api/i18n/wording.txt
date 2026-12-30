@@ -23,6 +23,9 @@ Printer:	GUI/PrinterWebView.cpp:158
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
+It answers so while a head is set to manual.
+Not understood in multiACE's answer, and left out: %s
+The project will have %d filaments.
 In both
 Moved a little
 Only in A

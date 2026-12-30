@@ -291,6 +291,115 @@ const Filaments = (() => {
     say(fmt(t('Filaments synced from the AMS of %s.'), answer.printer));
   }
 
+  // ---- "Read from multiACE" (GUI/MultiAceSyncDialog.cpp) ----
+  //
+  // The spools on a U1's multiACE for the project's filaments, by tool
+  // number: a row for each tool, with what it holds and the preset it comes
+  // to. Labels of an earlier print ("hints") start unticked. Read at once
+  // where an address is known; nothing changes before "Use these filaments".
+
+  let mace = null;           // { project, info, place, told, address, turn }
+
+  const maceTicked = () => [...$('mace-map').querySelectorAll('input:checked')].map((box) => Number(box.value));
+
+  function maceSay(lines, kind = 'quiet') {
+    $('mace-status').replaceChildren(...lines.map((text) => el('p', { className: kind, textContent: text })));
+  }
+
+  // What OK would leave: the number of filaments, and mixes that would go.
+  function maceCount() {
+    const ticked = maceTicked();
+    const { count, bare, mixes } = mace.place;
+    const highest = Math.max(-1, ...ticked) + 1;
+    const after = bare ? highest : Math.max(count, highest);
+    $('mace-ok').disabled = !ticked.length;
+    $('mace-count').hidden = !ticked.length || after === count;
+    $('mace-count').textContent = fmt(t('The project will have %d filaments.'), after);
+    $('mace-warn').hidden = !(ticked.length && mixes && after < count);
+  }
+
+  function maceDraw() {
+    const tools = mace.told ? mace.told.tools : [];
+    $('mace-scroll').hidden = !tools.length;
+    $('mace-map').replaceChildren(...tools.map((tool) => {
+      const name = `T${tool.tool}`;
+      const tick = el('td', {});
+      if (tool.loaded) {
+        const box = el('input', { type: 'checkbox', value: String(tool.tool), checked: tool.ticked, ariaLabel: `${name}, ${tool.where}: ${tool.name}` });
+        box.addEventListener('change', maceCount);
+        tick.append(box);
+      }
+      const chip = tool.name ? syncChip(tool.colour, tool.name) : '';
+      if (chip && !tool.colour) chip.querySelector('.swatch').classList.add('unknown');
+      const row = el('tr', {}, tick, el('td', { textContent: name }), el('td', { textContent: tool.where }), el('td', {}, chip),
+        el('td', {}, el('div', { className: 'quiet', textContent: tool.standing }),
+          tool.name ? el('div', { textContent: tool.preset || t('no matching preset, keeps its preset') }) : ''));
+      if (!tool.name) row.className = 'none';
+      return row;
+    }));
+    maceCount();
+  }
+
+  async function maceRead() {
+    const asked = mace;
+    const turn = asked.turn += 1;
+    const address = $('mace-address').value.trim();
+    asked.told = null;
+    maceDraw();
+    maceSay([t('Reading the loaded spools from multiACE...')]);
+    let answer;
+    try {
+      answer = await call('multiace_sync', { project: asked.project, address });
+    } catch (error) {
+      answer = { problem: String(error.message || error) };
+    }
+    // The dialog was closed, or another address read meanwhile.
+    if (mace !== asked || asked.turn !== turn) return;
+    if (answer.problem) {
+      maceSay(answer.problem.split('\n').filter(Boolean), 'error');
+      return;
+    }
+    asked.told = answer;
+    asked.address = address;
+    maceSay(answer.notes);
+    maceDraw();
+  }
+
+  async function openMultiace() {
+    const project = state.project;
+    if (!project) return;
+    const info = await call('print_host', { project: project.id });
+    const place = await call('multiace_sync', { project: project.id, typed: multiaceAddress(info) });
+    if (place.problem) {
+      await inform(t('Read from multiACE'), place.problem);
+      return;
+    }
+    const opened = { project: project.id, info, place, told: null, address: '', turn: 0 };
+    mace = opened;
+    $('mace-title').textContent = t('Read from multiACE');
+    $('mace-intro').textContent = t("Fills the project's filaments from the spools loaded on multiACE. Nothing on the printer changes.");
+    $('mace-address-label').textContent = t('Printer address');
+    $('mace-address').title = t("The printer's IP address or host name. EdgeSlicer only reads from multiACE.");
+    $('mace-address').value = place.addresses[0] || '';
+    $('mace-addresses').replaceChildren(...place.addresses.map((address) => el('option', { value: address })));
+    $('mace-read').textContent = t('Read');
+    $('mace-head').replaceChildren(...['', t('Tool'), t('Where'), t('Filament'), t('Status / preset')].map((text) => el('th', { scope: 'col', textContent: text })));
+    $('mace-warn').textContent = t('The mixed filaments are deleted with the filaments they are made of.');
+    $('mace-cancel').textContent = t('Cancel');
+    $('mace-ok').textContent = t('Use these filaments');
+    maceDraw();
+    if (place.addresses.length) maceRead();
+    else maceSay([t("Enter the printer's address, then press Read.")]);
+    const ok = await modal($('multiace-sync-dialog'));
+    mace = null;
+    if (!ok || !opened.told || !state.project || state.project.id !== opened.project) return;
+    const ticked = maceTicked();
+    rememberMultiace(info, opened.address);
+    const taken = opened.told.tools.filter((tool) => ticked.includes(tool.tool));
+    await edit({ op: 'sync', multiace: taken.map(({ tool, preset, colour }) => ({ tool, preset, colour })) });
+    say(fmt(t('Filled %1% filaments from the spools loaded on multiACE.'), taken.length));
+  }
+
   // ---- "Flushing volumes" (WipeTowerDialog.cpp `WipingDialog`) ----
   //
   // A box for each pair, from a filament (a row) to another (a column),
@@ -774,7 +883,12 @@ const Filaments = (() => {
     add.append(svg(PLUS));
     remove.append(svg(MINUS));
     $('filament-sync').append(svg(SYNC));
-    $('filament-sync').addEventListener('click', () => attempt($('filament-sync').dataset.from === 'ams' ? openAms : openSync));
+    const syncs = { ams: openAms, multiace: openMultiace, heads: openSync };
+    $('filament-sync').addEventListener('click', () => attempt(syncs[$('filament-sync').dataset.from]));
+    $('mace-read').addEventListener('click', () => attempt(maceRead));
+    $('mace-address').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); attempt(maceRead); }
+    });
     for (const button of syncModes()) button.addEventListener('click', () => syncMode(button.dataset.mode === 'override'));
     $('sync-reset').addEventListener('click', () => { sync.mapping = sync.answer.mapping.slice(); syncDraw(); });
     add.addEventListener('click', () => attempt(() => edit({ op: 'add' })));

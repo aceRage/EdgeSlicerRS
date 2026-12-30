@@ -30,10 +30,10 @@ use super::flushing::{self, Multiplier};
 use super::i18n::tr;
 use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
-use super::{ams_sync, filament_sync, file_colours, matching, mixed};
+use super::{ams_sync, filament_sync, file_colours, matching, mixed, multiace_sync};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 11] = [
+pub(super) const JSON: [&str; 12] = [
     "filament_edit",
     "file_colours",
     "file_picture",
@@ -44,6 +44,7 @@ pub(super) const JSON: [&str; 11] = [
     "mix_preview",
     "filament_match",
     "filament_sync",
+    "multiace_sync",
     "ams_sync",
 ];
 
@@ -430,6 +431,7 @@ impl Session {
             "filament_match" => self.filament_match(args),
             "filament_sync" => self.filament_sync(args),
             "ams_sync" => self.ams_sync(args),
+            "multiace_sync" => self.multiace_sync(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -842,7 +844,9 @@ impl Session {
     ///   and new ones ([`file_colours`]).
     /// - `sync` (`filaments`, `override`): what the printer's toolheads hold
     ///   ([`filament_sync`]); with `ams` (`{ dev_id, slots }`), what a Bambu
-    ///   Lab printer's slots hold ([`super::ams_sync`]).
+    ///   Lab printer's slots hold ([`super::ams_sync`]); with `multiace`
+    ///   (`[{ tool, preset, colour }]`) in place of `filaments`, the spools of
+    ///   a U1's multiACE ([`super::multiace_sync`]).
     /// - `flush` (`matrix`, `multiplier`): the "Flushing volumes" dialog's
     ///   OK: the volumes before the multiplier, n × n, and the multiplier.
     ///
@@ -1082,13 +1086,29 @@ impl Session {
                 if !choices.from_presets {
                     return Err(filament_sync::OWN_SETTINGS.into());
                 }
-                let asked = filament_sync::Asked::of(args, count)?;
                 let file = stage.file.as_deref();
+                let from_multiace = args["multiace"].is_array();
+                let asked = match from_multiace {
+                    true => multiace_sync::asked(args, count, file)?,
+                    false => filament_sync::Asked::of(args, count)?,
+                };
                 let basis = self.flush_basis(&asked.chosen(&choices), file, asked.count());
                 let volumes = self.preferred("auto_calculate");
-                let table = asked.apply(&mut model, &mut wanted, bed.as_ref(), &basis, volumes)?;
+                let new_colour = || {
+                    used_colours += 1;
+                    NEXT_COLOURS[(next + used_colours - 1) % NEXT_COLOURS.len()].to_owned()
+                };
+                let table = asked.apply(
+                    &mut model,
+                    &mut wanted,
+                    bed.as_ref(),
+                    &basis,
+                    volumes,
+                    new_colour,
+                )?;
                 moved = Some(table);
                 match args["ams"].is_object() {
+                    _ if from_multiace => multiace_sync::TITLE,
                     true => ams_sync::TITLE,
                     false => "Sync Filament Information",
                 }
