@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, path::Path};
 use edge_3mf::{
     ObjectBox, Pictures, PlateBoxes, SliceFilament, SliceInfo, SliceNozzle, SlicedFile, SlicedPlate,
 };
-use edge_config::Settings;
+use edge_config::{Kind, Settings};
 
 use crate::{Failure, Model, Saved, Saving, Sliced, toolpath};
 
@@ -587,6 +587,8 @@ impl Model {
     /// (`saving`), its plates, and each plate's G-code with what goes
     /// with it. `plate`: the plate exported, or none for every plate
     /// sliced. `pictures`: each plate's, by number, drawn by the caller.
+    /// Without `prices` it does not say what the filament and the printer's
+    /// time cost (CostOverrides.cpp `strip_prices`).
     pub fn save_sliced(
         &self,
         path: &Path,
@@ -594,18 +596,34 @@ impl Model {
         slices: &[PlateSlice<'_>],
         plate: Option<u32>,
         pictures: BTreeMap<u32, Pictures>,
+        prices: bool,
     ) -> Result<Saved, Failure> {
         let (mut text, settings) = self.saving_text(saving)?;
+        let mut written = settings.clone();
         // Where every plate's flush went into its prime tower, on a printer
         // whose firmware would flush by the file's volumes as well
         // (Plater.cpp `export_3mf`).
         if !slices.is_empty()
             && slices.iter().all(|slice| slice.sliced.flushes_zeroed)
-            && let Some(settings) = &settings
+            && let Some(settings) = &mut written
         {
-            let mut zeroed = settings.clone();
-            edge_3mf::zero_flush_volumes(&mut zeroed);
-            text = Some(edge_3mf::settings_text(&zeroed));
+            edge_3mf::zero_flush_volumes(settings);
+            text = Some(edge_3mf::settings_text(settings));
+        }
+        let mut inside = self.inside.as_deref().cloned();
+        if !prices {
+            if let Some(settings) = &mut written {
+                without_prices(settings);
+                text = Some(edge_3mf::settings_text(settings));
+            }
+            if inside.is_none() && saving.presets() {
+                inside = Some(self.inside_presets().0);
+            }
+            for preset in inside.iter_mut().flatten() {
+                if matches!(preset.kind, Kind::Filament | Kind::Machine) {
+                    without_prices(&mut preset.own);
+                }
+            }
         }
         let project = self.as_project(None, settings.as_ref());
         let identify = edge_3mf::identify_numbers(&project);
@@ -663,8 +681,9 @@ impl Model {
             project: &project,
             settings: text,
             presets: saving.presets(),
-            inside: self.inside.as_deref().map(Vec::as_slice),
+            inside: inside.as_deref(),
             filaments,
+            pricing: self.pricing.as_deref(),
         };
         let written = edge_3mf::write_sliced(&save, &file, path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -675,9 +694,66 @@ impl Model {
     }
 }
 
+/// Takes what a filament and an hour of the printer cost out of settings
+/// about to leave this computer, and out of what they say is changed: a file
+/// opened again then has the preset's own, not one that was set to nothing
+/// (CostOverrides.cpp `strip_prices`).
+fn without_prices(settings: &mut Settings) {
+    const KEYS: [&str; 2] = ["filament_cost", "time_cost"];
+    const CHANGED: &str = "different_settings_to_system";
+    if !(settings.iter()).any(|(key, _)| KEYS.contains(&key) || key == CHANGED) {
+        return;
+    }
+    let mut left = Settings::default();
+    for (key, value) in settings.iter().filter(|(key, _)| !KEYS.contains(key)) {
+        let value = match value {
+            edge_config::Value::Many(groups) if key == CHANGED => {
+                let without = |group: &String| {
+                    (group.split(';').filter(|key| !KEYS.contains(&key.trim())))
+                        .collect::<Vec<_>>()
+                        .join(";")
+                };
+                edge_config::Value::Many(groups.iter().map(without).collect())
+            }
+            value => value.clone(),
+        };
+        left.insert(key, value);
+    }
+    *settings = left;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_things_cost_is_taken_out_and_no_longer_said_to_be_changed() {
+        let mut own = settings(&[
+            ("filament_cost", &["20", "30"]),
+            ("filament_type", &["PLA", "PETG"]),
+            (
+                "different_settings_to_system",
+                &[
+                    "wall_loops",
+                    "filament_cost;fan_max_speed",
+                    "filament_cost",
+                    "time_cost",
+                ],
+            ),
+        ]);
+        own.insert("time_cost", edge_config::Value::One("3".into()));
+        without_prices(&mut own);
+        assert_eq!(
+            own,
+            settings(&[
+                ("filament_type", &["PLA", "PETG"]),
+                (
+                    "different_settings_to_system",
+                    &["wall_loops", "fan_max_speed", "", ""]
+                ),
+            ])
+        );
+    }
 
     fn settings(pairs: &[(&str, &[&str])]) -> Settings {
         let mut settings = Settings::default();

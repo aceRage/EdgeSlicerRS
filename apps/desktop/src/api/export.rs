@@ -83,6 +83,9 @@ pub(super) struct SlicedProject {
     name: String,
     plate: Option<u32>,
     slices: Vec<(u32, Arc<Done>)>,
+    /// Whether its settings may say what things cost: Preferences' choice
+    /// now, and no more than the G-code in it says.
+    prices: bool,
     /// The printer model's id in the vendor's files (`printer_model_id`).
     pub(super) model_id: Option<String>,
 }
@@ -138,7 +141,7 @@ impl SlicedProject {
         let mut model = self.file.model.clone();
         model.set_inside(self.choices.inside.clone());
         let saved = model
-            .save_sliced(path, &saving, &parts, shown_plate, pictures)
+            .save_sliced(path, &saving, &parts, shown_plate, pictures, self.prices)
             .map_err(|error| error.to_string())?;
         Ok((saved, notes))
     }
@@ -316,7 +319,10 @@ impl Session {
             let model = slices[0].1.sliced.settings.text("printer_model")?;
             library.model_id(model.trim())
         });
+        let prices = super::prefs::on(&state.store.data.prefs, super::prefs::PRICES)
+            && slices.iter().all(|(_, done)| done.prices);
         Ok(SlicedProject {
+            prices,
             file,
             choices: project.choices.clone(),
             name: project.name.clone(),
@@ -332,7 +338,7 @@ impl Session {
     /// reference saves it `Silence`d). `suggest`, `replace` and the
     /// answer as [`Session::export_sliced`]'s.
     fn export_generic(&self, args: &Value) -> Result<Value, String> {
-        let (file, choices, name, prints) = {
+        let (file, choices, name, prints, pricing) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             let file = project
@@ -345,6 +351,7 @@ impl Session {
                 project.choices.clone(),
                 project.name.clone(),
                 project.prints.lists(),
+                project.pricing.now(),
             )
         };
         if args
@@ -369,6 +376,7 @@ impl Session {
             .map(edge_engine::Bed::of);
         let mut model = file.model.clone();
         model.set_print_histories(prints);
+        model.set_pricing(pricing.text());
         let saved = model
             .save_as(&path, &saving, bed.as_ref(), edge_engine::Layout::Core)
             .map_err(|error| error.to_string())?;

@@ -110,6 +110,7 @@ fn a_part_given_its_own_paint_back_is_written_as_it_was() {
                     presets: false,
                     inside: None,
                     filaments: 4,
+                    pricing: None,
                 },
                 &mut bytes,
             )

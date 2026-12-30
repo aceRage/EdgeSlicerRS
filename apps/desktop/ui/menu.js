@@ -570,6 +570,7 @@ const Menu = (() => {
       case 'help.wizard': return go(() => openPrinterSelection({ wizard: true }));
       case 'app.about': case 'help.about': return go(showAbout);
       case 'app.preferences': return go(showPreferences);
+      case 'app.costs': return go(CostsWindow.show);
       case 'view.mobile_hub': return go(MobileHub.show);
       default: return false;
     }

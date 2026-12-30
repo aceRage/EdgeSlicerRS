@@ -499,6 +499,13 @@ impl Session {
         machines
     }
 
+    /// The printer presets of the models and nozzles added.
+    pub(super) fn printers_added(&self) -> BTreeSet<String> {
+        (self.guide_machines(None).into_iter())
+            .map(|(_, preset, ..)| preset)
+            .collect()
+    }
+
     /// The groups of the guide's filament page for the printers given.
     fn guide_groups(
         &self,

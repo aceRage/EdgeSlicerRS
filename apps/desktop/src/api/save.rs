@@ -260,7 +260,7 @@ impl Session {
     /// would not be kept (saved all the same with `accept: true`).
     pub(super) fn project_save(&self, args: &Value) -> Result<Value, String> {
         let accept = args.get("accept").and_then(Value::as_bool).unwrap_or(false);
-        let (id, name, file, choices, prints) = {
+        let (id, name, file, choices, prints, pricing) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             if project.preview_only() {
@@ -275,6 +275,7 @@ impl Session {
                 project.file.clone(),
                 project.choices.clone(),
                 project.prints.lists(),
+                project.pricing.now(),
             )
         };
         // "Save Project as...": only where to offer it, nothing written.
@@ -327,6 +328,7 @@ impl Session {
         // `get_current_project_embedded_presets`).
         model.set_inside(choices.inside.clone());
         model.set_print_histories(prints.clone());
+        model.set_pricing(pricing.text());
         let losses = model.save_losses(&saving);
         if !losses.is_empty() && !accept {
             let state = lock(&self.state);
@@ -376,6 +378,7 @@ impl Session {
         }
         // A plate sent while it was being written is not in the file.
         project.prints.wrote(prints);
+        project.pricing.wrote(pricing);
         project.name = name_from_path(&shown(&path));
         Ok(state.listing_with(json!({
             "saved": true,

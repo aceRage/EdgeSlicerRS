@@ -839,6 +839,9 @@ pub struct Model {
     /// place of what its file said; none to leave that as it was
     /// ([`Model::set_print_histories`]).
     histories: Option<Arc<BTreeMap<u64, edge_3mf::PrintHistory>>>,
+    /// Its own fees and markup, to be written in place of those its file
+    /// has; none to leave them ([`Model::set_pricing`]).
+    pub(crate) pricing: Option<String>,
 }
 
 impl Default for Model {
@@ -864,6 +867,7 @@ impl Model {
             inside: None,
             loose_key: fresh(),
             histories: None,
+            pricing: None,
         }
     }
 
@@ -3304,6 +3308,7 @@ impl From<Opened> for Model {
                     inside: None,
                     loose_key: fresh(),
                     histories: None,
+                    pricing: None,
                 }
             }
             Held::Project { project, .. } => {
@@ -3393,6 +3398,7 @@ impl From<Opened> for Model {
                     inside: None,
                     loose_key: fresh(),
                     histories: None,
+                    pricing: None,
                     loose_custom_gcode: if project.plates.is_empty() {
                         project.custom_gcode.get(&1).cloned()
                     } else {

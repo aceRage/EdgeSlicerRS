@@ -182,7 +182,7 @@ fn summary(
             "retractions": count(MoveKind::Retract),
             "tool_changes": count(MoveKind::ToolChange),
             "slowed_layers": 0,
-            "costs": costs::of_plate(&sums, settings, |slot| slot),
+            "costs": costs::of_plate(&sums, settings, |slot| slot, None),
         },
         "ms": Value::Null,
     })

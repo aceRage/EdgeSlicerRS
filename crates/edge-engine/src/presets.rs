@@ -328,6 +328,11 @@ impl Shelf {
         self.vendor.name()
     }
 
+    /// What the vendor's own files call it ([`Vendor::title`]).
+    pub fn vendor_title(&self) -> &str {
+        self.vendor.title()
+    }
+
     /// The printers that can be picked, in the vendor's own order.
     pub fn machines(&self) -> &[String] {
         &self.machines

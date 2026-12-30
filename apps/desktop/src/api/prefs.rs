@@ -516,7 +516,7 @@ pub static EXTRAS: [(&str, &[Pref]); 4] = [
                 false,
             ),
             Pref {
-                key: "cost_currency_symbol",
+                key: CURRENCY,
                 label: "Currency symbol",
                 tip: "Shown before every price and cost (filament prices, machine rates, the cost after slicing). A label only: prices are never converted. Leave it empty for plain numbers.",
                 kind: Kind::Text(8),
@@ -582,6 +582,9 @@ pub(super) const LOW_MEMORY: &str = "warn_low_memory_slicing";
 /// Whether G-code says what its filament costs (Print.cpp
 /// `set_gcode_filament_prices`).
 pub(super) const PRICES: &str = "gcode_include_filament_prices";
+
+/// What stands before every amount of money.
+pub(super) const CURRENCY: &str = "cost_currency_symbol";
 
 /// Kept by the page as it goes, not shown in the dialog: the view type
 /// last picked (`preview_last_view_type`), the print button's last
@@ -778,6 +781,7 @@ type Backed = (
     Option<std::sync::Arc<super::File>>,
     super::Choices,
     std::collections::BTreeMap<u64, edge_engine::PrintHistory>,
+    super::costs::OwnPricing,
     bool,
 );
 
@@ -897,6 +901,7 @@ impl Session {
                         project.file.clone(),
                         project.choices.clone(),
                         project.prints.lists(),
+                        project.pricing.now(),
                         project.dirty(),
                     )
                 })
@@ -905,7 +910,7 @@ impl Session {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut written = Vec::new();
         let ids: Vec<u32> = projects.iter().map(|(id, ..)| *id).collect();
-        for (id, name, origin, file, choices, prints, dirty) in projects {
+        for (id, name, origin, file, choices, prints, pricing, dirty) in projects {
             let (model_path, about) = backup_paths(&dir, id);
             let Some(file) = file.filter(|file| dirty && !file.model.objects().is_empty()) else {
                 let _ = std::fs::remove_file(&model_path);
@@ -916,6 +921,7 @@ impl Session {
             let mut model = file.model.clone();
             model.set_inside(choices.inside.clone());
             model.set_print_histories(prints);
+            model.set_pricing(pricing.text());
             model
                 .save(&model_path, &saving, None)
                 .map_err(|error| error.to_string())?;

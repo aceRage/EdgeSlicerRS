@@ -87,7 +87,16 @@ pub struct Save<'a> {
     /// How many filaments the settings have, for each plate's
     /// `filament_maps`.
     pub filaments: usize,
+    /// The project's own fees and markup ([`PRICING`]), in place of what
+    /// the file carried: empty for none; none to leave the file's.
+    pub pricing: Option<&'a str>,
 }
+
+/// The header's name for a project's own fees and markup (CostPricing.hpp),
+/// JSON that is the reference's own. What a print is sold for is nobody
+/// else's business: it is in a project, and neither in a sliced file, which
+/// goes to a printer or a customer, nor in "Export Bambu 3MF".
+pub const PRICING: &str = "edgeslicer_pricing";
 
 /// What was written.
 #[derive(Clone, Debug, Default)]
@@ -995,6 +1004,15 @@ fn package<W: Write + Seek>(
     header.insert("ModificationDate".into(), String::new());
     header.insert("DesignerUserId".into(), String::new());
     header.remove("bamboo_slicer:Version3mf");
+    if sliced.is_some() || save.pricing.is_some() {
+        header.remove(PRICING);
+    }
+    if let Some(pricing) = save
+        .pricing
+        .filter(|text| !text.is_empty() && sliced.is_none())
+    {
+        header.insert(PRICING.into(), pricing.into());
+    }
     let first_plate = project.plates.first().map(|plate| plate.id);
     // A cover named in the header that is no longer written is not named.
     let carried = |name: &str| {

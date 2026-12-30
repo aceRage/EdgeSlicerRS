@@ -24,6 +24,7 @@
 <link rel="stylesheet" href="calib.css">
 <link rel="stylesheet" href="compare.css">
 <link rel="stylesheet" href="spoolman.css">
+<link rel="stylesheet" href="costs.css">
 <!-- The words first: it asks for the language's table, puts this page in it,
      then loads the page's scripts (i18n.js). -->
 <script src="i18n.js"></script>
@@ -1421,6 +1422,36 @@
     <p data-no-t id="about-build" hidden></p>
     <p data-no-t class="quiet">Licence: AGPL-3.0.</p>
     <div class="row end"><button type="submit" value="ok" class="primary">OK</button></div>
+  </form>
+</dialog>
+
+<!-- "Costs" (CostsDialog.cpp), and one preset's price or rate: costs-window.js. -->
+<dialog id="costs-dialog" aria-labelledby="costs-title">
+  <form method="dialog">
+    <h2 id="costs-title">Costs</h2>
+    <div class="tabs" role="tablist" aria-labelledby="costs-title">
+      <button type="button" role="tab" id="costs-tab-filaments" aria-controls="costs-body">Filaments</button>
+      <button type="button" role="tab" id="costs-tab-machines" aria-controls="costs-body">Machines</button>
+      <button type="button" role="tab" id="costs-tab-project" aria-controls="costs-body" title="Fees and markup: this project's selling price">Project</button>
+    </div>
+    <div id="costs-body" role="tabpanel"></div>
+    <p id="costs-trouble" role="alert" hidden></p>
+    <div class="row end">
+      <button type="submit" value="cancel">Cancel</button>
+      <button type="submit" value="ok" class="primary" id="costs-ok">OK</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="cost-one" aria-labelledby="cost-one-title">
+  <form method="dialog">
+    <h2 id="cost-one-title"></h2>
+    <p id="cost-one-note" class="quiet"></p>
+    <div id="cost-one-fields"></div>
+    <p id="cost-one-trouble" role="alert" hidden></p>
+    <div class="row end">
+      <button type="submit" value="cancel">Cancel</button>
+      <button type="submit" value="ok" class="primary" id="cost-one-ok">OK</button>
+    </div>
   </form>
 </dialog>
 

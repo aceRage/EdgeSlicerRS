@@ -49,6 +49,7 @@ pub fn saved(project: &Project) -> Vec<u8> {
         presets: true,
         inside: None,
         filaments: filaments(project),
+        pricing: None,
     };
     let mut out = Cursor::new(Vec::new());
     write_to(&save, &mut out).unwrap();
@@ -427,6 +428,7 @@ fn a_parts_file_is_told_with_its_folder_in_a_project_alone() {
             presets: true,
             inside: None,
             filaments: 1,
+            pricing: None,
         };
         let mut out = Cursor::new(Vec::new());
         write_to_as(&save, &mut out, layout).unwrap();

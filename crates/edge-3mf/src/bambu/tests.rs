@@ -46,6 +46,7 @@ fn own_save(project: &Project) -> Save<'_> {
         presets: true,
         inside: None,
         filaments,
+        pricing: None,
     }
 }
 

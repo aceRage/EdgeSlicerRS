@@ -211,8 +211,11 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   mark what hangs over, held up by supports or not; the
   layers under the one looked at darkened, if asked for; a slider with two thumbs for the layers shown and one along
   the bottom for how far the print has got, with the nozzle and where
-  it is; what the print comes to, in filament, time and money at the
-  presets' prices; and, kept apart,
+  it is; what the print comes to, in filament, time and money: at the
+  presets' prices or your own, a filament's and an hour of the printer's,
+  with fees and a markup to a selling price ("Costs..."; yours stay on the
+  computer, and are in G-code only where Preferences say so); and, kept
+  apart,
   what is wrong with this print, what was settled without being asked,
   and the settings the profile turns on that this engine does not follow
   yet. A G-code file, or a sliced file without a model in it, is opened

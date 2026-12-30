@@ -81,8 +81,9 @@ pub use text::{
 };
 pub use texture::{TextureLayer, Textures};
 pub use write::{
-    Layout, REFERENCE_VERSION, SECRETS, Save, Written, identify_numbers, losses, own_settings_text,
-    settings_text, write, write_as, write_sliced, write_sliced_to, write_to, write_to_as,
+    Layout, PRICING, REFERENCE_VERSION, SECRETS, Save, Written, identify_numbers, losses,
+    own_settings_text, settings_text, write, write_as, write_sliced, write_sliced_to, write_to,
+    write_to_as,
 };
 use xml::malformed;
 

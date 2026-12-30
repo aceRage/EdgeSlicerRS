@@ -634,6 +634,7 @@ fn an_object_named_nowhere_is_object_and_its_place() {
         presets: false,
         inside: None,
         filaments: 1,
+        pricing: None,
     };
     write_to(&save, &mut saved).unwrap();
     saved.set_position(0);

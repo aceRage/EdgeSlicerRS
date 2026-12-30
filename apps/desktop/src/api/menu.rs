@@ -257,7 +257,6 @@ const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has no
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
-const NO_COSTS: &str = "not yet: no prices or rates of your own are kept";
 const NO_LAYOUT: &str = "not yet: the sidebar's layout is not reset";
 const NO_LOGS: &str = "not yet: the app keeps no logs";
 const NO_TIPS: &str = "not yet: there are no tips";
@@ -492,7 +491,6 @@ static FILE: &[Node] = &[
         When::Always,
     )
     .dots()
-    .waits(NO_COSTS)
     .on(Os::Other)),
     I(item("file.quit", "Quit", "Quit", When::Window)
         .key(command("Q"))
@@ -886,7 +884,6 @@ static APP: &[Node] = &[
         When::Always,
     )
     .dots()
-    .waits(NO_COSTS)
     .on(Os::Mac)),
     Line,
     I(item("file.quit", "Quit", "Quit", When::Window)

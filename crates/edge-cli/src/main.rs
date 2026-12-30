@@ -219,7 +219,8 @@ struct SliceArgs {
     #[arg(long)]
     no_check: bool,
     /// Leave what the filament and the printer's time cost out of the G-code
-    /// (the "filament cost" lines, filament_cost and time_cost).
+    /// (the "filament cost" lines, filament_cost and time_cost) and out of the
+    /// settings of a sliced 3MF.
     #[arg(long)]
     no_filament_prices: bool,
     /// Number of walls; overrides the presets and the 3MF's own settings.
@@ -1298,8 +1299,14 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
                     edge_engine::Library::new(dir).model_id(model.trim())
                 }),
             };
-            let saved =
-                model.save_sliced(out, &saving, &[slice], Some(plate), Default::default())?;
+            let saved = model.save_sliced(
+                out,
+                &saving,
+                &[slice],
+                Some(plate),
+                Default::default(),
+                !args.no_filament_prices,
+            )?;
             println!(
                 "sliced file written to {} ({} entries, {} bytes)",
                 out.display(),
