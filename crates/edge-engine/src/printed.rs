@@ -17,19 +17,30 @@ const FEWEST: usize = 80;
 /// Here the block is enough, which files of other slicers of the family have
 /// too.
 pub fn settings_in(gcode: &[u8]) -> Option<Settings> {
+    block(gcode).map(|(settings, _)| settings)
+}
+
+/// [`settings_in`], and how many settings were left out as ones that a file
+/// from elsewhere may not set.
+pub fn block(gcode: &[u8]) -> Option<(Settings, usize)> {
+    let mut left_out = 0;
     let mut lines = gcode.split(|byte| *byte == b'\n');
     lines.find(|line| line.starts_with(b"; CONFIG_BLOCK_START"))?;
     let mut settings = Settings::default();
     for line in lines {
         if line.starts_with(b"; CONFIG_BLOCK_END") {
-            return (settings.len() >= FEWEST).then_some(settings);
+            return (settings.len() >= FEWEST).then_some((settings, left_out));
         }
         let line = String::from_utf8_lossy(line);
         let pair = line.strip_prefix(';').and_then(|line| line.split_once('='));
         let Some((key, value)) = pair.map(|(key, value)| (key.trim(), value.trim())) else {
             continue;
         };
-        if key.is_empty() || super::import_mode::untrusted(key, value) {
+        if key.is_empty() {
+            continue;
+        }
+        if super::import_mode::untrusted(key, value) {
+            left_out += 1;
             continue;
         }
         settings.insert(key, edge_config::deserialized(value));
@@ -43,6 +54,20 @@ impl Model {
         let mut model = Self::new();
         model.settings = Some(settings.into());
         model
+    }
+
+    /// The model with `settings` for its own, as a G-code file has them
+    /// (MainFrame.cpp `import_config_from_gcode`): each copy stands where
+    /// it stood, and what is given or painted with a filament there is not
+    /// goes to the first.
+    pub fn take_settings(&mut self, bed: Option<&super::Bed>, settings: Settings) {
+        self.settle(bed);
+        let count = crate::regions::filaments_in(&settings);
+        self.settings = Some(settings.into());
+        self.filament_lists = None;
+        // What its file says of them is not so any more.
+        self.filaments_edited = true;
+        self.renumber_objects(&|filament| if filament > count { 1 } else { filament });
     }
 }
 

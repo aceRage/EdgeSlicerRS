@@ -5315,7 +5315,7 @@ its tooltip "not yet: …" saying what it waits for.
 | | Import ▸ "Import 3MF/STL/STEP/SVG/OBJ/AMF/GLB..." | Ctrl+I | wired to "Add" (section 13), Prepare, not while slicing; reads 3MF, STL, OBJ, STEP, GLB/glTF, AMF and SVG |
 | | Import ▸ "Import Zip Archive..." | | off: models are not read from a ZIP archive |
 | | Import ▸ "Import Configs..." | | wired (sixteenth pass): the page's `presetImport()` picks a file (`.json`, `.zip`, `.orca_printer`, `.orca_filament`, the reference's filter and "Select profile to load:"), calls `preset_import`, asks the reference's questions it answers with ("Untrusted settings in file": "Remove (recommended)" / "Keep"; "Overwrite config": "Yes to All" / "No to All") and shows "Import result" (section 8, "User presets"). **differs**: no "Yes" / "No" for each preset, the session asking once for all |
-| | Import ▸ "Import Config from G-code..." | | off: settings are not read from a G-code file |
+| | Import ▸ "Import Config from G-code..." | | **added**: the settings a file was sliced with become the project's own, its objects stay where they stand, and what a file from elsewhere may not set is left out, which is said. **differs**: it is a step that can be taken back, and scripts are never kept, where the reference asks |
 | | Export ▸ "Export all objects as one STL..." | | built (section 2, "Files"); on with objects |
 | | Export ▸ "Export all objects as STLs..." | | built; on with objects |
 | | Export ▸ "Export as STEP..." | | off: STEP needs a CAD kernel |

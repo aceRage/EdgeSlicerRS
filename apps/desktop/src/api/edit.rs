@@ -125,6 +125,9 @@ struct Step {
     /// For a step that gave the printer another number of extruders, what
     /// was set over it on its far side.
     counted: Option<super::settings::extruder_count::Counted>,
+    /// For a step that gave the project other settings of its own, all it
+    /// was sliced with on its far side.
+    choices: Option<Box<super::Choices>>,
     /// How far the prime towers are turned, for a step that turned them.
     turned: Option<super::plate_towers::Turned>,
     /// The page's tool as it was on this side of the step, when the page
@@ -158,6 +161,7 @@ pub(super) fn push_step(
         processes: None,
         synced: None,
         counted: None,
+        choices: None,
         turned: None,
         tool: None,
         other_tool: None,
@@ -181,6 +185,21 @@ pub(super) fn push_nozzle_step(
     if let Some(step) = project.history.undo.last_mut() {
         step.processes = Some(before);
     }
+}
+
+/// Puts settings taken into a project on its undo history: `file` and
+/// `before` what it held and was sliced with until now.
+pub(super) fn push_settings(
+    project: &mut Project,
+    name: &str,
+    file: Option<Arc<File>>,
+    before: super::Choices,
+) {
+    push_step(project, name, file, None);
+    if let Some(step) = project.history.undo.last_mut() {
+        step.choices = Some(Box::new(before));
+    }
+    project.forget();
 }
 
 /// Puts nozzles taken from the printer on a project's undo history.
@@ -2870,6 +2889,11 @@ impl Session {
             let project = &mut state.projects[at];
             let counted = step.counted.map(|counted| counted.swap(project));
             let turned = step.turned.map(|turned| turned.swap(project));
+            let choices = step.choices.map(|mut choices| {
+                std::mem::swap(&mut project.choices, &mut *choices);
+                project.forget();
+                choices
+            });
             let history = &mut project.history;
             let onto = if back {
                 &mut history.redo
@@ -2883,6 +2907,7 @@ impl Session {
                 processes,
                 synced,
                 counted,
+                choices,
                 turned,
                 // The tool on this side: as it was when the step was
                 // last here, else as the page has it now.
@@ -2908,4 +2933,4 @@ impl Session {
 mod draw;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
