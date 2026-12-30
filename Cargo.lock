@@ -289,6 +289,7 @@ version = "0.0.0"
 dependencies = [
  "edge-config",
  "edge-mesh",
+ "edge-outline",
  "edge-slice",
  "md-5",
  "quick-xml",

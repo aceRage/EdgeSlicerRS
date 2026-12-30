@@ -50,6 +50,7 @@ use rayon::prelude::*;
 pub use amf::{Amf, AmfError, load as load_amf};
 pub use bambu::write_bambu;
 pub use custom_gcode::{CustomGcode, CustomItem, CustomKind, CustomMode};
+pub use edge_outline::recipe::Recipe as ImageRecipe;
 pub use height_pattern::{Band, Gap, GapUse, HeightPattern};
 pub use inline::{
     INLINE_CODES, InlineAnchor, InlineShape, InlineSource, MAX_INLINE_SHAPES, MAX_INLINE_USES,
@@ -594,6 +595,13 @@ impl Project {
                         }
                         continue;
                     }
+                    if lower == kept::IMAGE_OBJECTS.to_ascii_lowercase() {
+                        // What cannot be read leaves plain meshes.
+                        if let Some(text) = package.optional(&name, kept::MAX_IMAGE_OBJECTS) {
+                            by_place.image_recipes = edge_outline::recipe::read(&text);
+                        }
+                        continue;
+                    }
                     let canonical = [
                         kept::LAYER_HEIGHTS,
                         kept::LAYER_RANGES,
@@ -666,6 +674,7 @@ impl Project {
                 kept.layer_heights = by_place.layer_heights.remove(&index);
                 kept.layer_ranges = by_place.layer_ranges.remove(&index);
                 kept.height_patterns = by_place.height_patterns.remove(&index).unwrap_or_default();
+                kept.image_recipe = by_place.image_recipes.remove(&index).map(Arc::new);
                 kept.brim_points = by_place.brim_points.remove(&index);
                 kept.cut = by_place.cut.remove(&index);
                 if let Some(read) = recipes.remove(&index) {

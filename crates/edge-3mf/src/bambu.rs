@@ -16,7 +16,8 @@
 //!   field and texture displacement, a plate's print history and dual
 //!   nozzle confirmation, and the entries that carry them
 //!   (`Metadata/cad_bodies/`, `airbrush/`, `texture_displacement/`,
-//!   `showcase/`, `edgeslicer_height_patterns.json`).
+//!   `showcase/`, `edgeslicer_height_patterns.json`,
+//!   `edgeslicer_image_objects.json`).
 //!
 //! Everything else (geometry, plates, paint, modifiers, cut information,
 //! custom G-code) is written as for a project save.
@@ -48,12 +49,13 @@ pub(crate) struct Form {
 /// Entries of a project file that are this app's (and the reference's)
 /// own, left out of a file for Bambu Studio (bbs_3mf.cpp: each written
 /// only `!m_bambu_compat`).
-const OWN_ENTRIES: [&str; 5] = [
+const OWN_ENTRIES: [&str; 6] = [
     "Metadata/cad_bodies/",
     "Metadata/airbrush/",
     "Metadata/texture_displacement/",
     "Metadata/showcase/",
     "Metadata/edgeslicer_height_patterns.json",
+    "Metadata/edgeslicer_image_objects.json",
 ];
 
 /// Metadata of the reference's own on objects, parts, plates and in the

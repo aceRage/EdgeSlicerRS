@@ -56,6 +56,9 @@ pub(crate) mod filament_nozzles;
 mod height_pattern;
 #[path = "image_fill.rs"]
 pub mod image_fill;
+#[path = "image_objects.rs"]
+mod image_objects;
+pub use image_objects::{ImageObject, ImageObjectPart};
 #[path = "item_settings.rs"]
 mod item_settings;
 
@@ -1939,8 +1942,12 @@ impl Model {
                 copies,
                 // What the file held of the object goes with each piece,
                 // as it goes with a clone: the reference gives each new
-                // object the old one's settings (`ModelObject::split`).
-                kept: held.kept.clone(),
+                // object the old one's settings (`ModelObject::split`), and
+                // not the picture it was made from.
+                kept: (held.kept.as_ref()).map(|kept| match kept.image_recipe() {
+                    Some(_) => Arc::new(kept.with_image_recipe(None)),
+                    None => kept.clone(),
+                }),
             });
         }
         let count = objects.len();

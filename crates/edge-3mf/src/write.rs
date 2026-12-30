@@ -1522,6 +1522,10 @@ fn by_place_files(project: &Project, kept: Option<&Kept>) -> Vec<(&'static str, 
             crate::height_pattern::written(&patterns),
         ));
     }
+    let recipes = (project.objects.iter()).map(|object| object.kept.as_deref()?.image_recipe());
+    if let Some(text) = edge_outline::recipe::write(recipes.map(|recipe| recipe.map(|r| &**r))) {
+        files.push((kept::IMAGE_OBJECTS, text));
+    }
     let points = owns(|own| own.brim_points.as_ref());
     if !points.is_empty() {
         let mut text = kept
