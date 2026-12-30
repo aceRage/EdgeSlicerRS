@@ -35,6 +35,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-svg` | An SVG drawing as flat shapes, as the reference's reader and embosser make them (nanosvg.h, NSVGUtils.cpp): shapes with their transforms and styles, fills by the drawing's rule, strokes with joins, ends and dashes, and what of it is not made as drawn; a drawing taken apart into what is seen of each shape, with its colour (`split.rs`, SvgSplit.cpp), and circles, squares, stars, rings and the like made without a file (`simple.rs`, SimpleShape.cpp); and outlines written as a DXF file (`dxf.rs`, Format/DXF.cpp). A reader of its own, bounded in size, shapes and points; nothing in a file is run or fetched |
 | `crates/edge-measure` | What can be picked on a mesh and measured, and how one part is put to another, as the reference's Measure and Assemble tools do it (Measure.cpp, UltraFitGeometry.hpp): corners, edges, circles, flat faces and curved patches; distances and angles between them; and the turns and moves that lay a face on a face, with the roll that fits their outlines |
 | `crates/edge-devices` | The connections to printers, without a window and without the engine: what each family's printer shows and can be told on its Device page, sending to print hosts, the Snapmaker account, Bambu Lab printers through the UltraNet bridge, and the store of their passwords. The desktop app uses it, and a hub for phones can without the rest of the app. Its mock printers are behind the feature `mock`, for tests only |
+| `apps/hub` | `edge-hub`, the Mobile Hub as a program of its own, for a computer without a window: see "The Mobile Hub" |
 | `crates/edge-hub` | The Mobile Hub (RemoteHub.cpp): the small web server on the network that the EdgeSlicer phone apps pair with, with its link and QR code, its key, and its announcement by multicast DNS; the printers' state, events, controls and MJPEG cameras for the phones. No window and no engine. The desktop app has it under View > Mobile Hub, off until it is turned on; every route but the pairing ones needs the link's token |
 | `crates/edge-edit` | A part's mesh edited by its faces and edges, as the reference's Edit tool does (MeshEdit.cpp): the flat or gently curved face a triangle is of, the chain an edge is of, a face pushed or pulled, and a chain cut or rounded. The reference sews strips and corner patches into the surface; here one body is laid along the chain and taken off by the exact boolean, or put to the part in an inside corner, which the reference leaves alone |
 | `crates/edge-sculpt` | A part's mesh shaped by a brush, as the reference's Sculpt tool does (MeshSculpt.cpp): eleven brushes, what no brush moves (the area on the bed, sharp edges, a painted mask), and each triangle cut in four |
@@ -386,6 +387,26 @@ along each band (`edge_infill::iron_ramped`, Fill.cpp
 `extrusion_entities_append_calib_ironing_paths`), the band behind the
 other way. Its project, sliced by the reference as a plain print, has the
 same layers and every ironing line where the reference lays it.
+
+## The Mobile Hub
+
+The EdgeSlicer phone apps connect to a *hub*: a small web server on your network that shows them the printers, plays their cameras, keeps what happened and passes on pause, resume and stop. There are two ways to have one, and both are the same code (`crates/edge-hub`):
+
+- **In the desktop app**: *View > Mobile Hub...*, "Let phones connect". It runs while the app does.
+- **On its own**: `edge-hub` (`apps/hub`), a program without a window or the slicing engine, for a computer that is always on.
+
+It is off until you turn it on, and nothing listens before. Then every device on your network can reach its port (13640, or the next free one up to 13659), but only a phone with the link gets an answer. The link opens everything: treat it as a key. All phones have the same link, so forgetting a phone does not shut it out. For a phone that was lost or given away, make a new link and forget the paired phones with it (`edge-hub new-link --forget`); without that, a paired phone may fetch the new link by itself.
+
+```sh
+cargo build --profile hub -p edge-hub-program     # target/hub/edge-hub
+edge-hub add --name Shed --address 192.0.2.7 --key
+edge-hub run
+edge-hub link                                     # in another terminal: the code to scan
+```
+
+`edge-hub help` lists the other commands. Its files are in `~/.local/share/edge-hub` (macOS: `~/Library/Application Support/edge-hub`), readable by you alone; the printers' keys are in one of them, as such a computer has no keychain. Service files for systemd and launchd are in `apps/hub/service`.
+
+Not there yet: the pages for a browser, slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, skipping objects, and cameras that send H.264. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
 
 ## Status
 
@@ -1391,12 +1412,12 @@ Working:
   | brim filament (`brim_filament_id`) | yes | ignored (as the reference) | ignored | ignored |
   | brim type, width, gap and ears | yes | ignored (as the reference) | ignored | ignored |
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
-  | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
-  | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
+  | supports on/off and their options with what stands beside them and holds them (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
+  | holes to polyholes, `make_overhang_printable`, `offset_layers`, Z contouring | yes | yes | yes | yes |
   | curved tops | yes | ignored | ignored | ignored (an object with ranges is refused) |
   | hollow parts | yes | yes | ignored (as the reference) | yes (the lowest range a part is in) |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
-  | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
+  | jerks, first layer and travel accelerations, `overhang_ramp_acceleration`, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
   | dense layers of supports: how many, spacing, pattern, loop, filament, ironing with its flow, spacing and pattern | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
   | gap over supports, threshold angle, style | yes | noted (the object's, as the reference; a gap of 0 is followed) | noted (`support_group`) | ignored |
 
@@ -1517,9 +1538,10 @@ Working:
   laid, where the reference takes it from the number of the object's layer
   and so moves the other one's layers of paint and gradients in as well; it
   leaves no gap where the mix meets the rest of the object; and it is not used
-  where a layer holds each filament of the mix. Not done yet, and said in a
-  note: surface indentation, which neither program has a control for. The
-  desktop app lists them under the loaded filaments,
+  where a layer holds each filament of the mix. What is painted in one is
+  drawn in, or spread out below 0, by `mixed_filament_surface_indentation`
+  (`mix_indent.rs`, since 2026-12-30; neither program has a control for it).
+  The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
@@ -3296,10 +3318,15 @@ Known gap: typed settings (values are text until a stage needs them).
     the tower over what it primes, and the change G-code flushes only what
     the tower could not take; the A1's and H2S's firmware flushes by the
     volumes in the file as well, so they are written as zeros there and kept
-    beside them. Not done, each said in a note where set: Edge's own
-    tower interface options on this tower (`wipe_tower_interface_*`, and
-    `wipe_tower_run_in_trigger`); Bambu Studio's
-    (`enable_tower_interface_features`) are followed where they act. A
+    beside them. Edge's own tower interface options act on this tower as
+    on the other (since 2026-12-30: `wipe_tower_interface_temp`, `_run_in`,
+    `_extra_prime`; WipeTower.cpp `interface_before_wipe`), a run-in after
+    every nozzle change too (`wipe_tower_run_in_trigger` at
+    `nozzle_change`), with the room for it left in the brim and the wall.
+    Where Bambu Studio's (`enable_tower_interface_features`) are on, as in
+    the H2 profiles, those act instead, as in the reference. The nozzle is
+    waited for wherever it has to heat up; the reference does not wait
+    after `enable_tower_interface_cooldown_during_tower`. A
     plain (rectangle) wall is laid at the tower's wall speed, as the
     reference does at the pin (WipeTower.cpp `print_outer_wall`;
     before it, it wrote the wall with no speed, at whatever the change
@@ -4433,10 +4460,12 @@ where 0), and what the reference gives a printer of one nozzle:
 `initial_filament_id`, `initial_no_support_filament_id`, the nozzle ids
 0 and hotend ids -1, `is_all_bbl_filament`, the auxiliary fan ramp off,
 and fixed values the reference gives where Bambu Studio works them out
-(`has_tpu_in_first_layer`, `cooling_filter_enabled`,
+(`has_tpu_in_first_layer`,
 `hold_chamber_temp_for_flat_print` false, `max_print_z` 0, so the
 check for obstacles under the bed is never written), listed in a note
-where the start G-code uses them. The spot Bambu Studio's picker chooses
+where the start G-code uses them. `cooling_filter_enabled` is the
+printer's setting (until 2026-12-30 it was always off here, whatever was
+set, in an H2D's start G-code too). The spot Bambu Studio's picker chooses
 for a timelapse (`has_timelapse_safe_pos`, `timelapse_pos_x`/`_y`) is
 not given on one nozzle, where no Bambu template reads it, nor
 `clear_to_x0` printing object by object, so a template that needs them

@@ -1,0 +1,28 @@
+# systemd: /etc/systemd/system/edge-hub.service
+# A user of its own ("useradd --system edge-hub"); its folder is made by
+# StateDirectory. Then: systemctl enable --now edge-hub
+[Unit]
+Description=EdgeSlicer Mobile Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=edge-hub
+ExecStart=/usr/local/bin/edge-hub run --folder /var/lib/edge-hub
+Restart=on-failure
+RestartSec=5
+StateDirectory=edge-hub
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

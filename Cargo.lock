@@ -967,6 +967,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-hub-program"
+version = "0.0.0"
+dependencies = [
+ "edge-devices",
+ "edge-hub",
+ "nix",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "edge-infill"
 version = "0.0.0"
 dependencies = [

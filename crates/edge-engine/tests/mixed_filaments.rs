@@ -320,6 +320,52 @@ fn a_painted_patch_counts_from_where_it_begins() {
     assert_eq!(painted(apart), [0, 0, 0, 2, 1, 2, 1, 2, 1]);
 }
 
+/// How wide what filaments 1 and 2 lay is, in tenths of a millimetre: only
+/// what is painted is laid in them.
+fn painted_width(gcode: &str) -> i64 {
+    let (mut filament, mut x, mut inside) = (0, 0.0f64, false);
+    let mut reach = [f64::MAX, f64::MIN];
+    for line in gcode.lines() {
+        if let Some(tool) = line.strip_prefix('T').and_then(|at| at.parse().ok()) {
+            filament = tool;
+        }
+        inside |= line.starts_with("; printing object");
+        inside &= !line.starts_with("; stop printing object");
+        if !line.starts_with("G1 X") {
+            continue;
+        }
+        let word = |of: char| -> Option<f64> {
+            (line.split(' ')).find_map(|word| word.strip_prefix(of)?.parse().ok())
+        };
+        let from = std::mem::replace(&mut x, word('X').unwrap());
+        if inside && filament < 2 && word('E').is_some_and(|fed| fed > 0.0) {
+            reach = [reach[0].min(from).min(x), reach[1].max(from).max(x)];
+        }
+    }
+    ((reach[1] - reach[0]) * 10.0).round() as i64
+}
+
+/// `mixed_filament_surface_indentation`: from both ends of the paint above 0,
+/// and to both sides below it.
+#[test]
+fn what_is_painted_in_a_mix_is_drawn_in_or_spread_out() {
+    let width = |model: &Model, by: &str| {
+        let set = format!(r#"{{"mixed_filament_surface_indentation": "{by}"}}"#);
+        let (gcode, said) = sliced(model, &set);
+        assert_eq!(said, Vec::<String>::new());
+        painted_width(&gcode)
+    };
+    let whole = painted_block("1,2,1,50");
+    // Its ends run inward at 45 degrees from the block's corners: 1 mm and
+    // the diagonal of that along the front, at each.
+    assert_eq!(width(&whole, "0") - width(&whole, "1"), 48);
+    // Spread out, it goes on to the block's corners and no further.
+    assert_eq!(width(&whole, "-1") - width(&whole, "0"), 6);
+    assert_eq!(width(&whole, "-1"), width(&whole, "-2"));
+    let stripe = striped_block("1,2,1,50", [104.0, 108.0]);
+    assert_eq!(width(&stripe, "-1") - width(&stripe, "0"), 20);
+}
+
 /// A stripe in a mix too narrow for a line is the part's own on every layer,
 /// whichever filament has its turn there, and also in thinner layers.
 #[test]

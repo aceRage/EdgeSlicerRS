@@ -183,6 +183,7 @@ impl Cameras {
     pub fn watch(
         &self,
         id: &str,
+        told: impl Fn(&str) -> String + Send + 'static,
         pictures: impl FnOnce() -> Result<Pictures, String>,
     ) -> Result<Viewer, String> {
         let mut feeds = lock(&self.0);
@@ -213,7 +214,7 @@ impl Cameras {
             .spawn(move || {
                 let ended = pictures.run(&runs);
                 let mut now = lock(&runs.now);
-                now.ended = Some(ended.err().unwrap_or_default());
+                now.ended = Some(ended.err().map_or_else(String::new, |why| told(&why)));
                 now.picture = Arc::default();
                 runs.changed.notify_all();
                 drop(now);
@@ -304,5 +305,24 @@ impl Viewer {
             }
             next = self.next(seq, NEXT);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_camera_ends_with_is_told_as_the_printer_is() {
+        // A port nobody listens at any more.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/stream", gone.local_addr().unwrap());
+        drop(gone);
+        let target = target_of(&url, "127.0.0.1").unwrap();
+        let cameras = Cameras::default();
+        let told = |why: &str| format!("masked, {} bytes", why.len());
+        let viewer = (cameras.watch("1", told, || Ok(Pictures::Stream(target)))).unwrap();
+        let ended = viewer.next(0, FIRST).unwrap_err();
+        assert!(ended.starts_with("masked, "), "{ended}");
     }
 }

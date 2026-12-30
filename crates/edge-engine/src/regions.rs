@@ -739,8 +739,9 @@ const PLATE_WIDE: [&str; 4] = [
 /// (`crate::holes`), its overhangs made printable (`crate::printable`),
 /// how many layers colour painted on its faces goes through
 /// (`crate::paint::shells`), and whether it takes any, its resin wells
-/// (`crate::resin_wells`), and its parts made hollow (`crate::hollow`).
-const SHAPED_BY_REGION: [&str; 13] = [
+/// (`crate::resin_wells`), its parts made hollow (`crate::hollow`), and
+/// every other wall of it raised (`crate::brick`).
+const SHAPED_BY_REGION: [&str; 14] = [
     "bottom_color_penetration_layers",
     "hole_to_polyhole",
     "hole_to_polyhole_max_edges",
@@ -749,6 +750,7 @@ const SHAPED_BY_REGION: [&str; 13] = [
     "hollow_interior",
     "hollow_shell_thickness",
     "make_overhang_printable",
+    "offset_layers",
     "override_paint",
     "resin_rim_layers",
     "resin_rim_wall_loops",
@@ -758,8 +760,9 @@ const SHAPED_BY_REGION: [&str; 13] = [
 
 /// What a region is contoured in height by (`crate::contour`), beside
 /// `zaa_enabled`.
-const CONTOURED_BY_REGION: [&str; 4] = [
+const CONTOURED_BY_REGION: [&str; 5] = [
     "zaa_dont_alternate_fill_direction",
+    "zaa_max_segment_rate",
     "zaa_min_z",
     "zaa_minimize_perimeter_height",
     "zaa_speed_scaling",
@@ -777,10 +780,10 @@ const LANDED_BY_REGION: [&str; 3] = [
 /// its walls and fill (`edge_gcode::Layer::region`): how fast, how hard
 /// and with how much plastic each line is laid, and in what order an
 /// island's walls and fill come.
-const WRITTEN_BY_REGION: [&str; 55] = [
+const WRITTEN_BY_REGION: [&str; 57] = [
     // Object-level: how hard a line may be started and turned, on the
-    // first layer too, how the nozzle travels, and whether a round
-    // hole's wall is closed with a scarf.
+    // first layer too and near overhangs, how the nozzle travels, and
+    // whether a round hole's wall is closed with a scarf.
     "default_jerk",
     "default_junction_deviation",
     "outer_wall_jerk",
@@ -794,6 +797,7 @@ const WRITTEN_BY_REGION: [&str; 55] = [
     "first_layer_travel_acceleration",
     "first_layer_travel_jerk",
     "initial_layer_travel_acceleration",
+    "overhang_ramp_acceleration",
     "apply_scarf_seam_on_circles",
     "zaa_enabled",
     "small_area_infill_flow_compensation",
@@ -806,6 +810,7 @@ const WRITTEN_BY_REGION: [&str; 55] = [
     "top_surface_speed",
     "gap_infill_speed",
     "bridge_speed",
+    "wave_bridge_speed",
     "internal_bridge_speed",
     "ironing_speed",
     "filament_ironing_speed",
@@ -1731,7 +1736,7 @@ const LAYERING_FOLLOWED: [&str; 2] = ["layer_height", "precise_z_height"];
 /// PrintObject.cpp), and how fast its supports are laid as they are
 /// written (GCode.cpp `extrude_support`). The settings its supports are
 /// made by come with them ([`support_keys`]).
-const OBJECT_WIDE: [&str; 39] = [
+const OBJECT_WIDE: [&str; 65] = [
     // How its materials are keyed into each other (`crate::interlocking`).
     "interlocking_beam",
     "interlocking_beam_layer_count",
@@ -1747,6 +1752,34 @@ const OBJECT_WIDE: [&str; 39] = [
     "paint_depth_walls",
     "paint_infill_override",
     "circle_compensation_manual_offset",
+    // Whether its top is laid curved and how (`crate::tops`;
+    // CurvedTops.cpp `apply_curved_tops` reads the object's config).
+    "curved_tops_dev_allow_by_object",
+    "curved_tops_dev_allow_material_beside",
+    "curved_tops_dev_allow_multi_filament",
+    "curved_tops_dev_allow_multiple_objects",
+    "curved_tops_dev_allow_raft",
+    "curved_tops_dev_allow_supports_in_reach",
+    "curved_tops_dev_allow_tall_skirt",
+    "curved_tops_dev_allow_unverified_head",
+    "curved_tops_dev_allow_variable_layer_height",
+    "curved_tops_dev_allow_z_contouring",
+    "curved_tops_dev_angle_ceiling",
+    "curved_tops_dev_clearance_margin",
+    "curved_tops_dev_contact_warning_only",
+    "curved_tops_dev_flank_margin",
+    "curved_tops_dev_head_lowest_part",
+    "curved_tops_dev_land_tolerance",
+    "curved_tops_dev_nozzle_tolerance_unrecorded",
+    "curved_tops_dev_reach_margin",
+    "curved_tops_dev_safe_lift",
+    "curved_tops_dev_speed_cap",
+    "curved_tops_dev_wipe_speed_cap",
+    "curved_tops_enabled",
+    "curved_tops_layers",
+    "curved_tops_max_angle",
+    "curved_tops_nozzle_tolerance",
+    "curved_tops_pattern",
     // Whether its supports leave its bridges alone (`crate::support_bridges`),
     // and what is laid as resting on them goes by it too.
     "bridge_no_support",
@@ -1822,10 +1855,15 @@ const OLDER_TREES: [&str; 3] = ["tree_slim", "tree_strong", "tree_hybrid"];
 /// then.
 fn wants_no_gap(volume: &crate::OwnVolume) -> bool {
     volume.kind == crate::PartKind::Normal
-        && volume.settings.iter().any(|(key, value)| {
-            key == "support_top_z_distance"
-                && (value.trim().parse::<f64>()).is_ok_and(|gap| gap < 1e-4)
-        })
+        && (volume.settings.iter()).any(|(key, value)| counts_on_a_part(key, value))
+}
+
+/// Whether `value` of a setting of its supports that a part has from its
+/// object ([`unfollowed_note`] says so of it) counts all the same set on the
+/// part: no gap over them, which the whole object then has. For the desktop
+/// app's page of a part's settings.
+pub fn counts_on_a_part(key: &str, value: &str) -> bool {
+    key == "support_top_z_distance" && (value.trim().parse::<f64>()).is_ok_and(|gap| gap < 1e-4)
 }
 
 /// What an object may set for itself that the G-code writer reads for the
@@ -1880,8 +1918,12 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("support_ironing", Value::One("1".to_owned()));
             settings.insert("support_interface_interlock", Value::One("1".to_owned()));
             settings.insert("support_interface_filament", Value::One("2".to_owned()));
-            // What stands beside them has settings of its own.
-            for key in crate::beside::ASKED_BY {
+            // What stands beside them has settings of its own, and so have
+            // the tines that hold a part to them.
+            for key in crate::beside::ASKED_BY
+                .into_iter()
+                .chain(["support_anchors"])
+            {
                 settings.insert(key, Value::One("auto".to_owned()));
             }
             settings
@@ -2191,6 +2233,10 @@ pub(crate) fn fill_written_alike(
     if written_alike(a, b) {
         return true;
     }
+    let waves = (["bridge_pattern", "cantilever_bridge_pattern"].iter()).any(|key| {
+        a.text(key)
+            .is_some_and(|pattern| pattern.starts_with("wave"))
+    });
     let matters = |key: &&str| match *key {
         // Lines on supports go by the outer wall's speed where they have none
         // of their own (`over_support_speed`).
@@ -2207,6 +2253,7 @@ pub(crate) fn fill_written_alike(
         | "overhang_4_4_speed"
         | "outer_wall_acceleration"
         | "inner_wall_acceleration"
+        | "overhang_ramp_acceleration"
         | "ironing_speed"
         | "filament_ironing_speed" => false,
         "sparse_infill_speed" | "sparse_infill_acceleration" => kind == Sparse,
@@ -2217,6 +2264,7 @@ pub(crate) fn fill_written_alike(
         "bottom_solid_infill_flow_ratio" => matches!(kind, Bottom | OverSupport),
         "bridge_speed" | "bridge_acceleration" => matches!(kind, Bridge | InternalBridge),
         "bridge_flow" => kind == Bridge,
+        "wave_bridge_speed" => kind == Bridge && waves,
         "internal_bridge_speed" | "internal_bridge_flow" => kind == InternalBridge,
         "internal_solid_infill_speed" | "internal_solid_infill_acceleration" => kind != Sparse,
         _ => true,
@@ -2360,6 +2408,9 @@ pub(crate) fn wall_groups(
                     && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))
                     && walls_laid_alike(settings_of(a), settings_of(b))))
             && all_alike(&PERIMETER_KEYS, settings_of(a), settings_of(b))
+            // Nor does the reference have this among its keys: what a modifier
+            // sets is lost there wherever its part has walls beside it.
+            && all_alike(&["offset_layers"], settings_of(a), settings_of(b))
             && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
             && fine_detail(settings_of(a)) == fine_detail(settings_of(b))
     };
@@ -4772,6 +4823,144 @@ pub(crate) mod tests {
         assert!(sliced.gaps().iter().all(|gap| !gap.starts_with("seam_")));
     }
 
+    /// Where the printing moves of each layer go that lie from `low` to
+    /// `high` in x.
+    fn moves_within(sliced: &Sliced, low: f64, high: f64) -> Vec<String> {
+        let text = sliced.gcode("2001-01-01 at 00:00:00").unwrap().text;
+        (String::from_utf8(text).unwrap().lines())
+            .filter(|line| line.starts_with("G1 X") && line.contains(" E"))
+            .filter(|line| {
+                let x = line.split(['X', ' ']).nth(2).unwrap();
+                (low..high).contains(&x.parse::<f64>().unwrap())
+            })
+            .map(|line| line.split(" E").next().unwrap().to_owned())
+            .collect()
+    }
+
+    /// SeamPlacer.cpp `place_seam` reads `staggered_inner_seams` from the
+    /// config of the object a wall is of.
+    #[test]
+    fn an_object_has_its_inner_seams_staggered_for_itself() {
+        let set = |on| [("staggered_inner_seams", on)];
+        let sliced = |object: &[_], process: &str| {
+            let sliced = two_cubes(object, &[], Vec::new(), Vec::new(), process);
+            let gaps = sliced.gaps();
+            assert!(!gaps.iter().any(|gap| gap.contains("staggered")));
+            [(-1.0, 12.0), (13.0, 26.0)].map(|(low, high)| moves_within(&sliced, low, high))
+        };
+        let walls = r#"{"wall_loops": "4", "staggered_inner_seams": "0"}"#;
+        let staggered = &walls.replace(r#""0""#, r#""1""#);
+        let (none, both) = (sliced(&[], walls), sliced(&[], staggered));
+        assert!(none[0] != both[0] && none[1] != both[1]);
+        let [first, second] = sliced(&set("1"), walls);
+        assert!(first == none[0] && second == both[1]);
+        let [first, second] = sliced(&set("0"), staggered);
+        assert!(first == both[0] && second == none[1]);
+    }
+
+    /// Walls raised in turn (LayerRegion.cpp), how fast the lines of a wave
+    /// bridge go (Fill.cpp) and how finely a contoured line is cut
+    /// (ContourZ.cpp) are read of a region: a part's, a modifier's and a
+    /// height range's count as its object's do, and for it alone.
+    #[test]
+    fn what_a_region_is_laid_by_counts_on_a_part_and_a_range_too() {
+        let deck = |x: f32| {
+            let mut deck = bridge(x);
+            for corner in deck.vertices.iter_mut().filter(|at| at[2] == 7.0) {
+                corner[2] += (corner[0] - x) * 0.07;
+            }
+            deck
+        };
+        // In one region or in two, a line may end a micrometre further on and
+        // come in another order.
+        let near = |a: &[String], b: &[String]| {
+            let of = |line: &String| -> Vec<f64> {
+                (line.split(['X', 'Y', 'Z', ' ']))
+                    .filter_map(|word| word.parse().ok())
+                    .collect()
+            };
+            let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(of).collect(), b.iter().map(of).collect());
+            a.len() == b.len()
+                && a.iter().all(|a| {
+                    b.iter()
+                        .any(|b| (a.iter().zip(b)).all(|(a, b)| (a - b).abs() < 0.0015))
+                })
+        };
+        let zaa = r#"{"zaa_enabled": "1"}"#;
+        for (own, process) in [
+            (("offset_layers", "1"), r#"{"wall_loops": "4"}"#),
+            (
+                ("wave_bridge_speed", "5.5"),
+                r#"{"bridge_pattern": "wave"}"#,
+            ),
+            (("zaa_max_segment_rate", "5"), zaa),
+        ] {
+            let set = [own];
+            let sliced = |object: &[_], part: &[_], extra, ranges| {
+                let sliced = two_of(&deck, object, part, extra, ranges, process);
+                assert!(!sliced.gaps().iter().any(|gap| gap.contains(own.0)));
+                let text = sliced.gcode("2001-01-01 at 00:00:00").unwrap().text;
+                let text = String::from_utf8(text).unwrap();
+                // What the places of the lines don't tell: how fast they
+                // are laid, 5.5 mm/s, and how often the nozzle is lifted.
+                let told = match own.0 {
+                    "wave_bridge_speed" => text.contains(" F330").to_string(),
+                    "offset_layers" => text.matches("\nG1 Z").count().to_string(),
+                    _ => String::new(),
+                };
+                let first = moves_within(&sliced, -1.0, 12.0);
+                let mut second = moves_within(&sliced, 13.0, 26.0);
+                second.push(told);
+                (first, second)
+            };
+            let none = sliced(&[], &[], vec![], vec![]);
+            let object = sliced(&set, &[], vec![], vec![]);
+            assert!(near(&none.0, &object.0), "{own:?}");
+            assert!(none.1 != object.1, "{own:?}");
+            assert!(sliced(&[], &set, vec![], vec![]) == object, "{own:?}");
+            let all = modifier([14.0, -1.0, -1.0], [27.0, 11.0, 11.0], &set);
+            let by_modifier = sliced(&[], &[], vec![all], vec![]);
+            assert!(near(&by_modifier.0, &object.0), "{own:?}");
+            assert!(by_modifier.1 != none.1, "{own:?}");
+            let [plain, all, its] = [&none, &by_modifier, &object].map(|laid| laid.1.last());
+            assert!(all != plain || its == plain, "{own:?}");
+            let up = edge_3mf::LayerRange {
+                min_z: 0.0,
+                max_z: 20.0,
+                settings: vec![(own.0.to_owned(), own.1.to_owned())],
+            };
+            let up = sliced(&[], &[], vec![], vec![up]);
+            assert!(near(&up.0, &none.0), "{own:?}");
+            assert!(up.1 != none.1, "{own:?}");
+        }
+    }
+
+    /// The first layer's outer walls go first from a brim outside
+    /// (PerimeterGenerator.cpp, by the object's `brim_type`): also of an
+    /// object that has some setting of its own, which went the other way.
+    #[test]
+    fn an_objects_outer_wall_comes_first_from_a_brim_whatever_it_has_of_its_own() {
+        let brim = r#"{"brim_type": "outer_only", "brim_width": "3", "wall_loops": "3"}"#;
+        let order = |own: &[(&str, &str)], process: &str| -> Vec<String> {
+            let sliced = two_cubes(own, &[], Vec::new(), Vec::new(), process);
+            let text = sliced.gcode("2001-01-01 at 00:00:00").unwrap().text;
+            let text = String::from_utf8(text).unwrap();
+            let first = text.split(";LAYER_CHANGE").nth(1).unwrap();
+            (first.lines().filter(|line| line.ends_with(" wall")))
+                .map(str::to_owned)
+                .collect()
+        };
+        let own = [("fuzzy_skin_octaves", "7")];
+        let whole = order(&[], brim);
+        assert!(
+            whole[0].ends_with("Outer wall") && whole.len() > 3,
+            "{whole:?}"
+        );
+        assert_eq!(order(&own, brim), whole);
+        let bare = r#"{"brim_type": "no_brim", "wall_loops": "3"}"#;
+        assert!(order(&own, bare)[0].ends_with("Inner wall"));
+    }
+
     #[test]
     fn walls_of_two_objects_are_laid_together_only_where_written_alike() {
         // No setting that tells walls apart within an object, so a part's
@@ -5489,6 +5678,23 @@ pub(crate) mod tests {
         region.extend(declared("PrintRegionConfig"));
         region.sort();
         assert_eq!(region, REGION_KEYS);
+    }
+
+    /// `tests/object_settings.rs` tries all that are in its table.
+    #[test]
+    fn every_setting_of_an_object_is_tried_on_one() {
+        let tried: BTreeSet<&str> = (include_str!("../tests/object_settings.tsv").lines())
+            .filter_map(|line| line.split('\t').next())
+            .collect();
+        let missing: Vec<&str> = (OBJECT_KEYS.iter().chain(&REGION_KEYS).copied())
+            .filter(|key| {
+                let offered = settable(key);
+                offered.followed_on_object && !tried.contains(key)
+            })
+            .collect();
+        // Where the prime tower of an object of its own stands
+        // (`crate::object_towers`), which that shape has none of.
+        assert_eq!(missing, ["prime_tower_offset_x", "prime_tower_offset_y"]);
     }
 
     #[test]

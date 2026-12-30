@@ -316,6 +316,7 @@ fn places_are_measured_from_the_middle_of_the_object_they_are_of() {
         seam: None,
         part_joints: None,
         off_overhangs: None,
+        staggered: None,
     };
     let objects = [object(100.0, 20.0), object(150.0, 10.0)];
     let layers = [layer(0.2, &loops, &[])];
@@ -360,6 +361,7 @@ fn an_object_has_its_seams_where_it_asks_for_them() {
         seam,
         part_joints: None,
         off_overhangs: None,
+        staggered: None,
     };
     // The plate's seams go to the back; the second object's to the corner
     // nearest the nozzle, which starts from the bed's corner.
@@ -954,6 +956,7 @@ fn seams_are_lined_up_past_the_layers_of_an_object_of_other_layer_heights() {
         seam,
         part_joints: None,
         off_overhangs: None,
+        staggered: None,
     };
     let objects = [object(50.0, None), object(150.0, None)];
     let scene = SeamScene {
@@ -1104,6 +1107,7 @@ fn a_seam_goes_where_the_parts_surface_is_least_seen() {
             seam: None,
             part_joints: None,
             off_overhangs: None,
+            staggered: None,
         }]
     }
     let mesh = SeamMesh {
@@ -1245,6 +1249,7 @@ fn a_seam_goes_where_two_parts_meet() {
             seam: None,
             part_joints: None,
             off_overhangs: None,
+            staggered: None,
         }];
         let scene = SeamScene {
             objects: &objects,
@@ -1411,6 +1416,7 @@ fn seams_go_where_they_are_painted_on_and_not_where_painted_off() {
             seam: None,
             part_joints: None,
             off_overhangs: None,
+            staggered: None,
         }];
         let scene = SeamScene {
             objects: &objects,
@@ -1505,6 +1511,7 @@ fn a_part_that_places_seams_is_followed_at_every_position() {
                 seam: None,
                 part_joints: None,
                 off_overhangs: None,
+                staggered: None,
             }];
             let scene = SeamScene {
                 objects: &objects,
