@@ -292,20 +292,33 @@ pub(crate) struct Sublayers<'a> {
     pub(crate) notes: Vec<String>,
 }
 
+/// The slots of a plate, for [`Sublayers::new`].
+pub(crate) struct Slots<'a> {
+    pub keys: &'a [usize],
+    /// What each covers of the layers; the whole of each where there are none.
+    pub shares: &'a [Vec<Vec<ExPolygon>>],
+    /// The whole of each layer.
+    pub outlines: &'a [&'a [ExPolygon]],
+    /// What each lays several layers of together.
+    pub slabs: &'a OfPlate,
+}
+
 impl<'a> Sublayers<'a> {
-    /// Works them out for the slots of `keys`, which cover `shares` of the
-    /// layers (the whole of each where there are none), each as thick as
-    /// `cut` says and `outlines` across. `slabs` are those of the slots.
+    /// Works them out for the slots of a plate, the layers as thick as `cut`
+    /// says.
     pub(crate) fn new(
         asked: &'a Asked,
         mixed: &'a Mixed,
         regions: &Regions,
-        keys: &[usize],
-        shares: &[Vec<Vec<ExPolygon>>],
-        outlines: &[&[ExPolygon]],
+        of: &Slots<'_>,
         cut: &Cut<'_>,
-        slabs: &OfPlate,
     ) -> Result<Self, Failure> {
+        let Slots {
+            keys,
+            shares,
+            outlines,
+            slabs,
+        } = *of;
         let heights = cut.heights;
         let mut zones = Vec::new();
         for number in &asked.rows {

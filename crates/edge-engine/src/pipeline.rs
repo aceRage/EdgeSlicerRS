@@ -4632,11 +4632,13 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 &thinner,
                 &mixed,
                 regions_ref,
-                &keys,
-                &shares,
-                &whole,
+                &crate::sublayers::Slots {
+                    keys: &keys,
+                    shares: &shares,
+                    outlines: &whole,
+                    slabs: &slabs,
+                },
                 &cut,
-                &slabs,
             )?
         };
         let nozzles = if two_nozzles && (support.enabled || raft.is_some()) {
