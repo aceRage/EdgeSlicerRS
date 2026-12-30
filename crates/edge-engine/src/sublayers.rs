@@ -167,7 +167,7 @@ impl Asked {
             for height in heights {
                 let laid = crate::nozzle_process::merging(settings, plate, &made_of, *height)?;
                 let too_thin = (laid.iter().flatten())
-                    .any(|laying| laying.size > 1 && *height < laying.range.min - EPSILON);
+                    .any(|laying| laying.size > 1 && laying.too_thin(*height));
                 if too_thin {
                     out.insert(*number);
                 }
@@ -414,6 +414,29 @@ impl<'a> Sublayers<'a> {
             height,
             piece: 0,
         })
+    }
+
+    /// The filaments the walls of region `key` are laid in on layer `layer`,
+    /// lowest number first, or on the one the slab it is in is laid on; none
+    /// where they are not laid in slabs of a mix.
+    pub(crate) fn of_slab(&self, regions: &Regions, key: usize, layer: usize) -> Vec<usize> {
+        let number = regions.laid(key).wall;
+        let Some(own) = self.banded.get(&(number, regions.home(key))) else {
+            return Vec::new();
+        };
+        if !self.asked.region(self.mixed, regions, key, number) {
+            return Vec::new();
+        }
+        let laid = (own.iter().skip(layer))
+            .map_while(Option::as_ref)
+            .find(|pieces| !pieces.is_empty());
+        let mut filaments: Vec<usize> = (laid.into_iter().flatten())
+            .flat_map(|piece| piece.passes.iter().flatten())
+            .map(|pass| pass.filament)
+            .collect();
+        filaments.sort_unstable();
+        filaments.dedup();
+        filaments
     }
 
     /// Whether fill in filament `number` is laid in the layers its walls are.
@@ -983,7 +1006,13 @@ mod tests {
     #[test]
     fn a_layers_passes_fill_it_from_the_bottom_up() {
         let pass = |filament, height| Pass { filament, height };
-        let lie: Vec<_> = rises(&[pass(2, 0.08), pass(1, 0.12)]).collect();
+        let passes = [pass(2, 0.08), pass(1, 0.12)];
+        let laid = Laid {
+            passes: &passes,
+            height: 0.2,
+            piece: 0,
+        };
+        let lie: Vec<_> = rises(&laid).collect();
         assert_eq!([lie[0].0, lie[1].0], [(2, 0), (1, 0)]);
         assert!((lie[0].1.under - 0.12).abs() < 1e-12);
         assert_eq!(lie[1].1.under, 0.0);

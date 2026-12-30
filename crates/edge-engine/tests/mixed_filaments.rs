@@ -1120,6 +1120,107 @@ fn layers_a_wide_nozzle_lays_as_one_are_one_turn() {
     );
 }
 
+/// With the first two filaments on 0.8 mm nozzles and the others on 0.4 mm
+/// ones: layers of 0.2 mm, which the wide ones lay two at a time, or alone.
+fn on_wide_nozzles(more: &str) -> String {
+    format!(
+        r#"{{"layer_height": "0.2", "nozzle_diameter": ["0.8", "0.8", "0.4", "0.4"],
+            "min_layer_height": ["0.16", "0.16", "0.08", "0.08"],
+            "max_layer_height": ["0.56", "0.56", "0.32", "0.32"]{more}}}"#
+    )
+}
+
+/// What a wide nozzle lays two layers of together has each filament of the mix
+/// in it, the lower one up to the top of the layer under it: 0.2 mm of each, as
+/// `adapt_local_z_ratio_plan_to_merge_bands` has it.
+#[test]
+fn a_slab_of_several_layers_has_each_filament_in_it() {
+    let set = on_wide_nozzles(
+        r#", "enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1""#,
+    );
+    let mut model = blocks(&[2.0, 2.0], "1,2,1,50;1,2,1,25");
+    let [left, right] = ids(&model)[..] else {
+        panic!()
+    };
+    model.set_filament(None, right, 3).unwrap();
+    let slabs = |model: &Model| -> (Vec<Vec<(usize, i64)>>, Vec<String>) {
+        let (gcode, said) = sliced_on(U1_TWO_SIZES, model, &set);
+        let laid = (steps(&gcode).into_iter().skip(1))
+            .map(|own| own.into_iter().filter(|(tool, _)| *tool != 3).collect())
+            .filter(|own: &Vec<_>| !own.is_empty())
+            .collect();
+        (laid, said)
+    };
+    model.set_filament(None, left, 4).unwrap();
+    let (laid, said) = slabs(&model);
+    assert_eq!(said, Vec::<String>::new());
+    assert!((3..=5).contains(&laid.len()), "{laid:?}");
+    let mut held = None;
+    for own in &laid[..laid.len() - 1] {
+        let [(low, under), (high, top)] = own[..] else {
+            panic!("{laid:?}")
+        };
+        assert_eq!((low + high, top - under), (3, 20), "{laid:?}");
+        assert!(held.is_none_or(|held| held == low), "{laid:?}");
+        held = Some(high);
+    }
+    // A quarter is too thin for the nozzle in one, and is in every other.
+    model.set_filament(None, left, 5).unwrap();
+    let (laid, said) = slabs(&model);
+    assert!(
+        said.len() == 1 && said[0].contains("2 of the 4 slabs"),
+        "{said:?}"
+    );
+    assert_eq!(laid[0].len(), 1, "{laid:?}");
+    assert_eq!(laid[1].len(), 2, "{laid:?}");
+    assert_eq!(laid[2].len(), 1, "{laid:?}");
+}
+
+/// Laid in whole turns, a mix takes them layer by layer from a wide nozzle that
+/// can lay one alone, painted or a part in it, even or a gradient.
+#[test]
+fn a_mix_takes_turns_by_the_layer_where_its_nozzle_lays_one_alone() {
+    let set = on_wide_nozzles("");
+    let laid = |model: &Model| -> Vec<Vec<usize>> {
+        let (gcode, _) = sliced_on(U1_TWO_SIZES, model, &set);
+        (layers(&gcode).swap_remove(0).into_iter())
+            .map(|layer| layer.into_iter().filter(|own| *own != 3).collect())
+            .collect()
+    };
+    let mut model = blocks(&[2.0, 2.0], "1,2,1,50");
+    let [left, right] = ids(&model)[..] else {
+        panic!()
+    };
+    model.set_filament(None, left, 4).unwrap();
+    model.set_filament(None, right, 3).unwrap();
+    let own = laid(&model);
+    assert_eq!(own[..6], [[1], [2], [1], [2], [1], [2]]);
+    let mut model = painted_block("1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 3).unwrap();
+    let own = laid(&model);
+    // The top layer holds no paint, nor does it from nozzles of one size.
+    assert_eq!(own[3..9], [[1], [2], [1], [2], [1], [2]], "{own:?}");
+}
+
+/// Supports go by the nozzle of the part they hold up, also where that is in a
+/// mix (SupportMergePlan.cpp): beside a finer nozzle they are the wide one's,
+/// several layers at a time.
+#[test]
+fn supports_go_by_the_nozzle_of_a_part_in_a_mix() {
+    let of = |filament: usize| {
+        let set = on_wide_nozzles(
+            r#", "enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                "enable_support": "1", "support_type": "normal(auto)""#,
+        );
+        let gcode = sliced_on(U1_TWO_SIZES, &table(filament, 3), &set).0;
+        plastic(&gcode)["Support"]
+    };
+    let (plain, mixed) = (of(1), of(4));
+    assert!(plain > 1.0, "{plain}");
+    assert!((plain - mixed).abs() < 0.02 * plain, "{plain} {mixed}");
+}
+
 /// One object after another, each is laid as it is alone.
 #[test]
 fn thinner_layers_are_laid_object_by_object_too() {

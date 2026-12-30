@@ -2984,13 +2984,18 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             let (tops, thick): (Vec<f64>, Vec<f64>) = (0..planes.len())
                 .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
                 .unzip();
-            // The paint of a wider nozzle goes several layers at a time.
+            // The paint of a wider nozzle goes several layers at a time where
+            // it can't lay each alone. Where it can, each is a turn, as in the
+            // reference, and the nozzle takes those together that come out in
+            // one filament.
             let mut together = crate::mixed::Together::default();
             for number in &mixed_used {
                 let made_of: Vec<usize> = mixed.made_of(*number).into_iter().take(1).collect();
                 let laid =
                     crate::nozzle_process::merging(settings, &on_plate, &made_of, layer_height)?;
-                if let Some(laying) = laid.as_ref().and_then(|own| own.first()) {
+                if let Some(laying) = laid.as_ref().and_then(|own| own.first())
+                    && laying.too_thin(layer_height)
+                {
                     together.add((*number, None), laying, &tops, &thick);
                 }
             }
@@ -3118,7 +3123,9 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 let made_of: Vec<usize> = mixed.made_of(*number).into_iter().take(1).collect();
                 let laid =
                     crate::nozzle_process::merging(settings, &on_plate, &made_of, layer_height)?;
-                if let Some(laying) = laid.as_ref().and_then(|own| own.first()) {
+                if let Some(laying) = laid.as_ref().and_then(|own| own.first())
+                    && laying.too_thin(layer_height)
+                {
                     together.add((*number, regions.home(*key)), laying, &tops, &thick);
                 }
             }
@@ -4610,6 +4617,28 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         } else {
             Vec::new()
         };
+        // What each layer in a mix that is laid in thinner ones is made of.
+        let sublayers = {
+            let whole: Vec<&[ExPolygon]> = (layers.iter())
+                .map(|layer| layer.regions.as_slice())
+                .collect();
+            let thick: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            let cut = crate::mixed::Cut {
+                planes: &planes,
+                heights: &thick,
+                parts: solid_parts(bodies),
+            };
+            crate::sublayers::Sublayers::new(
+                &thinner,
+                &mixed,
+                regions_ref,
+                &keys,
+                &shares,
+                &whole,
+                &cut,
+                &slabs,
+            )?
+        };
         let nozzles = if two_nozzles && (support.enabled || raft.is_some()) {
             let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             let printed: Vec<crate::support_nozzles::Printed<'_>> = (0..used.len())
@@ -4617,10 +4646,14 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     of: (places.iter().copied())
                         .filter(|place| of_one(keys[slot], *place))
                         .collect(),
-                    filaments: crate::mixed::used_in(
-                        plate_settings,
-                        &regions_ref.features(keys[slot]),
+                    // Those a mix is made of say on which nozzle it is.
+                    filaments: crate::mixed::made_of(
+                        &mixed,
+                        crate::mixed::used_in(plate_settings, &regions_ref.features(keys[slot])),
                     ),
+                    laid: (0..layers.len())
+                        .map(|layer| sublayers.of_slab(regions_ref, keys[slot], layer))
+                        .collect(),
                     areas: (0..layers.len()).map(|layer| share(slot, layer)).collect(),
                 })
                 .collect();
@@ -6460,12 +6493,6 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 turns.over(*number, home, count, &cut.runs(home, |layer| layer < count));
             }
         }
-        let whole: Vec<&[ExPolygon]> = (layers.iter())
-            .map(|layer| layer.regions.as_slice())
-            .collect();
-        let sublayers = crate::sublayers::Sublayers::new(
-            &thinner, &mixed, regions, &keys, &shares, &whole, &cut, &slabs,
-        )?;
         size_notes.extend(sublayers.notes.iter().cloned());
         let mut pictured = crate::features::Pictured {
             regions: Default::default(),

@@ -1400,13 +1400,22 @@ Working:
   where the fill is split, and the whole fill of a painted gradient follows
   the gradient. All of it holds printing object by object too, each copy's
   layers from the lowest up, beside nozzles of two sizes and on a printer
-  with a rack of nozzles. Not done yet, and said, is splitting what a wider
-  nozzle lays several layers of together (`adapt_local_z_ratio_plan_to_merge_bands`):
-  whole layers are laid in turns there. What such a nozzle lays as one is one
-  turn of a mix; the reference counts its layers, so that an even mix painted
-  on may show one filament only, and lays a part in a mix layer by layer,
-  thinner than the nozzle can. An object with thinner layers is not
-  contoured (`need_z_contouring`), one beside it is. Whole layers can go by the mix painted on an object too
+  with a rack of nozzles. What a wider nozzle lays several layers of together
+  is shared out too with `enable_mixed_color_sublayer`
+  (`adapt_local_z_ratio_plan_to_merge_bands`): the slab has the thinner layers,
+  the lowest of which has to reach above the layers under its top one. Where
+  none does, whole slabs take turns, which is said; so it is with 0.4 and 0.6
+  mm nozzles unless an object's layers differ in height, since only layers
+  thinner than the wider one can lay are taken together. (0.2 and 0.4 mm are
+  split from layers of 0.08 mm on, 0.4 and 0.8 mm from 0.16 mm.) A mix laid
+  otherwise takes its turns layer by layer wherever its nozzle can lay one
+  alone, as in the reference; where it can't, what the nozzle lays as one is
+  one turn, also with `dithering_local_z_mode`, and that is said. The reference
+  counts the layers there, so that an even mix painted on may show one filament
+  only, and lays a part in a mix, and what is split in turns, thinner than the
+  nozzle can. An object with thinner layers is not contoured
+  (`need_z_contouring`), one beside it is. Whole layers can go by the mix
+  painted on an object too
   (`crates/edge-engine/src/mixed_heights.rs`, PrintObject.cpp
   `update_layer_height_profile`): all as thin as `dithering_z_step_size`,
   there or with `dithering_step_painted_zones_only` off everywhere, or with

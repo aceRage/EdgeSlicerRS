@@ -2969,6 +2969,13 @@ pub(crate) struct Laying {
     pub size: usize,
 }
 
+impl Laying {
+    /// Whether a layer of `height` is thinner than the nozzle can lay.
+    pub(crate) fn too_thin(&self, height: f64) -> bool {
+        height < self.range.min - EPSILON
+    }
+}
+
 /// The filaments (from 1) of a whole plate, which how a nozzle lays any of
 /// its objects goes by.
 #[derive(Clone, Debug, Default)]
@@ -3038,7 +3045,7 @@ pub(crate) fn merging_regions(
     };
     let mut notes: Vec<String> = Vec::new();
     for (laying, region) in layings.iter_mut().zip(regions) {
-        if region.by_layer && layer_height >= laying.range.min - EPSILON {
+        if region.by_layer && !laying.too_thin(layer_height) {
             laying.size = 1;
         }
         let Printed { walls, all, .. } = region;
