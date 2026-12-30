@@ -882,6 +882,9 @@ const Filaments = (() => {
     const remove = $('filament-remove');
     add.append(svg(PLUS));
     remove.append(svg(MINUS));
+    // The lines the process's row has for its list too.
+    $('filaments-manage').append(svg('M2,4h12M2,8h12M2,12h8'));
+    $('filaments-manage').addEventListener('click', () => attempt(() => Setup.openFilamentManager()));
     $('filament-sync').append(svg(SYNC));
     const syncs = { ams: openAms, multiace: openMultiace, heads: openSync };
     $('filament-sync').addEventListener('click', () => attempt(syncs[$('filament-sync').dataset.from]));
