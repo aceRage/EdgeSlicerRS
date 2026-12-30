@@ -131,7 +131,6 @@ const MISSING: &[Missing] = &[
     covering("prime_tower_lift_height", "-1", &["prime_tower_lift_speed"]),
     missing("prime_tower_ramming_line_width", "0"),
     missing("print_in_clockwise", "0"),
-    missing("seam_placement_away_from_overhangs", "0"),
     missing("seam_slope_gap", "0"),
     // Object by object only.
     Missing {
@@ -153,10 +152,17 @@ const MISSING: &[Missing] = &[
     missing("z_direction_outwall_speed_continuous", "0"),
 ];
 
+/// Settings only Bambu Studio has that this engine follows all the same,
+/// beyond the reference. They have no place among our settings: a project
+/// or a preset of Bambu Studio's brings them, and takes them along when it
+/// is exported again.
+const FOLLOWED: &[&str] = &["seam_placement_away_from_overhangs"];
+
 /// Whether `key` is one of the settings only Bambu Studio has that say
-/// something of the print.
-pub(super) fn is_missing(key: &str) -> bool {
-    (MISSING.iter()).any(|missing| missing.key == key || missing.covers.contains(&key))
+/// something of the print, followed here or not.
+pub(super) fn is_bambus(key: &str) -> bool {
+    FOLLOWED.contains(&key)
+        || (MISSING.iter()).any(|missing| missing.key == key || missing.covers.contains(&key))
 }
 
 fn texts(value: &Value) -> &[String] {
@@ -333,7 +339,7 @@ mod tests {
     /// here.
     #[test]
     fn every_setting_only_bambu_studio_has_is_looked_at() {
-        let said = |key: &str| is_missing(key) || SAY_NOTHING.contains(&key);
+        let said = |key: &str| is_bambus(key) || SAY_NOTHING.contains(&key);
         let ours =
             |key: &str| reference_knows(key) || OURS_TOO.contains(&key) || legacy::name(key) != key;
         let left: Vec<&str> = (known::KEYS.iter().map(|def| def.key))
@@ -341,6 +347,12 @@ mod tests {
             .filter(|key| !ours(key) && !said(key))
             .collect();
         assert!(left.is_empty(), "{left:?}");
+        for key in FOLLOWED {
+            assert!(!ours(key), "{key} has a counterpart");
+            assert!(super::super::find_key(key).is_some(), "{key} is Bambu's");
+            let missing = |missing: &Missing| missing.key == *key || missing.covers.contains(key);
+            assert!(!MISSING.iter().any(missing), "{key} is followed");
+        }
         for missing in MISSING {
             for key in missing.covers.iter().chain([&missing.key]) {
                 assert!(!ours(key), "{key} has a counterpart");
