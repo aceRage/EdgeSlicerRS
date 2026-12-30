@@ -177,7 +177,8 @@ fn to_micrometres(shape: &mut Vec<ExPolygon>) {
     shape.retain(|one| one.contour.points.len() > 2);
 }
 
-fn um(at: Coord) -> i64 {
+/// Whole µm.
+pub fn um(at: Coord) -> i64 {
     (at as f64 / UM as f64).round() as i64
 }
 
@@ -196,14 +197,7 @@ pub fn hex([r, g, b]: [u8; 3]) -> String {
 fn file_of(shape: &[ExPolygon], (low, high): (Point2, Point2), colour: [u8; 3]) -> String {
     let (left, top) = (um(low.x), um(high.y));
     let (wide, tall) = ((um(high.x) - left).max(1), (top - um(low.y)).max(1));
-    let mut path = String::new();
-    for ring in shape.iter().flat_map(ExPolygon::rings) {
-        for (at, point) in ring.points.iter().enumerate() {
-            let before = ["M", "L", " "][at.min(2)];
-            let _ = write!(path, "{before}{} {}", um(point.x) - left, top - um(point.y));
-        }
-        path.push('Z');
-    }
+    let path = path(shape, |point| [um(point.x) - left, top - um(point.y)]);
     page(
         [wide, tall],
         "",
@@ -214,8 +208,23 @@ fn file_of(shape: &[ExPolygon], (low, high): (Point2, Point2), colour: [u8; 3]) 
     )
 }
 
+/// Shapes as path data in whole µm, each point where `place` puts it; to be
+/// filled by the even-odd rule.
+pub fn path(shape: &[ExPolygon], place: impl Fn(&Point2) -> [i64; 2]) -> String {
+    let mut path = String::new();
+    for ring in shape.iter().flat_map(ExPolygon::rings) {
+        for (at, point) in ring.points.iter().enumerate() {
+            let before = ["M", "L", " "][at.min(2)];
+            let [x, y] = place(point);
+            let _ = write!(path, "{before}{x} {y}");
+        }
+        path.push('Z');
+    }
+    path
+}
+
 /// A file of `body` on a page of that many µm, after `head`.
-pub(crate) fn page([wide, tall]: [i64; 2], head: &str, body: &str) -> String {
+pub fn page([wide, tall]: [i64; 2], head: &str, body: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n\
          <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}mm\" height=\"{}mm\" viewBox=\"0 0 {wide} {tall}\">\n\

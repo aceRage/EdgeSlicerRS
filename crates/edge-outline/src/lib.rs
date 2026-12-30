@@ -10,7 +10,8 @@
 //! [`clicker`] build on. Every object is a stack of bands, flat shapes
 //! raised between two heights ([`bands`]), united into one closed mesh.
 //! [`recipe`] is what is kept with the objects in a project, so that they
-//! can be made anew with other settings.
+//! can be made anew with other settings. [`levels`] makes the traced colours
+//! themselves parts ("Trace to shapes"), each a drawing to be raised.
 //!
 //! Nothing here depends on threads: the same picture and settings give the
 //! same bytes.
@@ -19,6 +20,7 @@ pub mod bands;
 pub mod boxes;
 pub mod clicker;
 pub mod cutter;
+pub mod levels;
 mod palette;
 pub mod picture;
 pub mod recipe;

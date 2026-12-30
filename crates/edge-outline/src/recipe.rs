@@ -448,7 +448,7 @@ pub fn read(text: &[u8]) -> BTreeMap<usize, Recipe> {
 
 const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for three in bytes.chunks(3) {
         let v = (0..3).fold(0u32, |v, i| v << 8 | u32::from(*three.get(i).unwrap_or(&0)));
@@ -465,7 +465,7 @@ fn base64(bytes: &[u8]) -> String {
 
 /// `None` for what is not base64, or is nothing, or more than
 /// [`MAX_PICTURE`].
-fn from_base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     if text.is_empty() || !text.len().is_multiple_of(4) || text.len() / 4 * 3 > MAX_PICTURE + 2 {
         return None;

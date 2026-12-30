@@ -553,6 +553,7 @@ dependencies = [
  "edge-clip",
  "edge-geom",
  "edge-mesh",
+ "edge-svg",
  "edge-text",
  "png",
  "serde_json",
