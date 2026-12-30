@@ -9,7 +9,7 @@ use std::{
 use edge_config::Settings;
 use serde_json::{Value, json};
 
-use super::{Flow, Layout, Place};
+use super::{Flow, Layout, Place, Whose};
 use crate::api::Session;
 
 fn layout(json: Value) -> (Layout, Settings) {
@@ -18,6 +18,7 @@ fn layout(json: Value) -> (Layout, Settings) {
 }
 
 fn at(layout: &Layout, size: usize, nozzle: usize, flow: Flow) -> Option<usize> {
+    let nozzle = Whose::Nozzle(nozzle);
     layout.at(size, Place { nozzle, flow })
 }
 
@@ -943,4 +944,222 @@ fn a_toolhead_prints_at_its_own_speed() {
     let [_, above] = walls(&gcode(&session, id), 0.5);
     let above: Vec<_> = above.into_iter().collect();
     assert_eq!(above, [(0, vec![71]), (1, vec![61])]);
+}
+
+#[test]
+fn a_place_by_nozzle_size_is_the_one_the_engine_reads() {
+    let (layout, settings) = layout(json!({
+        "process_flow_support": ["standard", "high_flow"],
+        "print_extruder_id": ["0", "0", "0", "0"],
+        "print_extruder_variant": [
+            "Direct Drive Standard", "Direct Drive High Flow",
+            "Direct Drive Standard", "Direct Drive High Flow",
+        ],
+        "print_extruder_nozzle_diameter": ["0.4", "0.4", "0.6", "0.6"],
+        "nozzle_diameter": ["0.4", "0.6", "0.4", "0.6"],
+        "filament_diameter": vec!["1.75"; 4],
+        "filament_map": ["1", "2", "3", "4"],
+        "filament_volume_type": ["standard", "standard", "high_flow", "high_flow"],
+    }));
+    assert_eq!(layout.sizes(), ["0.4", "0.6"]);
+    let places = [
+        (Whose::Size(400), Flow::Standard, "a#standard@0.4mm"),
+        (Whose::Size(600), Flow::Standard, "a#standard@0.6mm"),
+        (Whose::Size(400), Flow::High, "a#high_flow@0.4mm"),
+        (Whose::Size(600), Flow::High, "a#high_flow@0.6mm"),
+    ];
+    for (filament, (nozzle, flow, name)) in places.into_iter().enumerate() {
+        let place = Place { nozzle, flow };
+        assert_eq!(
+            layout.at(4, place),
+            Some(super::process_entry(&settings, 4, filament)),
+            "filament {filament}"
+        );
+        assert_eq!(place.name("a"), name);
+        assert_eq!(super::split(name), ("a", Some(place)));
+    }
+    // A nozzle's own by its number is not one of them.
+    assert_eq!(at(&layout, 4, 1, Flow::Standard), None);
+}
+
+fn size_of(session: &Arc<Session>, id: u64, nozzle: usize, size: f64) {
+    let args = json!({ "project": id, "nozzle": nozzle, "size": size });
+    ask(session, "nozzle_set", args);
+}
+
+/// "Edit by nozzle size" and "Link nozzle sizes" on a U1 with a toolhead of
+/// another size.
+#[test]
+fn a_process_is_given_speeds_for_each_nozzle_size_and_linked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = on(&session, U1);
+    let outer = || sliced_with(&session, id, "outer_wall_speed");
+    let shown = || ask(&session, "process", json!({ "project": id }));
+    // One size: nothing to pick from.
+    assert_eq!(shown()["by_size"], Value::Null);
+    let args = json!({ "project": id, "by_size": true });
+    assert!(session.call("process_set", &args).is_err());
+    size_of(&session, id, 2, 0.6);
+    assert_eq!(shown()["by_size"]["on"], false);
+    set(&session, id, "standard", "outer_wall_speed", json!(123));
+
+    let apart = separate(&session, id, json!({ "by_size": true }));
+    assert_eq!(apart["by_size"]["on"], true, "{apart}");
+    assert_eq!(apart["flows"]["by_size"], true);
+    let labels: Vec<&Value> = (apart["flows"]["nozzles"].as_array().unwrap().iter())
+        .map(|nozzle| &nozzle["label"])
+        .collect();
+    assert_eq!(labels, ["0.4 mm", "0.6 mm"]);
+    assert_eq!(outer(), ["123", "500", "123", "500"]);
+    // The nozzles cannot be told apart as well.
+    assert!(apart["separate"]["refused"].is_string());
+    let args = json!({ "project": id, "separate": true });
+    assert!(session.call("process_set", &args).is_err());
+
+    let second = set_for(&session, id, 2, "outer_wall_speed", json!(77));
+    assert_eq!(second["set"]["outer_wall_speed"], "77");
+    assert_eq!(outer(), ["123", "500", "77", "500"]);
+    // T2 prints with the process of its size until it is given this one:
+    // the page says so.
+    let notes = second["by_size"]["notes"].to_string();
+    assert!(notes.contains("the 0.6 mm nozzles'"), "{notes}");
+    assert!(notes.contains("T2 prints with"), "{notes}");
+    // A size there are no values for.
+    size_of(&session, id, 3, 0.8);
+    let notes = shown()["by_size"]["notes"].to_string();
+    assert!(notes.contains("no values for 0.8 mm"), "{notes}");
+    // What it says is what the engine does.
+    size_of(&session, id, 3, 0.4);
+
+    // The list of what is changed names the size.
+    let args = json!({ "project": id, "kind": "process" });
+    let changes = ask(&session, "preset_changes", args).to_string();
+    assert!(
+        changes.contains("outer_wall_speed#standard@0.6mm"),
+        "{changes}"
+    );
+    assert!(changes.contains(r#""size":"0.6""#), "{changes}");
+
+    // Linked: asked first, as the other loses its own.
+    let link = json!({ "by_size": false, "nozzle": 2 });
+    let question = &separate(&session, id, link.clone())["question"];
+    assert_eq!(
+        question["text"],
+        "Use the 0.6 mm values for all nozzle sizes? The other sizes' own values will be discarded."
+    );
+    let mut no = link.clone();
+    no["answers"] = json!(["no"]);
+    assert_eq!(separate(&session, id, no)["by_size"]["on"], true);
+    let mut yes = link;
+    yes["answers"] = json!(["yes"]);
+    let linked = separate(&session, id, yes);
+    assert_eq!(linked["by_size"]["on"], false);
+    assert_eq!(linked["set"], json!({ "outer_wall_speed": "77" }));
+    assert_eq!(outer(), ["77", "500"]);
+
+    // Edited by nozzle, not by size as well; and all of it given back.
+    separate(&session, id, json!({ "separate": true }));
+    assert!(shown()["by_size"]["refused"].is_string());
+    let args = json!({ "project": id, "by_size": true });
+    assert!(session.call("process_set", &args).is_err());
+    let reset = separate(&session, id, json!({ "reset": true }));
+    assert_eq!(reset["separate"]["on"], false);
+    assert_eq!(outer(), ["200", "500"]);
+}
+
+/// What is set for one size stays that size's in the project file, in a
+/// preset and on another printer.
+#[test]
+fn a_nozzle_sizes_own_speeds_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let model = reference("resources/handy_models/OrcaToleranceTest.stl");
+    let id = (ask(&session, "project_open", json!({ "path": model }))["id"].as_u64()).unwrap();
+    select(&session, id, U1);
+    size_of(&session, id, 2, 0.6);
+    separate(&session, id, json!({ "by_size": true }));
+    set_for(&session, id, 2, "outer_wall_speed", json!(77));
+    let now = sliced_with(&session, id, "outer_wall_speed");
+    assert_eq!(now, ["200", "500", "77", "500"]);
+    let sizes = |session: &Arc<Session>, id: u64| {
+        let args = json!({ "project": id, "nozzle": 2 });
+        let shown = ask(session, "process", args);
+        assert_eq!(shown["by_size"]["on"], true, "{}", shown["by_size"]);
+        // Set over what is under the pages, or there already.
+        let of = |from: &str| shown[from]["outer_wall_speed"].as_str().map(str::to_owned);
+        assert_eq!(of("set").or(of("values")).as_deref(), Some("77"));
+        shown
+    };
+
+    let path = dir.path().join("sizes.3mf");
+    let args = json!({ "project": id, "path": path });
+    assert_eq!(ask(&session, "project_save", args)["saved"], true);
+    // Without the presets it was saved with, and with them.
+    let bare = Arc::new(Session::with_settings(None, None));
+    let read = (ask(&bare, "project_open", json!({ "path": path }))["id"].as_u64()).unwrap();
+    assert_eq!(sliced_with(&bare, read, "outer_wall_speed"), now);
+    assert_eq!(sizes(&bare, read)["source"], "project");
+    let on = (ask(&session, "project_open", json!({ "path": path }))["id"].as_u64()).unwrap();
+    assert_eq!(sliced_with(&session, on, "outer_wall_speed"), now);
+    let shown = sizes(&session, on);
+    assert_eq!(shown["source"], "presets");
+    assert_eq!(shown["set"]["outer_wall_speed"], "77");
+    // A file's own, linked over it and saved so.
+    let args = json!({ "by_size": false, "nozzle": 2, "answers": ["yes"] });
+    assert_eq!(separate(&bare, read, args)["by_size"]["on"], false);
+    let path = dir.path().join("linked.3mf");
+    let args = json!({ "project": read, "path": path });
+    assert_eq!(ask(&bare, "project_save", args)["saved"], true);
+    let third = Arc::new(Session::with_settings(None, None));
+    let read = (ask(&third, "project_open", json!({ "path": path }))["id"].as_u64()).unwrap();
+    let shown = ask(&third, "process", json!({ "project": read }));
+    assert_eq!(shown["by_size"]["on"], false);
+    assert_eq!(shown["values"]["outer_wall_speed"], "77");
+    let view = json!({ "project": read, "flow": "high_flow" });
+    assert_eq!(
+        ask(&third, "process", view)["values"]["outer_wall_speed"],
+        "500"
+    );
+
+    // Another printer, and back.
+    select(&session, id, H2D);
+    assert_eq!(sizes(&session, id)["set"]["outer_wall_speed"], "77");
+    select(&session, id, U1);
+    assert_eq!(sliced_with(&session, id, "outer_wall_speed"), now);
+
+    // A preset, and one compared with the system's.
+    let args = json!({ "project": id, "kind": "process", "name": "Sizes" });
+    ask(&session, "preset_save", args);
+    let shown = sizes(&session, id);
+    assert_eq!(
+        (&shown["name"], &shown["changed"]),
+        (&json!("Sizes"), &json!(0))
+    );
+    // Against the one it is laid over: the 0.6 mm nozzles' speed alone.
+    let system = "0.20mm Standard @Snapmaker U1 (0.4 nozzle)";
+    for (left, right, old, new) in [
+        (system, "Sizes", "200", "77"),
+        ("Sizes", system, "77", "200"),
+    ] {
+        let args = json!({ "project": id, "kind": "process", "left": left, "right": right });
+        let compared = ask(&session, "preset_compare", args);
+        assert_eq!(compared["count"], 1, "{}", compared["pages"]);
+        let row = &compared["pages"][0]["groups"][0]["rows"][0];
+        assert_eq!(row["key"], "outer_wall_speed#standard@0.6mm");
+        assert_eq!((&row["old"], &row["new"]), (&json!(old), &json!(new)));
+    }
+    // Linked over a preset that has them by size, and by size again.
+    let args = json!({ "by_size": false, "nozzle": 2, "answers": ["yes"] });
+    separate(&session, id, args);
+    assert_eq!(sliced_with(&session, id, "outer_wall_speed"), ["77", "500"]);
+    let args = json!({ "project": id, "kind": "process", "name": "Linked" });
+    ask(&session, "preset_save", args);
+    let shown = ask(&session, "process", json!({ "project": id }));
+    assert_eq!(
+        (&shown["name"], &shown["changed"]),
+        (&json!("Linked"), &json!(0))
+    );
+    assert_eq!(shown["by_size"]["on"], false);
+    assert_eq!(sliced_with(&session, id, "outer_wall_speed"), ["77", "500"]);
 }

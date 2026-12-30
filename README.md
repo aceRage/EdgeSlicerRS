@@ -4199,7 +4199,8 @@ filament's own for a nozzle size, a flow or a tool (`filament_nozzle_variants`,
 "0.6: nozzle_temperature=230 | T2: …"; "Values per nozzle" on the filament's
 page, in a table), line widths set for one (`process_nozzle_line_widths`, which
 older projects have), and a process with values for each nozzle size or read by
-tool (`print_extruder_nozzle_diameter`, `tool_slot_model`). An entry that
+tool (`print_extruder_nozzle_diameter`, `tool_slot_model`; "Edit by nozzle
+size" over the "Speed" page makes one, `nozzle_split.rs`). An entry that
 cannot be used is left out and told of in the reference's words. On 72 random
 plates with two filaments or one (U1, H2D, X1C, Centauri Carbon; nozzles of one
 size and of 0.4 + 0.6) the plastic is as near the reference's as without them

@@ -10,7 +10,11 @@ use std::collections::BTreeMap;
 use edge_config::{Settings, Value as Setting, carry};
 use serde_json::Value;
 
-use super::super::settings::{flows::SEPARATE, kept::set_over, overrides};
+use super::super::settings::{
+    flows::{is_switch, switches_of},
+    kept::set_over,
+    overrides,
+};
 use super::super::{Choices, File, Session, i18n, presets::Offered};
 use super::alias;
 
@@ -207,13 +211,14 @@ impl Session {
         // Nozzles edited separately stay so on another printer with several,
         // each value going to the nozzle of its number. The reference takes
         // the flag along without the places, so that on a U1 every nozzle
-        // is left with the first one's values.
+        // is left with the first one's values. Values by nozzle size stay
+        // too, also where the printer has one of the sizes alone.
         let mut to = to.clone();
-        if edge_engine::nozzles_split(&leaving.settings) {
-            to.over.insert(SEPARATE.into(), "1".into());
-        }
+        let switches = switches_of(&leaving.settings);
+        to.over.extend(switches.iter().cloned());
         let mut basis = self.basis(&to, file)?;
-        if basis.relaid.is_empty() && to.over.remove(SEPARATE).is_some() {
+        if basis.relaid.is_empty() && !switches.is_empty() {
+            to.over.retain(|name, _| !is_switch(name));
             basis = self.basis(&to, file)?;
         }
         let over = overrides(&to, &basis);
@@ -240,10 +245,8 @@ impl Session {
             taken.last.insert(printer, leaving.process.clone());
         }
         taken.said = (!keys.is_empty()).then_some((keys.len(), leaving.process, !same_size));
-        if let Some(apart) = to.over.remove(SEPARATE) {
-            over.insert(SEPARATE.into(), apart);
-        }
         taken.onto.clone_from(&to.process);
+        over.extend((to.over.into_iter()).filter(|(name, _)| is_switch(name)));
         taken.put_off = (carried.put_off.into_iter())
             .map(|(key, wanted)| {
                 let placed = there.get(&key).cloned();
