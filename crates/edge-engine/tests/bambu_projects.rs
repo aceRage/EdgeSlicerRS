@@ -240,6 +240,11 @@ fn what_only_bambu_studio_has_is_followed_where_it_can_be() {
         ],
     );
     assert!(theirs == ours, "{} {}", theirs.0, ours.0);
-    // Nothing on this plate is a loop to join so, but it is asked for.
-    assert_ne!(theirs.0, plain.0);
+    // Nothing on this plate is a loop to join so, but the project asks for
+    // it as it is, and no longer where the process overrides it.
+    assert!(theirs.0.contains("kind: All"), "{}", theirs.0);
+    assert_eq!(theirs.0, plain.0);
+    let own = [("override_filament_scarf_seam_setting", r#""1""#)];
+    let own = printed("own.3mf", &[], &own);
+    assert!(own.0.contains("kind: None"), "{}", own.0);
 }
