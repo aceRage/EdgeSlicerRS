@@ -602,7 +602,7 @@ function drawAxes(caps, r) {
   $('dv-z-label').textContent = jog.z_label;
   $('dv-e-box').hidden = !jog.extrude;
   // As the reference, the axes are off while a print runs.
-  const running = r && ['printing', 'preparing'].includes(r.state);
+  const running = r && ['printing', 'preparing', ...(caps.family === 'elegoo' ? ['paused', 'busy'] : [])].includes(r.state);
   $('dv-axes').classList.toggle('dv-off', Boolean(running));
 }
 

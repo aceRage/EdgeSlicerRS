@@ -463,6 +463,8 @@ The printer has not said what its AMS is doing.
 The AMS is already changing filament.
 The printer does not report this slot.
 There is a print on the printer: what a slot holds cannot be changed now.
+The printer is at work or paused: its axes cannot be moved now.
+This printer does not say whether its axes are homed. If it was just switched on, home them first.
 The printer has not said which filament is loaded.
 This filament is loaded already.
 Another filament is loaded. Unload it first.
