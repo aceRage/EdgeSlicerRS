@@ -34,7 +34,6 @@ use edge_extrusion::{ExtrusionPath, Flow, LineWidths};
 use edge_geom::{Coord, ExPolygon, scaled};
 use rayon::prelude::*;
 
-use crate::settings::DenseLine;
 use crate::{Job, NEIGHBOUR_GAP, SupportError, SupportSettings};
 
 const EPSILON: f64 = 1e-4;
@@ -141,30 +140,18 @@ impl Nozzles {
         }
     }
 
-    /// `settings` with the widths of the nozzles chosen for the bodies and
-    /// for the dense layers, by which the areas are made; those of
-    /// `settings` for what none is chosen for, and nothing where none is for
-    /// either.
+    /// `settings` with the widths of the nozzle chosen for the bodies and the
+    /// size of the one for the dense layers, by which the areas are made;
+    /// those of `settings` for what none is chosen for, and nothing where
+    /// none is for either.
     pub(crate) fn widened(&self, settings: &SupportSettings) -> Option<SupportSettings> {
         let of = |at: Option<usize>| at.and_then(|at| self.all.get(at));
         let (body, dense) = (of(self.body), of(self.dense));
         if body.is_none() && dense.is_none() {
             return None;
         }
-        let dense_line = match dense {
-            Some(nozzle) => DenseLine {
-                support_line_width: nozzle.support_line_width,
-                line_width: nozzle.line_width,
-                nozzle_diameter: nozzle.diameter,
-            },
-            None => DenseLine {
-                support_line_width: settings.support_line_width,
-                line_width: settings.line_width,
-                nozzle_diameter: settings.nozzle_diameter,
-            },
-        };
         let mut widened = SupportSettings {
-            dense_line: Some(dense_line),
+            dense_nozzle: Some(dense.map_or(settings.nozzle_diameter, |nozzle| nozzle.diameter)),
             ..settings.clone()
         };
         if let Some(nozzle) = body {

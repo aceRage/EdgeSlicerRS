@@ -195,21 +195,12 @@ pub struct SupportSettings {
     pub initial_layer_line_width: FloatOrPercent,
     pub outer_wall_line_width: FloatOrPercent,
     pub nozzle_diameter: f64,
-    /// The line of the dense layers where another nozzle is chosen for them
-    /// than for the bodies, whose widths are above; put in by
-    /// [`crate::generate_with`].
-    pub(crate) dense_line: Option<DenseLine>,
+    /// The diameter of the nozzle the dense layers are laid from, where that
+    /// is another than the bodies'; put in by [`crate::generate_with`].
+    pub dense_nozzle: Option<f64>,
     /// Settings present in the input that are not honoured, each with what
     /// is done instead.
     pub unsupported: Vec<String>,
-}
-
-/// The nozzle the dense layers are laid from, and its widths.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DenseLine {
-    pub support_line_width: FloatOrPercent,
-    pub line_width: FloatOrPercent,
-    pub nozzle_diameter: f64,
 }
 
 impl Default for SupportSettings {
@@ -276,7 +267,7 @@ impl Default for SupportSettings {
             initial_layer_line_width: FloatOrPercent::Value(0.4),
             outer_wall_line_width: FloatOrPercent::Value(0.4),
             nozzle_diameter: 0.4,
-            dense_line: None,
+            dense_nozzle: None,
             unsupported: Vec::new(),
         }
     }
@@ -634,7 +625,7 @@ impl SupportSettings {
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
                 .unwrap_or(defaults.nozzle_diameter),
-            dense_line: None,
+            dense_nozzle: None,
             unsupported,
         })
     }
@@ -720,17 +711,16 @@ impl SupportSettings {
         )
     }
 
-    /// A line of the dense layers, `height` mm high, above the first layer:
-    /// of the nozzle chosen for them (Flow.cpp
-    /// `support_material_interface_flow`), and a body's where there are no
-    /// dense layers at all (SupportParameters.hpp).
+    /// The line areas of the dense layers go by, `height` mm high, above the
+    /// first layer: as wide as is set for the bodies and, where nothing is,
+    /// as the nozzle chosen for the dense layers (Flow.cpp
+    /// `support_material_interface_flow`); a body's where there are no dense
+    /// layers at all (SupportParameters.hpp).
     pub(crate) fn dense_flow(&self, height: f64) -> Result<Flow, FlowError> {
         let dense = self.interface_top_layers > 0 || self.interface_bottom_layers > 0;
-        match self.dense_line.filter(|_| dense) {
-            Some(line) => Self {
-                support_line_width: line.support_line_width,
-                line_width: line.line_width,
-                nozzle_diameter: line.nozzle_diameter,
+        match self.dense_nozzle.filter(|_| dense) {
+            Some(nozzle_diameter) => Self {
+                nozzle_diameter,
                 ..self.clone()
             }
             .flow(height, false),

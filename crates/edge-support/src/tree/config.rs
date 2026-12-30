@@ -298,23 +298,27 @@ mod tests {
     #[test]
     fn a_roof_s_lines_are_those_of_the_nozzle_that_lays_them() {
         let width = edge_config::FloatOrPercent::Value;
-        let settings = SupportSettings {
-            support_line_width: width(0.42),
-            ..SupportSettings::default()
-        };
         let nozzle = crate::nozzles::Nozzle {
             filament: 3,
             diameter: 0.6,
             line_width: width(0.0),
-            support_line_width: width(0.62),
+            support_line_width: width(0.0),
             initial_layer_line_width: width(0.0),
             heights: (0.12, 0.42),
             bands: None,
             soluble: false,
         };
-        let lines = |body: Option<usize>, dense: Option<usize>| {
+        let lines = |set: [f64; 2], body: Option<usize>, dense: Option<usize>| {
+            let settings = SupportSettings {
+                support_line_width: width(set[0]),
+                line_width: width(0.0),
+                ..SupportSettings::default()
+            };
             let nozzles = crate::nozzles::Nozzles {
-                all: vec![nozzle.clone()],
+                all: vec![crate::nozzles::Nozzle {
+                    support_line_width: width(set[1]),
+                    ..nozzle.clone()
+                }],
                 body,
                 dense,
                 ..Default::default()
@@ -338,10 +342,17 @@ mod tests {
             let hundredths = |mm: f64| (mm * 100.0).round() as i64;
             (hundredths(unscaled(config.line_width)), hundredths(roof))
         };
-        assert_eq!(lines(None, None), (42, 42));
-        assert_eq!(lines(None, Some(0)), (42, 62));
-        assert_eq!(lines(Some(0), None), (62, 42));
-        assert_eq!(lines(Some(0), Some(0)), (62, 62));
+        let unset = |body, dense| lines([0.0, 0.0], body, dense);
+        assert_eq!(unset(None, None), (40, 40));
+        assert_eq!(unset(None, Some(0)), (40, 60));
+        assert_eq!(unset(Some(0), None), (60, 40));
+        assert_eq!(unset(Some(0), Some(0)), (60, 60));
+        // Where a width is set, it is the bodies' that counts.
+        let set = |body, dense| lines([0.42, 0.62], body, dense);
+        assert_eq!(set(None, None), (42, 42));
+        assert_eq!(set(None, Some(0)), (42, 42));
+        assert_eq!(set(Some(0), None), (62, 62));
+        assert_eq!(set(Some(0), Some(0)), (62, 62));
     }
 
     #[test]
