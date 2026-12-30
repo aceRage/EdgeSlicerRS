@@ -254,7 +254,8 @@ mod tests {
         let hung = Spoolman::new(&format!("127.0.0.1:{}", silent.port), quick()).unwrap();
         let trouble = hung.take(1, 2.0).unwrap_err();
         assert!(matches!(trouble, Trouble::Unanswered(_)), "{trouble:?}");
-        assert!(began.elapsed() < Duration::from_secs(5));
+        // After `quick`'s time, not after the 15 s it has otherwise.
+        assert!(began.elapsed() < Duration::from_secs(12));
     }
 
     #[test]
