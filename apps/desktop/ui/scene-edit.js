@@ -498,7 +498,7 @@
           say('');
           await attempt(work);
           const status = $('status');
-          if (status.className === 'error') failed.push(status.textContent);
+          if (status.classList.contains('error')) failed.push(status.textContent);
         };
         if (project) await each(() => this.takeProject(project, name(project)));
         for (const some of [others, files.filter((path) => !is3mf(path))]) if (some.length) await each(() => this.addFiles(some, 'leave'));

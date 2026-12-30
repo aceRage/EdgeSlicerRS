@@ -1117,11 +1117,11 @@ async function showSettings(book) {
   const whose = `${project.id}:${book.filament}`;
   const before = book.seen.get(whose);
   // (A change of the preset itself is said by Presets.beforeLeaving.)
-  if (before !== undefined && before !== answer.name && before && answer.changed > 0) {
+  const another = before !== undefined && before !== answer.name && before;
+  if (book.kind === 'process') carried.hold(project.id, answer.taken, another);
+  else if (another && answer.changed > 0) {
     const n = answer.changed;
-    if (book.kind === 'process') {
-      if (answer.taken) say(answer.taken);
-    } else if (book.kind === 'filament') {
+    if (book.kind === 'filament') {
       say(n === 1 ? fmt(t('Kept 1 modified filament setting from "%1%" (revertable).'), before)
         : fmt(t('Kept %1% modified filament settings from "%2%" (revertable).'), n, before));
     } else {

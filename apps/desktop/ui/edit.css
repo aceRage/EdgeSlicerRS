@@ -396,8 +396,10 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .simplify-progress > span { display: block; height: 100%; background: var(--accent); }
 .stage-notices-part { display: grid; gap: var(--space-2); }
 .stage-notices-part[hidden] { display: none; }
-.stage-notices { position: absolute; left: var(--stage-left, 16px); bottom: calc(var(--stage-inset) + var(--control-m) + 12px); z-index: var(--z-overlay); display: grid; gap: var(--space-2); max-width: min(520px, calc(100% - 32px)); }
+.stage-notices { position: absolute; left: calc(var(--stage-left, 16px) + 8px); bottom: calc(var(--stage-inset) + var(--control-m) + 12px); z-index: var(--z-overlay); display: grid; gap: var(--space-2); max-width: min(520px, calc(100% - var(--stage-left, 16px) - 24px)); }
 .simplify-notice { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-left: 3px solid var(--warn); }
+.carried-notice[hidden] { display: none; }
+.carried-notice > .fold-words { flex: 1 1 auto; font-size: var(--size-label); }
 .simplify-notice button.link { color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 /* "Repair by remeshing" (RemeshDialog.cpp). */
 .remesh-dialog { max-width: min(460px, calc(100vw - 32px)); }
