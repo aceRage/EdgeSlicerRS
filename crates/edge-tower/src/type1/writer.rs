@@ -109,6 +109,8 @@ pub(crate) struct Writer {
     pub wipe_path: Vec<V2>,
     /// The filament fed so far, in mm (`used_filament_length`).
     pub fed: f32,
+    /// What of that was pushed out standing still ([`Self::prime`]).
+    pub primed: f32,
 }
 
 impl Writer {
@@ -143,6 +145,7 @@ impl Writer {
             e_speed_limit: 0.0,
             wipe_path: Vec::new(),
             fed: 0.0,
+            primed: 0.0,
         };
         writer.gcode += &format!("; LAYER_HEIGHT: {}\n", fixed(f64::from(layer_height), 6));
         writer.gcode += "; FEATURE: Prime tower\n";
@@ -596,12 +599,14 @@ impl Writer {
         self
     }
 
-    /// `prime`: `e` mm pushed out standing still.
+    /// `prime`: `e` mm pushed out standing still, which counts as used. What
+    /// a contact of Bambu's pushes out (`retract`) does not.
     pub fn prime(&mut self, e: f32, f: f32) -> &mut Self {
         if e <= 0.0 {
             return self;
         }
         self.fed += e;
+        self.primed += e;
         self.load(e, f)
     }
 

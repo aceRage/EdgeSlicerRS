@@ -73,6 +73,8 @@ pub struct Visit {
     /// The nozzle comes down outside the wall and lays a thin line in to
     /// where the purge starts (`entry_run_in`).
     pub run_in: Option<RunIn>,
+    /// The filament pushed out standing still that counts as used, in mm.
+    pub primed: f32,
 }
 
 /// The way in from outside the tower after a change of nozzle, in the
@@ -1168,6 +1170,7 @@ impl Layer<'_> {
             nozzle_change: None,
             scrape: None,
             run_in: None,
+            primed: writer.primed,
             gcode: writer.gcode,
         }
     }
@@ -2476,6 +2479,7 @@ impl Layer<'_> {
         out.is_contact = first.is_contact || second.is_contact;
         out.scrape = first.scrape.or(second.scrape);
         out.run_in = first.run_in.or(second.run_in);
+        out.primed = first.primed + second.primed;
         // The nozzle change travels with whichever part carries one.
         out.nozzle_change = first
             .nozzle_change
@@ -3621,6 +3625,36 @@ mod tests {
         let planned = plan(&s, &layers(12), 0).unwrap();
         let visits = lay(&planned, &s).unwrap();
         (s, planned, visits)
+    }
+
+    /// The same push, by Edge's prime and as a contact of Bambu's does it.
+    #[test]
+    fn a_push_at_a_contact_is_no_prime() {
+        let writer = || Writer::new(0.2, 0.5, 0.04, 0, (0.0, 0.0), false, 0.0, vec![15.0]);
+        let (mut edges, mut bambus) = (writer(), writer());
+        edges.prime(2.0, 100.0);
+        bambus.retract(-2.0, 100.0);
+        assert!(edges.gcode.ends_with("G1 E2.0000 F100\n"));
+        assert_eq!(edges.gcode, bambus.gcode);
+        assert_eq!((edges.primed, bambus.primed), (2.0, 0.0));
+    }
+
+    /// What Edge's extra prime pushes out counts as used filament.
+    #[test]
+    fn the_extra_prime_counts_as_used() {
+        let of = |more: &str| -> (f32, usize) {
+            let (_, _, visits) = between_kinds(more);
+            let visits = || visits.iter().flatten();
+            let pushed = visits().map(|visit| {
+                let pushes = |line: &&str| line.starts_with("G1 E") && line.ends_with(" F100");
+                visit.gcode.lines().filter(pushes).count()
+            });
+            (visits().map(|visit| visit.primed).sum(), pushed.sum())
+        };
+        assert_eq!(of(""), (0.0, 0));
+        // Eleven of 2 mm, and 4 mm more for each of the five onto PETG.
+        let (primed, pushes) = of(r#", "wipe_tower_interface_extra_prime": "1""#);
+        assert_eq!((primed, pushes), (42.0, 11));
     }
 
     const INTERFACES: &str = r#", "wipe_tower_interface_temp": "1",

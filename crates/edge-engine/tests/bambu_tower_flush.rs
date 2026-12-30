@@ -239,3 +239,35 @@ fn the_tower_interface_options_act_on_bambus_tower() {
     // One nozzle: it is never changed.
     assert_eq!(count(&text, "run-in"), 0);
 }
+
+/// What Edge's extra prime pushes out standing still is in the filament the
+/// file says it takes.
+#[test]
+fn the_extra_prime_counts_as_used() {
+    // What the header says, less what the moves lay; and the pushes of 2 mm
+    // at the primes' own speed.
+    let apart = |more: &str| {
+        let (text, _) = slice(&x1c(), more);
+        let used: f64 = text
+            .lines()
+            .find_map(|line| line.strip_prefix("; filament used [mm] = "))
+            .unwrap()
+            .split(", ")
+            .map(|used| used.parse::<f64>().unwrap())
+            .sum();
+        let laid: f64 = text
+            .lines()
+            .filter(|line| line.starts_with("G1 X") || line.starts_with("G1 Y"))
+            .filter_map(|line| line.split(" E").nth(1)?.split(' ').next()?.parse().ok())
+            .filter(|e: &f64| *e > 0.0)
+            .sum();
+        (used - laid, text.matches("\nG1 E2.0000 F100\n").count())
+    };
+    let off = r#", "wipe_tower_interface_extra_prime": "0",
+        "wipe_tower_interface_trigger": "every_toolchange""#;
+    let (plain, pushes) = apart(off);
+    assert_eq!(pushes, 0);
+    let (edges, pushes) = apart(&off.replace(r#"extra_prime": "0""#, r#"extra_prime": "1""#));
+    assert_eq!(pushes, 2);
+    assert!((edges - plain - 4.0).abs() < 0.1, "{edges} {plain}");
+}

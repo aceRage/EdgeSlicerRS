@@ -429,6 +429,7 @@ pub(crate) fn plan(
                 is_contact: visit.is_contact,
                 wipe_avoid_x,
                 scrape,
+                primed: f64::from(visit.primed),
                 run_in: visit.run_in.map(|run_in| edge_gcode::TowerRunIn {
                     start: bed(run_in.start),
                     end: [f64::from(run_in.end.0), f64::from(run_in.end.1)],

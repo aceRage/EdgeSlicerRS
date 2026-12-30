@@ -64,6 +64,9 @@ pub struct TowerVisit {
     /// After a change of nozzle the head comes down outside the wall and
     /// lays a thin line in to where the purge starts (`entry_run_in`).
     pub run_in: Option<TowerRunIn>,
+    /// What its lines push out standing still that counts as used filament,
+    /// in mm.
+    pub primed: f64,
     /// Where the change G-code takes the head beside the tower on its way
     /// back, in mm on the bed (`wipe_avoid_pos_x`: 3 mm right of the
     /// tower's first layer, else left of it, within X 100 to 250, else
@@ -206,7 +209,15 @@ impl Writer<'_> {
             }
         }
         self.state.last_loop = None;
-        self.state.tower_owes = 0.0;
+        if visit.primed > 0.0 {
+            let volume = visit.primed * self.filament_area;
+            self.state.summary.filament_mm += visit.primed;
+            self.state.summary.filament_mm3 += volume;
+            if let Some(used) = self.state.used.get_mut(self.state.tool) {
+                used.0 += visit.primed;
+                used.1 += volume;
+            }
+        }
         self.state.position = Some(visit.end);
         self.state.wipe_path = visit.wipe_path.clone();
         Ok(())
@@ -691,17 +702,6 @@ impl Writer<'_> {
             _ => {
                 if length > 0.0 {
                     self.state.summary.travel_mm += length;
-                }
-                let owed = self.state.tower_owes - e.unwrap_or(0.0);
-                self.state.tower_owes = owed.max(0.0);
-                if owed < -1e-6 {
-                    let volume = -owed * self.filament_area;
-                    self.state.summary.filament_mm -= owed;
-                    self.state.summary.filament_mm3 += volume;
-                    if let Some(used) = self.state.used.get_mut(self.state.tool) {
-                        used.0 -= owed;
-                        used.1 += volume;
-                    }
                 }
                 self.spend(seconds);
             }
