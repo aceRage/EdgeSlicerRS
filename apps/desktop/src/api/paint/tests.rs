@@ -201,7 +201,7 @@ fn supports_painted_go_into_the_model() {
         args(json!({ "op": "commit", "name": "Paint fin spots" })),
     );
     assert_eq!(done["done"], "Paint fin spots");
-    let painted: Vec<String> = {
+    let painted = |session: &Session| -> Vec<String> {
         let state = lock(&session.state);
         let file = state.projects[0].file.as_ref().unwrap();
         (file.model.objects().iter())
@@ -210,10 +210,30 @@ fn supports_painted_go_into_the_model() {
             .map(|(_, code)| code)
             .collect()
     };
+    let marks = painted(&session);
     assert!(
-        !painted.is_empty() && painted.iter().all(|code| code == "1C"),
-        "{painted:?}"
+        !marks.is_empty() && marks.iter().all(|code| code == "1C"),
+        "{marks:?}"
     );
+    // So are stabilizer points and anchor points, the other marks.
+    for (state, name, code) in [
+        (3, "Paint stabilizer points", "0C"),
+        (5, "Paint anchor points", "2C"),
+    ] {
+        event(
+            &session,
+            args(
+                json!({ "op": "paint", "rays": [ray], "state": state, "tool": "fill", "angle": 30.0 }),
+            ),
+        );
+        let (done, _) = event(&session, args(json!({ "op": "commit", "name": name })));
+        assert_eq!(done["done"], name);
+        let painted = painted(&session);
+        assert!(
+            !painted.is_empty() && painted.iter().all(|kept| kept == code),
+            "{painted:?}"
+        );
+    }
     // A state the tool does not paint is refused.
     assert!(
         session

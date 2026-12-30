@@ -66,9 +66,17 @@
   // state it is kept as: the right button erases then
   // (GLGizmoFdmSupports.hpp `get_left_button_state_type` and what follows).
   const SPOTS = {
+    3: {
+      name: t('Paint stabilizer points'), colour: STABILIZER,
+      title: t("Paint spots where a side stabilizer must touch the part. Left mouse button paints, right mouse button erases. Used when the object's side stabilizers are Auto (on top of the rings) or Manual (only these)."),
+    },
     4: {
       name: t('Paint fin spots'), colour: FIN,
       title: t("Paint spots on a side of the part where a support fin must stand. Left mouse button paints, right mouse button erases. Used when the object's support fins are Auto (on top of the automatic ones) or Painted (only these)."),
+    },
+    5: {
+      name: t('Paint anchor points'), colour: ANCHOR,
+      title: t("Paint points on the underside of the part where a support anchor (a small tine of support interface material) must hold it. Left mouse button paints, right mouse button erases. Used when the object's Support anchors are Auto (on top of the automatic ones) or Painted (only these). The painted points also enforce support under them, exactly like enforcer paint, so they need no enforcer paint."),
     },
   };
 
