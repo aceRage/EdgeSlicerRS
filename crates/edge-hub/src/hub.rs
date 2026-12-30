@@ -7,6 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use edge_devices::test_mode;
 use serde_json::{Value, json};
 
 use crate::{
@@ -75,7 +76,13 @@ pub fn now() -> i64 {
 impl Hub {
     /// The hub kept in the folder, open if it was left on. Trouble with
     /// opening the door is told by [`Hub::state`], and is no error here.
-    pub fn open(config: Config) -> Result<Self, String> {
+    pub fn open(mut config: Config) -> Result<Self, String> {
+        // A copy of the app that an agent drives has its hub on this
+        // computer alone, away from the ports of the person's own.
+        if test_mode::enabled() {
+            (config.ports, config.reach) = (Ports::Any, Reach::Here);
+            config.announce = false;
+        }
         let settings = Settings::open(&config.folder)?;
         let on = settings.phone;
         let hub = Self(Arc::new(Inner {

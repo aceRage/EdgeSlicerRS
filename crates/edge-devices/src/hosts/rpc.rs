@@ -66,6 +66,7 @@ impl Http {
         }
         let until = Instant::now() + within;
         let io = |error: std::io::Error| Failure::Error(io_said(&error));
+        crate::test_mode::reach(&self.address.host, "a printer's websocket").map_err(io)?;
         let at = (self.address.host.as_str(), self.address.port.unwrap_or(80))
             .to_socket_addrs()
             .map_err(io)?

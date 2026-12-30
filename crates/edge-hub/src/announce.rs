@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use edge_devices::test_mode;
 use socket2::{Domain, Protocol, Socket, Type};
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
@@ -211,6 +212,12 @@ pub struct Announcer {
 }
 
 fn open(place: Place) -> std::io::Result<UdpSocket> {
+    if place == Place::Network && test_mode::refuse("announcing the Mobile Hub") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            test_mode::refusal("announcing the Mobile Hub"),
+        ));
+    }
     if place == Place::Here || edge_devices::MOCKED {
         return UdpSocket::bind((Ipv4Addr::LOCALHOST, 0));
     }
@@ -480,5 +487,13 @@ mod tests {
         let started = Instant::now();
         drop(up);
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn an_agents_copy_announces_nothing() {
+        test_mode::during(|| {
+            let said = open(Place::Network).unwrap_err().to_string();
+            assert!(said.contains("agent test mode"), "{said}");
+        });
     }
 }

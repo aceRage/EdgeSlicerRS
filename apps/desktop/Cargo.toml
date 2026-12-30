@@ -29,6 +29,9 @@ edge-text = { path = "../../crates/edge-text" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 md-5 = "0.10.6"
 rayon = "1"
+# The random token of an agent's copy (`src/mcp`). Already in the tree
+# through edge-devices.
+ring = "0.17"
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
@@ -47,9 +50,10 @@ url = "2"
 # The mock printers, the test broker and the store that is no keychain.
 edge-devices = { path = "../../crates/edge-devices", features = ["mock"] }
 keyring-core = "=1.0.1"
-ring = "0.17"
 # A folder of its own for each test's settings and profiles.
 tempfile = "3"
+# The agent tools are asked over HTTP, as an agent asks them.
+ureq = { version = "3.5.1", default-features = false, features = ["rustls"] }
 
 [lints.rust]
 unsafe_code = "deny"

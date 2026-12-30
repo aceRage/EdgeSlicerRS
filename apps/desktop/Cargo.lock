@@ -1278,6 +1278,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tempfile",
  "tiny_http",
+ "ureq",
  "url",
  "zip",
 ]

@@ -284,7 +284,7 @@ pub(super) enum Shown {
 }
 
 impl Shown {
-    fn gcode(&self) -> Result<&[u8], String> {
+    pub(super) fn gcode(&self) -> Result<&[u8], String> {
         match self {
             Shown::Sliced(done) => (done.gcode.as_ref())
                 .map(|gcode| &gcode.text[..])

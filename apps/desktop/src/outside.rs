@@ -24,6 +24,8 @@ pub const CONNECT_SCHEME: &str = "bambu-connect";
 pub const CONNECT_VERSION: &str = "1.0.0";
 /// Bambu's own page on Bambu Connect, shown as a link (`INFO_URL`).
 pub const CONNECT_INFO_URL: &str = "https://wiki.bambulab.com/en/software/bambu-connect";
+/// Where the calibration guides are (calib.js).
+const GUIDES: &str = "https://github.com/SoftFever/OrcaSlicer/wiki/";
 /// How long a file handed to Bambu Connect is kept: it is read when
 /// Print is pressed there (`TEMP_MAX_AGE_S`, three days).
 pub const CONNECT_KEPT_SECONDS: u64 = 3 * 24 * 60 * 60;
@@ -426,8 +428,8 @@ pub enum Outcome {
 pub enum HandOff {
     /// A `bambu-connect://` URL ([`is_connect_url`]).
     Connect(String),
-    /// Bambu Connect's own page ([`CONNECT_INFO_URL`] alone), in the
-    /// system's browser.
+    /// Bambu Connect's own page ([`CONNECT_INFO_URL`]) or a page of the
+    /// calibration guides ([`shown_page`]), in the system's browser.
     Page(String),
     /// A page a sign-in window asks for ([`web_page`]), in the system's
     /// browser.
@@ -437,6 +439,15 @@ pub enum HandOff {
     /// A folder of the app's own, in the system's file manager
     /// (`desktop_open_folder`).
     Folder(PathBuf),
+}
+
+/// Whether the app's own page may have `url` opened in a browser: Bambu
+/// Connect's page, or one of the guides the calibration dialogs name.
+pub fn shown_page(url: &str) -> bool {
+    url == CONNECT_INFO_URL
+        || (url.strip_prefix(GUIDES)).is_some_and(|page| {
+            !page.is_empty() && page.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// Whether Bambu Connect is installed here (`detect_installed`).
@@ -513,6 +524,11 @@ pub fn reg_value(text: &str) -> Option<String> {
 #[cfg(not(test))]
 pub fn perform(what: &HandOff) -> Outcome {
     use std::process::{Command, Stdio};
+    if crate::test_mode::refuse("opening a browser or another program") {
+        return Outcome::Failed(crate::test_mode::refusal(
+            "opening a browser or another program",
+        ));
+    }
     let quiet = |command: &mut Command| {
         command
             .stdin(Stdio::null())
@@ -537,7 +553,7 @@ pub fn perform(what: &HandOff) -> Outcome {
     match what {
         HandOff::Connect(url) | HandOff::Page(url) | HandOff::Web(url) => {
             let allowed = match what {
-                HandOff::Page(_) => url == CONNECT_INFO_URL,
+                HandOff::Page(_) => shown_page(url),
                 HandOff::Web(_) => web_page(url).as_ref() == Some(url),
                 _ => is_connect_url(url),
             };
