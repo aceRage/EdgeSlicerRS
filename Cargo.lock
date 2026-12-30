@@ -1085,6 +1085,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-split"
+version = "0.0.0"
+dependencies = [
+ "edge-clip",
+ "edge-geom",
+ "edge-mesh",
+ "edge-slice",
+ "rustc-hash",
+ "thiserror",
+]
+
+[[package]]
 name = "edge-step"
 version = "0.0.0"
 dependencies = [
