@@ -98,8 +98,12 @@ impl TreeConfig {
             xy_min_distance = xy_min_distance.max(whole(0.1));
             xy_distance = xy_distance.max(xy_min_distance);
         }
-        let clamp_angle =
-            |degrees: f64, most: f64| (degrees * std::f64::consts::PI / 180.0).clamp(0.0, most);
+        // The slow angle's most is a hair under the angle itself, less than
+        // nothing for branches that go straight down. (The reference gives
+        // `std::clamp` that range back to front: Support/TreeSupportCommon.hpp.)
+        let clamp_angle = |degrees: f64, most: f64| {
+            (degrees * std::f64::consts::PI / 180.0).clamp(0.0, most.max(0.0))
+        };
         let angle = clamp_angle(s.tree_branch_angle, 0.5 * std::f64::consts::PI - EPSILON);
         let angle_slow = clamp_angle(s.tree_angle_slow, angle - EPSILON);
         let diameter_angle = clamp_angle(
@@ -252,6 +256,31 @@ mod tests {
         };
         let config = TreeConfig::new(&job).unwrap();
         assert_eq!(config.xy_distance, scaled(0.28));
+    }
+
+    /// `tree_support_branch_angle_organic` of 0 is allowed: branches that go
+    /// straight down, the slow ones too.
+    #[test]
+    fn branches_may_be_asked_to_go_straight_down() {
+        let settings = SupportSettings {
+            tree_branch_angle: 0.0,
+            ..SupportSettings::default()
+        };
+        let job = Job {
+            slices: &[],
+            first_layer_height: 0.2,
+            layer_height: 0.2,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            air: crate::air::Air::default(),
+            bed: None,
+            annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
+            nozzles: None,
+        };
+        let config = TreeConfig::new(&job).unwrap();
+        assert_eq!((config.max_move, config.max_move_slow), (0, 0));
     }
 
     /// `support_xy_distance_overhang`: half the widest outer wall of the

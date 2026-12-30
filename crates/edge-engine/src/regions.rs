@@ -1822,10 +1822,15 @@ const OLDER_TREES: [&str; 3] = ["tree_slim", "tree_strong", "tree_hybrid"];
 /// then.
 fn wants_no_gap(volume: &crate::OwnVolume) -> bool {
     volume.kind == crate::PartKind::Normal
-        && volume.settings.iter().any(|(key, value)| {
-            key == "support_top_z_distance"
-                && (value.trim().parse::<f64>()).is_ok_and(|gap| gap < 1e-4)
-        })
+        && (volume.settings.iter()).any(|(key, value)| counts_on_a_part(key, value))
+}
+
+/// Whether `value` of a setting of its supports that a part has from its
+/// object ([`unfollowed_note`] says so of it) counts all the same set on the
+/// part: no gap over them, which the whole object then has. For the desktop
+/// app's page of a part's settings.
+pub fn counts_on_a_part(key: &str, value: &str) -> bool {
+    key == "support_top_z_distance" && (value.trim().parse::<f64>()).is_ok_and(|gap| gap < 1e-4)
 }
 
 /// What an object may set for itself that the G-code writer reads for the
@@ -4770,6 +4775,41 @@ pub(crate) mod tests {
         let part = two_cubes(&[], &sloped, Vec::new(), Vec::new(), "{}");
         assert_eq!(heights_said(&part), said);
         assert!(sliced.gaps().iter().all(|gap| !gap.starts_with("seam_")));
+    }
+
+    /// Where the printing moves of each layer go that lie from `low` to
+    /// `high` in x.
+    fn moves_within(sliced: &Sliced, low: f64, high: f64) -> Vec<String> {
+        let text = sliced.gcode("2001-01-01 at 00:00:00").unwrap().text;
+        (String::from_utf8(text).unwrap().lines())
+            .filter(|line| line.starts_with("G1 X") && line.contains(" E"))
+            .filter(|line| {
+                let x = line.split(['X', ' ']).nth(2).unwrap();
+                (low..high).contains(&x.parse::<f64>().unwrap())
+            })
+            .map(|line| line.split(" E").next().unwrap().to_owned())
+            .collect()
+    }
+
+    /// SeamPlacer.cpp `place_seam` reads `staggered_inner_seams` from the
+    /// config of the object a wall is of.
+    #[test]
+    fn an_object_has_its_inner_seams_staggered_for_itself() {
+        let set = |on| [("staggered_inner_seams", on)];
+        let sliced = |object: &[_], process: &str| {
+            let sliced = two_cubes(object, &[], Vec::new(), Vec::new(), process);
+            let gaps = sliced.gaps();
+            assert!(!gaps.iter().any(|gap| gap.contains("staggered")));
+            [(-1.0, 12.0), (13.0, 26.0)].map(|(low, high)| moves_within(&sliced, low, high))
+        };
+        let walls = r#"{"wall_loops": "4", "staggered_inner_seams": "0"}"#;
+        let staggered = &walls.replace(r#""0""#, r#""1""#);
+        let (none, both) = (sliced(&[], walls), sliced(&[], staggered));
+        assert!(none[0] != both[0] && none[1] != both[1]);
+        let [first, second] = sliced(&set("1"), walls);
+        assert!(first == none[0] && second == both[1]);
+        let [first, second] = sliced(&set("0"), staggered);
+        assert!(first == both[0] && second == none[1]);
     }
 
     #[test]

@@ -119,11 +119,15 @@ pub(crate) enum Following {
 /// object's option on a part), that note, the words "About this print"
 /// gives after a slice; else, where it follows it on that kind of item,
 /// followed; else not read there. `effective` is the item's settings as a
-/// slice has them: whether a slice reads an option with these values is
-/// the global page's mark (section 12), which the rules mostly hide or
-/// grey for these pages too.
+/// slice has them: by it a value that counts on a part where others do not
+/// is told apart (`edge_engine::counts_on_a_part`). Whether a slice reads an
+/// option with these values is the global page's mark (section 12), which
+/// the rules mostly hide or grey for these pages too.
 pub(crate) fn item_followed(kind: ItemKind, key: &str, effective: &Settings) -> Following {
-    let _ = effective;
+    let counts = |value: &str| edge_engine::counts_on_a_part(key, value);
+    if kind == ItemKind::Part && effective.text(key).is_some_and(counts) {
+        return Following::Followed;
+    }
     let settable = edge_engine::settable(key);
     let followed = match kind {
         ItemKind::Object => settable.followed_on_object,
