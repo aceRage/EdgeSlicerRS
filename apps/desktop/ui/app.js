@@ -198,12 +198,15 @@ async function askText(label, suggested = '') {
 }
 
 function pick(what, suggested = '', title = '') {
+  // A test copy that an agent drives has no picker of the system's.
+  if (window.EdgeAgent) return window.EdgeAgent.pick(what, title || asking[what]);
   if (tauri) return tauri.core.invoke('pick', { what, suggested: suggested || null, title: title || null });
   return askText(title || asking[what], suggested);
 }
 
 // Models to add: several at once in the window, one in a browser.
 async function pickModels(suggested = '') {
+  if (window.EdgeAgent) return (await window.EdgeAgent.pick('models', asking.import, true)) || [];
   if (tauri) return tauri.core.invoke('pick_models');
   const path = await pick('import', suggested);
   return path ? [path] : [];
@@ -378,6 +381,8 @@ function walkMenu(event) {
 }
 function showMenu(x, y, items) {
   const menu = $('menu');
+  // As they were given, for an agent's test copy (src/mcp/agent_widgets.js).
+  menu.items = items;
   hideSubmenus();
   menu.replaceChildren(...menuButtons(items, 0));
   menu.hidden = false;
@@ -478,6 +483,9 @@ function listbox(select, { trigger = null, decorate = null, bare = false, onClos
     if (select.parentNode) select.replaceWith(wrap);
     wrap.append(select, face);
   }
+  // Each knows the other, for what reads the page (src/mcp).
+  face.listOf = select;
+  select.face = face;
   face.setAttribute('role', 'combobox');
   face.setAttribute('aria-haspopup', 'listbox');
   face.setAttribute('aria-expanded', 'false');
@@ -826,6 +834,8 @@ for (const pin of document.querySelectorAll('.fold-pin')) {
 // ---- state ----
 
 const state = {
+  // Whether the page has put up what it starts with.
+  started: false,
   // The window's tab: prepare, preview or device. Device is the window's
   // own; the other two are remembered by each project.
   tab: 'prepare',
@@ -3200,5 +3210,6 @@ async function reopenProjects() {
   } catch (error) {
     say(error.message, true);
   }
+  state.started = true;
   schedule(500);
 })();

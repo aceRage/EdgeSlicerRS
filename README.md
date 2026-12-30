@@ -111,6 +111,35 @@ cargo run -- --serve 4710      # no window: the same page at http://127.0.0.1:47
 cargo test
 ```
 
+`--mcp --datadir <folder>` starts a copy for an agent to drive: an MCP
+endpoint of the reference's own kind (docs in its `tools/mcp`) at
+127.0.0.1, its address and token in `<folder>/mcp/server.json`, which only
+the user can read. With `--serve` too there is no window at all; without,
+the window is made but never shown, brought forward or given the focus.
+Such a copy runs in a test mode that stops at the places where the app
+would leave it: no printer, network discovery, cloud, sign-in, update, web
+page, browser or other program, and no system keychain. It refuses to start
+without `--datadir`, or on a real profile folder of this app, EdgeSlicer or
+Bambu Studio. Without `--mcp` none of it is there. The reference's client
+works on it: `edge_mcp.py call --datadir <folder> app_state`. The tools
+have its names, arguments and answers: the copy's state, log and jobs;
+projects, undo and redo, printers and presets, settings of the presets, the
+project, a plate, an object, a part or a height range, what stands on the
+plates, layer heights, painting, slicing, layer commands, G-code and its
+layers, and export, into `<folder>/mcp/out` only. Those that need the page
+list its elements and click, fill and answer them, open its menus, set the
+view, click and drag in the 3D view, and picture the window, a dialog or one
+element: the page draws the picture itself, so nothing is read from the
+screen and the window stays out of sight.
+A pretend Bambu Lab printer (X1C, A1, H2D or H3C) can stand in the Device
+tab: it lives inside the copy, reports what a tool gives it, and notes what
+the app would have sent. Four of the reference's 80 tools are left out, as
+the app has no phone hub and no Skip Objects window.
+
+`tools/mcp/agent_copy.py` starts such a copy, calls its tools and ends it,
+on a Mac, Windows or Linux; `agent_copy.py check` drives a copy of its own
+through a whole round and says what held.
+
 On a Mac, `tools/make_app.sh` builds the release app and wraps it in
 `target/EdgeSlicerRS.app` (or the path given), which opens as a window with
 a double click or `open target/EdgeSlicerRS.app`. The bundle finds the

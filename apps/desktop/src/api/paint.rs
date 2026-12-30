@@ -52,6 +52,7 @@ use serde_json::{Value, json};
 use super::{File, Session, Work, edit::push_step, lock, needed, whole};
 
 mod auto_seam;
+mod by_rule;
 mod look;
 mod overhang_layers;
 mod overhang_rule;

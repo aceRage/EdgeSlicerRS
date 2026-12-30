@@ -78,14 +78,15 @@ enum Ask<'a> {
 
 impl Service {
     fn ask(&self, url: &str, authorization: Option<&str>, ask: &Ask) -> Result<Value, Trouble> {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .user_agent("EdgeSlicerRS")
-            .timeout_connect(Some(self.timeouts.connect))
-            .timeout_global(Some(self.timeouts.ask))
-            .build()
-            .new_agent();
+        let agent = crate::test_mode::agent(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .user_agent("EdgeSlicerRS")
+                .timeout_connect(Some(self.timeouts.connect))
+                .timeout_global(Some(self.timeouts.ask))
+                .build(),
+        );
         fn with<B>(
             request: ureq::RequestBuilder<B>,
             authorization: Option<&str>,

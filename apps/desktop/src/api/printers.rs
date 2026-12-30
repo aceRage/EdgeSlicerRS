@@ -1000,7 +1000,9 @@ impl Session {
             .collect();
         Ok(json!({
             // Nothing is added yet: the reference opens its setup then.
-            "first_run": has_library && installed.is_empty(),
+            // An agent's test copy starts without the wizard, as the
+            // reference's does: its folder is empty every time.
+            "first_run": has_library && installed.is_empty() && !crate::test_mode::enabled(),
             "installed": installed,
             // The person's own printer presets, under "User presets".
             "user": user,

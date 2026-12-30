@@ -649,7 +649,7 @@ impl Http {
                 .timeout_recv_response(Some(self.timeouts.answer))
                 .timeout_recv_body(Some(self.timeouts.ask)),
         };
-        builder.build().new_agent()
+        crate::test_mode::agent(builder.build())
     }
 
     fn headers<B>(&self, mut request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
