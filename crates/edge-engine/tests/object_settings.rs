@@ -2,6 +2,10 @@
 //! alone, or is said not to be followed. `object_settings.tsv` has what each is
 //! tried beside and, last, those this shape has nothing for; that none is left
 //! out of it, `regions.rs` holds.
+//!
+//! All of them take a minute on a Mac mini, so every run tries one in sixteen;
+//! after a change to what objects set, `cargo test -p edge-engine --test
+//! object_settings -- --ignored` tries every one.
 
 use std::path::Path;
 
@@ -30,6 +34,17 @@ const NOISE: [(&str, &str); 2] = [
 
 #[test]
 fn a_setting_of_one_object_changes_that_object_alone() {
+    tried(16);
+}
+
+#[test]
+#[ignore = "a minute of slicing"]
+fn every_setting_of_one_object_changes_that_object_alone() {
+    tried(1);
+}
+
+/// Tries each setting of the table, or one in so many.
+fn tried(one_in: usize) {
     let profiles =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
     let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
@@ -109,12 +124,21 @@ fn a_setting_of_one_object_changes_that_object_alone() {
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>((laid, commands, sliced.gaps()))
     };
     let mut wrong: Vec<String> = Vec::new();
+    let mut at = 0..;
     for group in include_str!("object_settings.tsv")
         .split("\nplate\t")
         .skip(1)
     {
         let (plate, keys) = group.split_once('\n').unwrap();
         if plate == "untold" {
+            continue;
+        }
+        let keys: Vec<_> = (keys.lines())
+            .zip(&mut at)
+            .filter(|(_, at)| at % one_in == 0)
+            .map(|(line, _)| line.split_once('\t').unwrap())
+            .collect();
+        if keys.is_empty() {
             continue;
         }
         let plate: Vec<_> = (plate.split('\t'))
@@ -124,9 +148,6 @@ fn a_setting_of_one_object_changes_that_object_alone() {
         // a setting does is told beside the same two with one that this shape
         // does not tell: none, a region's and an object's.
         let without = [None, Some(NOISE[0]), Some(NOISE[1])].map(|own| run(&plate, own).unwrap());
-        let keys: Vec<_> = (keys.lines())
-            .map(|line| line.split_once('\t').unwrap())
-            .collect();
         wrong.par_extend(keys.par_iter().filter_map(|(key, value)| {
             let (with, commands, notes) = match run(&plate, Some((*key, *value))) {
                 Ok(done) => done,
