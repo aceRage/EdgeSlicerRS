@@ -1444,9 +1444,25 @@ Working:
   layer heights of their own beside them or in them, each mix laid in its own
   object's layers; not with a prime tower, which the reference refuses too
   beside a mix. Over a raft the thinner layers lie on it. The mixed slots of a
-  Bambu Studio project are read as mixes. Refused: a mix of filaments on
-  nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
-  height goes nozzle by nozzle. A mix's own limits are kept: how many thinner
+  Bambu Studio project are read as mixes. A mix of filaments on nozzles of
+  two sizes (`TwoSizes` in `crates/edge-engine/src/mixed.rs`) is laid in whole
+  layers in turns only, each as the nozzle of the filament whose turn it is
+  lays any: on a U1 at 0.2 mm 0.45 mm wide lines from the 0.4 mm nozzle on one
+  layer and 0.68 mm ones from the 0.6 mm nozzle on the next, on one outline
+  and with no gap between layers. Of 120 such plates of the U1 (parts,
+  paint, height ranges, supports, brims, the tower) @OVER@ Refused, by name and with
+  what to change: such a mix with an order for each wall, in a gradient, laid
+  by a picture, with a bias, split by `dithering_local_z_mode`,
+  `enable_mixed_color_sublayer` or its own method, on a layer that one of its
+  nozzles can't lay (the first and the height ranges' among them), and on a
+  painted part whose resin wells have a border. The reference refuses
+  `enable_mixed_color_sublayer` alone; it lays the rest, with lines too thin or
+  too narrow for their nozzle, and leaves out every other layer of paint that is too
+  thin for the wider one, without a word. On purpose the sparse
+  fill of such a mix is not combined over layers (`infill_combination`, with a
+  note): the reference lays all of it from the first filament's nozzle. On two
+  nozzles of one size (the H2D) what lies at one height goes nozzle by nozzle.
+  A mix's own limits are kept: how many thinner
   layers its turns take at most ("Max sublayers", `z` in its row), and its
   bias (`crates/edge-engine/src/mix_bias.rs`), which with
   `mixed_filament_component_bias_enabled` moves the object's surface in where

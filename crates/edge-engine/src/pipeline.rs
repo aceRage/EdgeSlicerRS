@@ -4957,7 +4957,11 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     .collect();
                 let fuzzy = (fuzzy_objects.iter())
                     .any(|of| of.is_none() || of.as_ref() == places.get(at) || places.len() < 2);
-                let Some(deepest) = deepest.filter(|_| slots.len() > 1 || fuzzy) else {
+                // A mix that changes nozzles by the layer is one region still.
+                let regions: BTreeSet<usize> = (slots.iter())
+                    .map(|slot| regions_ref.before_turns(keys[*slot]))
+                    .collect();
+                let Some(deepest) = deepest.filter(|_| regions.len() > 1 || fuzzy) else {
                     continue;
                 };
                 let islands: Vec<Vec<ExPolygon>> = match by.get_mut(at) {
