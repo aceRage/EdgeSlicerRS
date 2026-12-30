@@ -256,7 +256,6 @@ const ONE_WINDOW: &str = "not yet: the app has one window";
 const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has not";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
-const NO_MOBILE_HUB: &str = "not yet: there is no Mobile Hub";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
 const NO_COSTS: &str = "not yet: no prices or rates of your own are kept";
 const NO_LAYOUT: &str = "not yet: the sidebar's layout is not reset";
@@ -693,9 +692,7 @@ static VIEW: &[Node] = &[
         "Open the Mobile Hub page in your browser (phone access, cameras, open windows)",
         When::Always,
     )
-    .dots()
-    .waits(NO_MOBILE_HUB)
-    .on(Os::Mac)),
+    .dots()),
 ];
 
 static FLOW_RATE: &[Node] = &[

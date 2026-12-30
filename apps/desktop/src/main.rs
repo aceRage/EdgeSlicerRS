@@ -576,6 +576,7 @@ fn main() {
                     Err("The system's browser could not be opened.".into())
                 }
             }));
+            session.start_mobile_hub();
             if let Ok(tree) = first_menu.call("menu", &json!({ "window": true })) {
                 app.state::<menubar::Bar>().apply(app.handle(), &tree)?;
             }
@@ -629,6 +630,7 @@ fn main() {
         .run(move |_, event| {
             if let tauri::RunEvent::Exit = event {
                 ending.cameras_off();
+                ending.stop_mobile_hub();
             }
         });
 }

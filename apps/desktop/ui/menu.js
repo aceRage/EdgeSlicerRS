@@ -570,6 +570,7 @@ const Menu = (() => {
       case 'help.wizard': return go(() => openPrinterSelection({ wizard: true }));
       case 'app.about': case 'help.about': return go(showAbout);
       case 'app.preferences': return go(showPreferences);
+      case 'view.mobile_hub': return go(MobileHub.show);
       default: return false;
     }
   }
@@ -850,3 +851,4 @@ const Menu = (() => {
 // The first menu, and again as the session changes (app.js `tick` calls
 // `Menu.refresh` with each listing).
 attempt(() => Menu.refresh(true));
+MobileHub.watch();

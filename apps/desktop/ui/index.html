@@ -1446,6 +1446,42 @@
 </dialog>
 
 <!-- "Preferences": of the reference's (Preferences.cpp), what this app has. -->
+<!-- "Mobile Hub" (mobile-hub.js): phones on the network, on or off, and the code they scan. -->
+<dialog id="hub-dialog" aria-labelledby="hub-title">
+  <form method="dialog">
+    <h2 id="hub-title">Mobile Hub</h2>
+    <label class="check"><input type="checkbox" id="hub-on"> Let phones connect</label>
+    <p id="hub-said" class="quiet" role="status"></p>
+    <div id="hub-pair" hidden>
+      <div id="hub-code" role="img" aria-label="The code to scan with the phone"></div>
+      <p>Scan this code in the EdgeSlicer app on your phone, or open the link there. Whoever has the link can see your printers and control them.</p>
+      <div class="row"><input type="text" id="hub-link" readonly aria-label="The link for a phone"><button type="button" id="hub-copy">Copy</button></div>
+      <button type="button" id="hub-new-link">New link...</button>
+    </div>
+    <label class="check"><input type="checkbox" id="hub-lan"> Phones on this network may ask to be paired; you are asked here</label>
+    <label class="check"><input type="checkbox" id="hub-known"> Phones paired before may come back by themselves after a new link</label>
+    <h3>Paired phones</h3>
+    <ul id="hub-phones"></ul>
+    <div class="row end"><button type="submit" value="ok">Close</button></div>
+  </form>
+</dialog>
+<dialog id="hub-renew" aria-labelledby="hub-renew-title">
+  <form method="dialog">
+    <h2 id="hub-renew-title">Make a new link?</h2>
+    <p>The link and code used until now stop working at once, on every phone.</p>
+    <label class="check"><input type="checkbox" id="hub-renew-forget"> Forget the paired phones too</label>
+    <div class="row end"><button type="submit" value="cancel">Cancel</button><button type="submit" value="ok">New link</button></div>
+  </form>
+</dialog>
+<dialog id="hub-asks" aria-labelledby="hub-asks-who">
+  <form method="dialog">
+    <h2 id="hub-asks-who"></h2>
+    <p>Allow it only if the phone shows the same code:</p>
+    <p id="hub-asks-code" class="hub-figures"></p>
+    <div class="row end"><button type="submit" value="cancel">Deny</button><button type="submit" value="ok">Allow</button></div>
+  </form>
+</dialog>
+
 <dialog id="prefs" aria-labelledby="prefs-title">
   <form method="dialog">
     <h2 id="prefs-title">Preferences</h2>

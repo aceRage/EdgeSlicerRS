@@ -302,7 +302,6 @@ not yet: the sidebar's layout is not reset
 not yet: there are no releases to check for
 not yet: there are no tips
 not yet: there is no Home tab
-not yet: there is no Mobile Hub
 not yet: a vendor's system profile is not imported
 not yet: filament presets a profile update took away are not brought back
 # The menu bar in a browser (index.html, menu.js), and "About".
@@ -619,3 +618,24 @@ The printer did not say whether it worked.
 The printer's answer could not be read.
 The printer did not report its status.
 The printer refused the connection.
+Off: nothing can connect to this computer.
+On: devices on your network can reach it at port %s. Only a phone with the link gets in.
+It could not be opened: %s
+Forget
+A phone
+%s wants to connect to the Mobile Hub.
+Let phones connect
+Scan this code in the EdgeSlicer app on your phone, or open the link there. Whoever has the link can see your printers and control them.
+New link...
+Phones on this network may ask to be paired; you are asked here
+Phones paired before may come back by themselves after a new link
+Paired phones
+Make a new link?
+The link and code used until now stop working at once, on every phone.
+Forget the paired phones too
+New link
+Allow it only if the phone shows the same code:
+Deny
+The code to scan with the phone
+The link for a phone
+The phone is not waiting any more. Ask again on the phone.

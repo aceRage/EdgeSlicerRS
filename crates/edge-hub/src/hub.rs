@@ -1,0 +1,720 @@
+//! The hub itself: its settings, its door, and what is answered where
+//! (RemoteHub.cpp `serve`, `handle_phone`, `handle_discover`).
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Value, json};
+
+use crate::{
+    announce::{Announcer, Place, Told},
+    http::{Answer, Request, percent_encode},
+    known::{CHALLENGE_MS, Challenges},
+    net, pairing,
+    pairing::{Created, Requests, State},
+    server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
+    settings::Settings,
+};
+
+/// A body of the pairing routes, and of anything else a phone sends now.
+const SMALL: usize = 4 * 1024;
+
+/// What this hub can do, as the apps look for it (`pair_features`). What a
+/// later stage brings is left out, so that an app shows what it shows with
+/// a hub from before it.
+const FEATURES: [&str; 5] = [
+    "events",
+    "summary",
+    "hubid",
+    "lan_discovery",
+    "known_device",
+];
+
+pub struct Config {
+    /// A folder of the hub's own.
+    pub folder: PathBuf,
+    pub version: String,
+    pub ports: Ports,
+    pub reach: Reach,
+    /// Whether the apps can find it on the network.
+    pub announce: bool,
+}
+
+#[derive(Default)]
+struct Door {
+    listening: Option<Listening>,
+    announcer: Option<Announcer>,
+    /// Why it is not open though it is turned on.
+    trouble: String,
+}
+
+struct Inner {
+    config: Config,
+    host: String,
+    settings: Mutex<Settings>,
+    requests: Mutex<Requests>,
+    challenges: Mutex<Challenges>,
+    wrong: Mutex<Wrong>,
+    door: Mutex<Door>,
+}
+
+/// One hub. It closes when this is dropped.
+pub struct Hub(Arc<Inner>);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn now() -> i64 {
+    (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |past| past.as_millis() as i64)
+}
+
+impl Hub {
+    /// The hub kept in the folder, open if it was left on. Trouble with
+    /// opening the door is told by [`Hub::state`], and is no error here.
+    pub fn open(config: Config) -> Result<Self, String> {
+        let settings = Settings::open(&config.folder)?;
+        let on = settings.phone;
+        let hub = Self(Arc::new(Inner {
+            host: net::host_name(),
+            config,
+            settings: Mutex::new(settings),
+            requests: Mutex::default(),
+            challenges: Mutex::default(),
+            wrong: Mutex::default(),
+            door: Mutex::default(),
+        }));
+        if on {
+            let _ = hub.open_door();
+        }
+        Ok(hub)
+    }
+
+    fn open_door(&self) -> Result<(), String> {
+        let inner = &self.0;
+        let mut door = lock(&inner.door);
+        if door.listening.is_some() {
+            return Ok(());
+        }
+        let before = lock(&inner.settings).port;
+        let serve = Arc::new(Route(Arc::downgrade(inner)));
+        match server::start(inner.config.ports, inner.config.reach, before, serve) {
+            Ok(listening) => {
+                let mut settings = lock(&inner.settings);
+                if inner.config.ports == Ports::Usual && settings.port != Some(listening.port) {
+                    settings.port = Some(listening.port);
+                    settings.save()?;
+                }
+                drop(settings);
+                door.listening = Some(listening);
+                door.trouble.clear();
+                inner.announce(&mut door);
+                Ok(())
+            }
+            Err(error) => {
+                door.trouble.clone_from(&error);
+                Err(error)
+            }
+        }
+    }
+
+    /// "Phone access" on or off. Off closes the door and every connection.
+    pub fn turn(&self, on: bool) -> Result<(), String> {
+        {
+            let mut settings = lock(&self.0.settings);
+            if settings.phone != on {
+                settings.phone = on;
+                settings.save()?;
+            }
+        }
+        if on {
+            return self.open_door();
+        }
+        *lock(&self.0.door) = Door::default();
+        lock(&self.0.requests).drop_all();
+        Ok(())
+    }
+
+    /// "New link": every phone paired by the one before is out. `forget`
+    /// also the ones that could come back by themselves, first.
+    pub fn new_link(&self, forget: bool) -> Result<(), String> {
+        {
+            let mut settings = lock(&self.0.settings);
+            if forget {
+                settings.known.forget_all();
+            }
+            settings.new_link()?;
+        }
+        lock(&self.0.requests).drop_all();
+        if let Some(listening) = &lock(&self.0.door).listening {
+            listening.cut_all();
+        }
+        Ok(())
+    }
+
+    /// The person's word on a phone that asks to be paired. False when it
+    /// does not wait any more.
+    pub fn decide(&self, id: &str, allow: bool) -> bool {
+        lock(&self.0.requests).decide(id, allow, now())
+    }
+
+    /// Lets a phone paired before not come back by itself any more; all of
+    /// them for no key.
+    pub fn forget(&self, key: Option<&str>) -> Result<(), String> {
+        let mut settings = lock(&self.0.settings);
+        match key {
+            Some(key) => {
+                settings.known.forget(key);
+            }
+            None => settings.known.forget_all(),
+        }
+        settings.save()
+    }
+
+    /// Whether phones may ask to be paired, whether known ones come back by
+    /// themselves, and the hub's name; what is None stays.
+    pub fn set(
+        &self,
+        lan_pairing: Option<bool>,
+        reconnect_known: Option<bool>,
+        name: Option<&str>,
+    ) -> Result<(), String> {
+        {
+            let mut settings = lock(&self.0.settings);
+            settings.lan_pairing = lan_pairing.unwrap_or(settings.lan_pairing);
+            settings.reconnect_known = reconnect_known.unwrap_or(settings.reconnect_known);
+            if let Some(name) = name {
+                settings.name = pairing::clean(name);
+            }
+            settings.save()?;
+        }
+        // What is announced says both.
+        self.0.announce(&mut lock(&self.0.door));
+        Ok(())
+    }
+
+    /// The link to pair a phone with, for the person at this computer. None
+    /// while the hub is closed or no network is there.
+    pub fn link(&self) -> Option<String> {
+        self.0.links().into_iter().next()
+    }
+
+    /// What the person at this computer is shown. It holds the link: never
+    /// for a log.
+    pub fn state(&self) -> Value {
+        let inner = &self.0;
+        let links = inner.links();
+        let pending = lock(&inner.requests).pending(now());
+        let door = lock(&inner.door);
+        let settings = lock(&inner.settings);
+        let known = |k: &crate::known::Known| json!({ "key": k.key, "label": k.label, "added": k.added, "seen": k.seen });
+        json!({
+            "on": settings.phone,
+            "open": door.listening.is_some(),
+            "trouble": door.trouble,
+            "port": door.listening.as_ref().map(|up| up.port),
+            "connections": door.listening.as_ref().map_or(0, Listening::connections),
+            "announced": door.announcer.is_some(),
+            "name": settings.shown_name(&inner.host),
+            "link": links.first(),
+            "links": links,
+            "link_number": settings.token_version,
+            "lan_pairing": settings.lan_pairing,
+            "reconnect_known": settings.reconnect_known,
+            "known": settings.known.all().iter().map(known).collect::<Vec<_>>(),
+            "asking": pending.map(|p| json!({
+                "id": p.id, "device": p.device, "ip": p.ip, "code": p.code, "expires_in": p.expires_in,
+            })),
+        })
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        *lock(&self.0.door) = Door::default();
+    }
+}
+
+impl Inner {
+    fn announce(&self, door: &mut Door) {
+        let Some(port) = door.listening.as_ref().map(|up| up.port) else {
+            return;
+        };
+        if !self.config.announce || self.config.reach != Reach::Network {
+            return;
+        }
+        let settings = lock(&self.settings);
+        let told = Told {
+            name: settings.shown_name(&self.host),
+            hubid: settings.hubid.clone(),
+            instance: settings.instance.clone(),
+            version: self.config.version.clone(),
+            pairing: settings.lan_pairing,
+            port,
+        };
+        drop(settings);
+        door.announcer = None;
+        // Without it the hub still works by its link and its address.
+        door.announcer = Announcer::start(Place::Network, told).ok();
+    }
+
+    fn port(&self) -> Option<u16> {
+        lock(&self.door).listening.as_ref().map(|up| up.port)
+    }
+
+    /// The hosts a phone may try, best first.
+    fn ips(&self) -> Vec<String> {
+        match self.config.reach {
+            Reach::Here => vec!["127.0.0.1".into()],
+            Reach::Network => net::addresses().iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn links(&self) -> Vec<String> {
+        let Some(port) = self.port() else {
+            return Vec::new();
+        };
+        let token = lock(&self.settings).token.clone();
+        (self.ips().iter())
+            .map(|ip| format!("http://{ip}:{port}/r/{token}/"))
+            .collect()
+    }
+
+    /// The names and addresses that `/pair`, `/summary` and `/state` share.
+    fn who(&self) -> Value {
+        let link = self.links().into_iter().next().unwrap_or_default();
+        let settings = lock(&self.settings);
+        json!({
+            "name": self.host,
+            "hub": settings.shown_name(&self.host),
+            "host": self.host,
+            "version": self.config.version,
+            "hub_instance": settings.instance,
+            "urls": { "lan": link, "remote": "", "relay": "" },
+        })
+    }
+
+    /// The pairing document (`pair_json`).
+    fn pair(&self) -> Value {
+        let mut out = self.who();
+        let settings = lock(&self.settings);
+        out["hubid"] = json!(settings.hubid);
+        out["public_key"] = json!(settings.public_key);
+        out["token_version"] = json!(settings.token_version);
+        drop(settings);
+        out["ips"] = json!(self.ips());
+        // No way to push yet: an app registers for none.
+        out["push"] = json!({ "webpush": false, "apns": false, "fcm": false, "unified": false });
+        out["features"] = json!(FEATURES);
+        out["capabilities"] = json!(FEATURES);
+        out
+    }
+
+    /// One answer for the apps' Devices screen (`summary_json`).
+    fn summary(&self) -> Value {
+        let mut out = self.who();
+        out["lan_url"] = out["urls"]["lan"].clone();
+        out["remote_url"] = json!("");
+        out["last_id"] = json!(0);
+        out["printers"] = json!([]);
+        out
+    }
+
+    /// The camera wall and the ways here (`state_for_phone`).
+    fn wall(&self) -> Value {
+        let link = self.links().into_iter().next().unwrap_or_default();
+        json!({
+            "hosts": [],
+            "active": [],
+            "webrtc": false,
+            "video_note": "",
+            "quality": [],
+            "quality_mjpeg": false,
+            "mosaic": false,
+            "lan_url": link,
+            "remote_url": "",
+            "relay_url": "",
+            "ips": self.ips(),
+            "printers": [],
+            "hub_instance": lock(&self.settings).instance,
+        })
+    }
+
+    fn events(&self) -> Value {
+        json!({ "events": [], "last_id": 0, "hub_instance": lock(&self.settings).instance })
+    }
+
+    /// What is under the link, for a request whose token was right.
+    fn phone(&self, request: &Request, rest: &str, body: &[u8]) -> Reply {
+        let get = matches!(request.method.as_str(), "GET" | "HEAD");
+        if !get && foreign(request) {
+            return Answer::error(403, "that came from another site").into();
+        }
+        match rest {
+            "/" | "/index.html" if get => self.page().into(),
+            "/pair" | "/pair/" if get => Answer::json(200, &self.pair()).into(),
+            "/summary" | "/summary/" if get => Answer::json(200, &self.summary()).into(),
+            "/state" | "/state/" if get => Answer::json(200, &self.wall()).into(),
+            "/events" if get => Answer::json(200, &self.events()).into(),
+            "/api/instances" if get => Answer::json(200, &json!({ "instances": [] })).into(),
+            "/known-device" if matches!(request.method.as_str(), "POST" | "DELETE") => {
+                self.known_device(request, body).into()
+            }
+            _ => Answer::error(404, "no such route; see /api").into(),
+        }
+    }
+
+    /// What a browser shows of the link. The Stream and Slice pages of the
+    /// C++ hub are a later stage.
+    fn page(&self) -> Answer {
+        let settings = lock(&self.settings);
+        let name = escaped(&settings.shown_name(&self.host));
+        let html = page(
+            &name,
+            "<p>Add this hub in the EdgeSlicer app on your phone: scan the code shown in \
+             EdgeSlicer on the computer, or open this link in the app.</p>\
+             <p class=\"note\">The app shows the printers, their cameras and what happened. This \
+             hub has no pages of its own for a browser yet.</p>",
+        );
+        Answer::page(200, &html).with(format!(
+            "Set-Cookie: rt={}; Path=/; HttpOnly; SameSite=Lax",
+            settings.token
+        ))
+    }
+
+    /// The key a phone comes back with (section 4.5 of the document).
+    fn known_device(&self, request: &Request, body: &[u8]) -> Answer {
+        if !request.is_json() {
+            return Answer::error(415, "Content-Type must be application/json");
+        }
+        let Some(said) = object(body) else {
+            return Answer::error(400, "bad_json");
+        };
+        let key = said["key"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_end_matches('=');
+        if !crate::known::is_key(key) {
+            return Answer::error(400, "bad_key");
+        }
+        let mut settings = lock(&self.settings);
+        if request.method == "DELETE" {
+            if settings.known.forget(key) && settings.save().is_err() {
+                return Answer::error(500, "the hub could not write its settings");
+            }
+            return Answer::json(200, &json!({ "ok": true }));
+        }
+        let (now, label) = (now(), said["label"].as_str());
+        let before = settings.known.find(key).cloned();
+        let label = settings.known.remember(key, label, now);
+        // Every start of the app says it again: only what is new, or a day
+        // old, is written.
+        let same = before.is_some_and(|b| b.label == label && now - b.seen < 24 * 60 * 60 * 1000);
+        if !same && settings.save().is_err() {
+            return Answer::error(500, "the hub could not write its settings");
+        }
+        Answer::json(200, &json!({ "ok": true, "known": true, "label": label }))
+    }
+
+    /// The routes without a link: who the hub is, and asking to be paired
+    /// (`handle_discover`).
+    fn discover(&self, request: &Request, rest: &str, body: &[u8]) -> Answer {
+        let say = |status: u16, error: &str| Answer::json(status, &json!({ "error": error }));
+        let (hubid, pairing_on, reconnect) = {
+            let settings = lock(&self.settings);
+            if rest == "id" {
+                if request.method != "GET" {
+                    return say(405, "method_not_allowed");
+                }
+                return Answer::json(
+                    200,
+                    &json!({
+                        "service": "edgeslicer-hub",
+                        "proto": 1,
+                        "hubid": settings.hubid,
+                        "hub_instance": settings.instance,
+                        "name": settings.shown_name(&self.host),
+                        "version": self.config.version,
+                        "pairing": settings.lan_pairing,
+                        "reconnect": settings.lan_pairing && settings.reconnect_known,
+                    }),
+                );
+            }
+            (
+                settings.hubid.clone(),
+                settings.lan_pairing,
+                settings.reconnect_known,
+            )
+        };
+        // Only a device on this network: whatever comes through this
+        // computer (a tunnel, a proxy) could be anybody.
+        let ip = request.from.ip().to_canonical();
+        let through = [
+            "forwarded",
+            "x-forwarded-for",
+            "tailscale-user-login",
+            "via",
+        ];
+        if !pairing::is_private(ip) || through.iter().any(|name| request.header(name).is_some()) {
+            return say(403, "not_lan");
+        }
+        if !pairing_on {
+            return say(403, "pairing_off");
+        }
+        if request.method != "POST" {
+            return say(405, "method_not_allowed");
+        }
+        if foreign(request) {
+            return say(403, "cross_site");
+        }
+        if !request.is_json() {
+            return say(415, "content_type");
+        }
+        let Some(said) = object(body) else {
+            return say(400, "bad_json");
+        };
+        let text = |key: &str| said[key].as_str().unwrap_or_default();
+        let (id, secret, now) = (text("id"), text("secret"), now());
+        match rest {
+            "pair/challenge" if !reconnect => say(403, "reconnect_off"),
+            "pair/challenge" => match lock(&self.challenges).issue(now) {
+                Some((nonce, hub_key)) => Answer::json(
+                    200,
+                    &json!({ "nonce": nonce, "hub_key": hub_key, "expires_in": CHALLENGE_MS / 1000 }),
+                ),
+                None => say(503, "no_challenge"),
+            },
+            "pair" if !pairing::is_secret(secret) => say(400, "bad_secret"),
+            "pair" => {
+                let part = |key: &str| said["known"][key].as_str().unwrap_or_default();
+                let key = part("key");
+                // The question is spent even when the answer is not taken.
+                let proved = !key.is_empty()
+                    && lock(&self.challenges).answered(
+                        part("nonce"),
+                        key,
+                        part("proof"),
+                        secret,
+                        &hubid,
+                        now,
+                    );
+                let known = (lock(&self.settings).known.find(key))
+                    .filter(|_| proved && reconnect)
+                    .map(|known| known.label.clone());
+                let device = known.as_deref().unwrap_or(text("device"));
+                let made = lock(&self.requests).create(ip, device, secret, known.is_some(), now);
+                let later = |status: u16, error: &str, wait: i64| {
+                    let seconds = (wait + 999) / 1000;
+                    Answer::json(status, &json!({ "error": error, "retry_after": seconds }))
+                        .with(format!("Retry-After: {seconds}"))
+                };
+                match made {
+                    Created::Busy(wait) => later(409, "busy", wait),
+                    Created::TooMany(wait) => later(429, "rate_limited", wait),
+                    Created::Failed => say(503, "no_challenge"),
+                    Created::Yes { id, code } => {
+                        if known.is_some() {
+                            let mut settings = lock(&self.settings);
+                            settings.known.touch(key, now);
+                            let _ = settings.save();
+                        }
+                        Answer::json(
+                            202,
+                            &json!({ "id": id, "code": code, "expires_in": 120, "poll_after": 2, "auto": known.is_some() }),
+                        )
+                    }
+                }
+            }
+            "pair/status" => {
+                let found = lock(&self.requests).poll(id, secret, now);
+                match found {
+                    None => say(404, "unknown"),
+                    Some((State::Pending, left)) => Answer::json(
+                        200,
+                        &json!({ "state": "pending", "expires_in": (left + 999) / 1000, "poll_after": 2 }),
+                    ),
+                    Some((State::Approved, _)) => {
+                        let token = lock(&self.settings).token.clone();
+                        let pair = self.pair();
+                        // At the address it asked at, which it can reach.
+                        let url = match request.header("host").filter(|host| is_plain(host)) {
+                            Some(host) => format!("http://{host}/r/{token}/"),
+                            None => pair["urls"]["lan"].as_str().unwrap_or_default().to_owned(),
+                        };
+                        Answer::json(
+                            200,
+                            &json!({ "state": "approved", "token": token, "url": url, "pair": pair }),
+                        )
+                    }
+                    Some((State::Denied, _)) => Answer::json(200, &json!({ "state": "denied" })),
+                    Some((State::Expired, _)) => Answer::json(200, &json!({ "state": "expired" })),
+                }
+            }
+            "pair/cancel" => {
+                if lock(&self.requests).cancel(id, secret, now) {
+                    Answer::json(200, &json!({ "state": "cancelled" }))
+                } else {
+                    say(404, "unknown")
+                }
+            }
+            _ => say(404, "unknown"),
+        }
+    }
+
+    fn answer(&self, request: &Request, body: &[u8]) -> Reply {
+        if let Some(rest) = request.path.strip_prefix("/discover/v1/") {
+            // No link is asked for here, so a page elsewhere must not get
+            // here under a name of its own (DNS rebinding).
+            if !request
+                .header("host")
+                .is_some_and(|host| self.is_mine(host))
+            {
+                return Answer::error(421, "wrong_host").into();
+            }
+            return self.discover(request, rest, body).into();
+        }
+        let Some(link) = request.path.strip_prefix("/r/") else {
+            return Answer::text(404, "not found").into();
+        };
+        let ip = request.from.ip().to_canonical();
+        if let Some(seconds) = lock(&self.wrong).waits(ip, now()) {
+            return Answer::text(429, "too many wrong links; wait a minute")
+                .with(format!("Retry-After: {seconds}"))
+                .into();
+        }
+        let (token, rest) = match link.find('/') {
+            Some(at) => link.split_at(at),
+            None => (link, ""),
+        };
+        let (right, old) = {
+            let settings = lock(&self.settings);
+            let old = settings
+                .old_tokens
+                .iter()
+                .fold(false, |old, one| old | pairing::same(one, token));
+            (pairing::same(&settings.token, token), old)
+        };
+        if right && rest.is_empty() {
+            return Answer::text(302, "")
+                .with(format!("Location: /r/{}/", percent_encode(token)))
+                .into();
+        }
+        if right {
+            return self.phone(request, rest, body);
+        }
+        if old {
+            return Answer::page(404, &replaced()).into();
+        }
+        lock(&self.wrong).count(ip, now());
+        Answer::text(404, "not found").into()
+    }
+
+    /// Whether a `Host` header names this computer: by an address, or by a
+    /// name only a home network gives.
+    fn is_mine(&self, host: &str) -> bool {
+        let name = host.rsplit_once(':').map_or(host, |(name, port)| {
+            if port.bytes().all(|b| b.is_ascii_digit()) {
+                name
+            } else {
+                host
+            }
+        });
+        let name = name
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_lowercase();
+        let ends = [
+            ".local",
+            ".lan",
+            ".home",
+            ".home.arpa",
+            ".internal",
+            ".localdomain",
+        ];
+        !name.is_empty()
+            && (name.parse::<std::net::IpAddr>().is_ok()
+                || !name.contains('.')
+                || ends.iter().any(|end| name.ends_with(end)))
+    }
+}
+
+/// A `Host` that can be put in a link as it is.
+fn is_plain(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 255
+        && (host.bytes()).all(|b| b.is_ascii_alphanumeric() || b".-_:[]".contains(&b))
+}
+
+/// Whether a request that changes something was sent by a page of another
+/// site: a browser says so, an app sends neither header.
+fn foreign(request: &Request) -> bool {
+    if (request.header("sec-fetch-site"))
+        .is_some_and(|site| !matches!(site, "same-origin" | "none"))
+    {
+        return true;
+    }
+    match (request.header("origin"), request.header("host")) {
+        (None, _) => false,
+        (Some(origin), Some(host)) => {
+            let there = origin.split_once("://").map_or("", |(_, there)| there);
+            !there.eq_ignore_ascii_case(host)
+        }
+        (Some(_), None) => true,
+    }
+}
+
+fn object(body: &[u8]) -> Option<Value> {
+    serde_json::from_slice(body).ok().filter(Value::is_object)
+}
+
+fn escaped(text: &str) -> String {
+    (text.replace('&', "&amp;").replace('<', "&lt;")).replace('>', "&gt;")
+}
+
+fn page(title: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" \
+         content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><meta name=\"robots\" \
+         content=\"noindex\"><meta name=\"color-scheme\" content=\"dark light\"><title>{title}</title>\
+         <style>body{{margin:0;background:#101318;color:#d6dbe3;font:15px/1.5 system-ui,sans-serif}}\
+         main{{max-width:26em;margin:0 auto;padding:12vh 22px 22px}}h1{{font-size:20px;color:#fff}}\
+         .note{{color:#8b93a1;font-size:13px}}</style></head><body><main><h1>{title}</h1>{body}</main>\
+         </body></html>"
+    )
+}
+
+/// What an old link shows (`REPLACED_LINK_PAGE`; the apps know it by its
+/// title). It names neither the new link nor this computer.
+fn replaced() -> String {
+    page(
+        "This link was replaced",
+        "<p>A new phone link was made on the computer, so this one no longer works.</p>\
+         <p>Open \"Mobile Hub\" in EdgeSlicer on the computer and scan the new code.</p>\
+         <p class=\"note\">Anything saved from the old link, a bookmark or a home-screen icon, has \
+         to be made again from the new one.</p>",
+    )
+}
+
+/// The door's way to the hub. It holds none of it: a hub dropped is gone,
+/// whatever a connection still does.
+struct Route(Weak<Inner>);
+
+impl Serve for Route {
+    fn body_limit(&self, _: &Request) -> usize {
+        SMALL
+    }
+
+    fn answer(&self, request: &Request, body: &[u8]) -> Reply {
+        match self.0.upgrade() {
+            Some(inner) => inner.answer(request, body),
+            None => Answer::text(503, "the hub is closing").into(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "hub_tests.rs"]
+mod tests;

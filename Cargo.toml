@@ -22,6 +22,7 @@ edge-clip = { path = "crates/edge-clip" }
 edge-config = { path = "crates/edge-config" }
 edge-contour = { path = "crates/edge-contour" }
 edge-devices = { path = "crates/edge-devices" }
+edge-hub = { path = "crates/edge-hub" }
 edge-edit = { path = "crates/edge-edit" }
 edge-engine = { path = "crates/edge-engine" }
 edge-extrusion = { path = "crates/edge-extrusion" }

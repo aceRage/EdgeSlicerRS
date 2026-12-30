@@ -53,6 +53,7 @@ mod memory;
 mod menu;
 mod mesh;
 mod mixed;
+mod mobile_hub;
 mod multiace_device;
 mod multiace_preflight;
 mod multiace_sync;
@@ -169,6 +170,8 @@ pub struct Session {
     bambu: bambu_lan::Bambu,
     /// The Snapmaker account.
     snapmaker: snapmaker_account::Snapmaker,
+    /// The hub phones connect to.
+    mobile_hub: mobile_hub::MobileHub,
     /// The weights being taken off the spools of the Spool Manager.
     spools: spoolman::Taking,
     /// What each printer's Device page has.
@@ -1347,6 +1350,7 @@ impl Session {
             crate::secrets::open(crate::secrets::Kind::chosen(), settings.as_deref()),
         );
         let snapmaker = snapmaker_account::Snapmaker::open(settings.clone());
+        let mobile_hub = mobile_hub::MobileHub::new(settings.clone());
         let users = presets::Users::open(settings.as_deref());
         let store = store::Store::open(settings);
         let backups_left = prefs::left_behind(&store);
@@ -1418,6 +1422,7 @@ impl Session {
             },
             bambu,
             snapmaker,
+            mobile_hub,
             spools: spoolman::Taking::default(),
             devices: Arc::default(),
             language: Mutex::new(language),
@@ -1854,6 +1859,7 @@ impl Session {
                 self.snapmaker_account_json(name, args)
             }
             name if device::JSON.contains(&name) => self.device_json(name, args),
+            name if mobile_hub::JSON.contains(&name) => self.mobile_hub_json(name, args),
             "all_printers" => self.all_printers(args),
             name if scene::JSON.contains(&name) => self.scene_json(name, args),
             name if compare::JSON.contains(&name) => self.compare_json(name, args),

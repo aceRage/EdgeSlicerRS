@@ -1265,6 +1265,7 @@ dependencies = [
  "edge-extrusion",
  "edge-gcode",
  "edge-geom",
+ "edge-hub",
  "edge-outline",
  "edge-text",
  "keyring-core",
@@ -1404,6 +1405,17 @@ version = "0.0.0"
 dependencies = [
  "edge-config",
  "serde_json",
+]
+
+[[package]]
+name = "edge-hub"
+version = "0.0.0"
+dependencies = [
+ "edge-devices",
+ "nix",
+ "ring",
+ "serde_json",
+ "socket2",
 ]
 
 [[package]]
@@ -2975,6 +2987,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
