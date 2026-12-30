@@ -63,7 +63,7 @@ pub(crate) fn flush(variables: &mut Variables, filaments: usize) {
 /// What the reference gives the templates of a printer of one nozzle for
 /// the names Bambu Studio works out from its filament grouping and its own
 /// checks (GCode.cpp `_do_export`). Several are fixed values there, which
-/// are kept: `has_tpu_in_first_layer`, `cooling_filter_enabled` and
+/// are kept: `has_tpu_in_first_layer` and
 /// `hold_chamber_temp_for_flat_print` false and `max_print_z` 0 (so a
 /// Bambu start G-code's check for obstacles under the bed, `G3811`, is
 /// never written), and the prime tower interface and wipe-avoid ones off;
@@ -105,6 +105,10 @@ pub(crate) fn single_nozzle(
         .chain(["is_prime_tower_interface", "wipe_avoid_perimeter"].iter())
     {
         variables.set(*name, Value::Bool(false));
+    }
+    // The printer's own setting, off where it has none (PrintConfig.cpp).
+    if variables.value("cooling_filter_enabled").is_none() {
+        variables.set("cooling_filter_enabled", Value::Bool(false));
     }
     variables.set("max_print_z", Value::Float(0.0));
     variables.set("filament_tower_interface_purge_volume", Value::Float(0.0));
@@ -193,11 +197,7 @@ pub(crate) fn single_nozzle(
 
 /// The names the reference gives a fixed value where Bambu Studio works
 /// one out: a template that uses one gets a note ([`fixed_note`]).
-pub(crate) const FIXED: [&str; 3] = [
-    "has_tpu_in_first_layer",
-    "cooling_filter_enabled",
-    "hold_chamber_temp_for_flat_print",
-];
+pub(crate) const FIXED: [&str; 2] = ["has_tpu_in_first_layer", "hold_chamber_temp_for_flat_print"];
 
 /// A note naming the fixed values of [`single_nozzle`] the printer's
 /// start G-code uses, None where it uses none.

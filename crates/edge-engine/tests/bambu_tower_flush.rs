@@ -271,3 +271,21 @@ fn the_extra_prime_counts_as_used() {
     assert_eq!(pushes, 2);
     assert!((edges - plain - 4.0).abs() < 0.1, "{edges} {plain}");
 }
+
+/// What the start G-code asks of the printer's cooling filter is what the
+/// printer is set to (an H2D's asks it, to set the filter's flap).
+#[test]
+fn the_start_g_code_knows_whether_the_cooling_filter_is_on() {
+    let asks = r#", "machine_start_gcode":
+        ";filter {if(cooling_filter_enabled)}on{else}off{endif}\nG28""#;
+    let said = |set: &str| {
+        let (text, notes) = slice(&x1c(), &format!("{asks}{set}"));
+        assert!(!notes.iter().any(|note| note.contains("cooling_filter")));
+        (text.lines())
+            .find_map(|line| Some(line.strip_prefix(";filter ")?.to_owned()))
+            .unwrap()
+    };
+    assert_eq!(said(""), "off");
+    assert_eq!(said(r#", "cooling_filter_enabled": "0""#), "off");
+    assert_eq!(said(r#", "cooling_filter_enabled": "1""#), "on");
+}
