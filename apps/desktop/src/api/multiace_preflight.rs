@@ -317,7 +317,7 @@ impl Session {
                 false,
             );
         }
-        let data = Arc::new(text.into_owned().into());
+        let data = Arc::new(text.into_owned());
         let report = match preflight::report(&http, &name, data, &Progress::default()) {
             Ok(report) => report,
             Err(why) => return problem(why, true),

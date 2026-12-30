@@ -116,6 +116,8 @@ label.device-pick[hidden] { display: none; }
 .send-options h3 { margin: var(--space-2) 0 0; font-size: var(--size-label); color: var(--text-2); font-weight: 600; }
 .send-map td { padding: 2px var(--space-2) 2px 0; white-space: nowrap; }
 .send-map select { min-width: 12em; }
+#send-dialog .row.end { flex-wrap: wrap; }
+#send-dialog .row.end button { white-space: nowrap; }
 #ace-print-map td { vertical-align: top; }
 #ace-print-map select { max-width: 100%; }
 #ace-print-map p { margin: 2px 0 0; white-space: normal; }

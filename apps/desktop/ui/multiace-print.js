@@ -142,5 +142,9 @@ $('ace-print-again').addEventListener('click', () => attempt(reviewAcePrint));
 $('ace-print-dialog').addEventListener('close', () => {
   // An answer still to come is for nobody; a start goes on, and is told.
   acePrint.turn += 1;
-  if (acePrint.run || ['started', 'handed', 'unknown'].includes(acePrint.ended)) $('send-dialog').close('ok');
+  if (!acePrint.run && !['started', 'handed', 'unknown'].includes(acePrint.ended)) return;
+  $('send-dialog').close('ok');
+  const toDevice = $('send-device').checked;
+  remembered.set('open_device_tab_post_upload', toDevice ? '1' : '0');
+  if (toDevice) attempt(() => selectTab('device'));
 });

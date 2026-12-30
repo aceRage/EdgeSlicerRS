@@ -69,7 +69,6 @@ pub fn origin(typed: &str) -> Result<String, String> {
             "This is not an address EdgeSlicer can send to. Enter the printer's IP address or host name, for example 192.168.1.50.",
         )
     })?;
-    // The reference tries it, and says that nobody answered.
     if loadout::is_cloud(&origin) {
         return Err(loadout::cloud_said());
     }
