@@ -22,11 +22,12 @@ use edge_devices::{
     device::{self, Caps, Command, Reading, SpeedCap},
     hosts::{kept, snapmaker},
 };
+use ring::hmac;
 use serde_json::{Value, json};
 
 use crate::{
     cameras::{self, Cameras, Pictures, Viewer},
-    events::{Seen, Watch},
+    events::{Seen, Watch, clip},
     http::{decoded, percent_encode},
     hub::now,
 };
@@ -41,6 +42,29 @@ pub struct Listed {
     pub kind: &'static str,
     /// Its address on the network, without a login; empty when not known.
     pub ip: String,
+    /// Its serial number, so that no text of it tells a phone; empty when
+    /// not known.
+    pub serial: String,
+}
+
+/// Texts of a printer are cut to this: its job's name, and what it says.
+const JOB: usize = 200;
+const SAID: usize = 500;
+
+/// Makes ids that do not tell what they stand for, with the hub's own key:
+/// a serial number is short enough to be found by trying them all.
+#[derive(Clone)]
+pub struct Hide(hmac::Key);
+
+impl Hide {
+    pub(crate) fn new(key: &str) -> Self {
+        Self(hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()))
+    }
+
+    pub fn id(&self, kind: &str, serial: &str) -> String {
+        let tag = hmac::sign(&self.0, serial.as_bytes());
+        format!("{kind}-{}", crate::settings::hex(&tag.as_ref()[..8]))
+    }
 }
 
 impl Listed {
@@ -68,12 +92,55 @@ impl Listed {
                 "printhost"
             },
             ip: ip.to_owned(),
+            serial: String::new(),
         }
+    }
+
+    /// As phones are told of it. A printer nobody named may go by its
+    /// serial number: then its model stands for it.
+    fn shown(mut self) -> Self {
+        if !self.serial.is_empty() && self.name.trim().eq_ignore_ascii_case(&self.serial) {
+            self.name.clone_from(&self.model);
+        }
+        self.name = self.told(&self.name, 128);
+        self
+    }
+
+    /// A text of this printer, fit for a phone: without its serial number,
+    /// and not longer than `most` bytes.
+    fn told(&self, text: &str, most: usize) -> String {
+        let (lower, serial) = (text.to_ascii_lowercase(), self.serial.to_ascii_lowercase());
+        if serial.is_empty() || !lower.contains(&serial) {
+            return clip(text, most).to_owned();
+        }
+        let mut out = String::new();
+        let mut from = 0;
+        for (at, found) in lower.match_indices(&serial) {
+            out.push_str(&text[from..at]);
+            out.push_str("********");
+            from = at + found.len();
+        }
+        out.push_str(&text[from..]);
+        clip(&out, most).to_owned()
+    }
+
+    fn told_reading(&self, mut reading: Reading) -> Reading {
+        reading.file = self.told(&reading.file, JOB);
+        reading.message = self.told(&reading.message, SAID);
+        for slot in reading.slots.iter_mut().flat_map(|(_, slots)| slots) {
+            for text in [&mut slot.kind, &mut slot.color, &mut slot.detail] {
+                *text = self.told(text, 64);
+            }
+        }
+        reading
     }
 }
 
 /// Where the printers come from: the app's own list, or the program's.
 pub trait Printers: Send + Sync + 'static {
+    /// What makes the ids of printers whose own must not be told, given
+    /// once, before anything is asked.
+    fn hide(&self, _: Hide) {}
     fn list(&self) -> Vec<Listed>;
     /// The way to one, its secrets with it. `None` for a kind that cannot
     /// be asked anything.
@@ -260,7 +327,7 @@ impl Board {
     /// One more phone looks at the camera of a printer.
     pub fn watch(&self, id: &str) -> Result<Viewer, String> {
         let inner = &self.0;
-        inner.cameras.watch(id, || {
+        let watched = inner.cameras.watch(id, || {
             let (caps, reading, ip) = {
                 let state = lock(&inner.state);
                 let known = state.known.iter().find(|k| k.listed.id == id);
@@ -274,6 +341,13 @@ impl Board {
             };
             let found = (inner.source.found(&inner.desk, id)?).ok_or("no such printer")?;
             Pictures::of(found, &caps, &reading, &ip).ok_or_else(|| "it has no camera".into())
+        });
+        watched.map_err(|error| {
+            let state = lock(&inner.state);
+            match state.known.iter().find(|k| k.listed.id == id) {
+                Some(known) => known.listed.told(&error, SAID),
+                None => error,
+            }
         })
     }
 
@@ -387,9 +461,17 @@ fn caps_of(state: &State, id: &str) -> Option<Caps> {
 
 fn finish(inner: &Inner, number: u64, sent: Result<(), String>) {
     let mut state = lock(&inner.state);
+    let is_done = sent.is_ok();
+    let error = sent.err().unwrap_or_default();
+    let of = (state.jobs.iter().find(|job| job.id == number)).map(|job| job.printer.clone());
+    let listed = (state.known.iter()).find(|known| Some(&known.listed.id) == of.as_ref());
+    let error = listed.map_or_else(
+        || clip(&error, SAID).to_owned(),
+        |known| known.listed.told(&error, SAID),
+    );
     if let Some(job) = state.jobs.iter_mut().find(|job| job.id == number) {
-        job.state = if sent.is_ok() { "done" } else { "error" };
-        job.error = sent.err().unwrap_or_default();
+        job.state = if is_done { "done" } else { "error" };
+        job.error = error;
     }
 }
 
@@ -469,7 +551,7 @@ fn run(held: &Weak<Inner>) {
 fn merge(state: &mut State, list: Vec<Listed>, now: Instant) {
     let mut before: HashMap<String, Known> =
         (state.known.drain(..).map(|k| (k.listed.id.clone(), k))).collect();
-    state.known = (list.into_iter())
+    state.known = (list.into_iter().map(Listed::shown))
         .map(|listed| match before.remove(&listed.id) {
             // Another address is another printer.
             Some(mut known) if known.listed.ip == listed.ip => {
@@ -514,6 +596,7 @@ fn ask(inner: &Inner, id: &str) {
     let mut seen = None;
     match said {
         Ok((caps, reading)) => {
+            let reading = known.listed.told_reading(reading);
             seen = Some(Seen {
                 id: id.to_owned(),
                 name: known.listed.name.clone(),
@@ -530,7 +613,7 @@ fn ask(inner: &Inner, id: &str) {
         }
         Err(error) => {
             known.online = false;
-            known.error = error;
+            known.error = known.listed.told(&error, SAID);
         }
     }
     let on_job = (known.reading.as_ref()).is_some_and(|reading| is_on_job(&reading.state));

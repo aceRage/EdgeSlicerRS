@@ -31,8 +31,8 @@ fn reference(path: &str) -> std::path::PathBuf {
 }
 
 /// A session and every answer it gave, to search for secrets.
-struct Probe {
-    session: Arc<Session>,
+pub(in crate::api) struct Probe {
+    pub(in crate::api) session: Arc<Session>,
     answers: Mutex<Vec<String>>,
     _dir: tempfile::TempDir,
 }
@@ -170,7 +170,7 @@ impl Probe {
 
 // ---- Bambu Lab, through the mock bridge ----
 
-fn bambu_connected(mock: &Mock) -> Probe {
+pub(in crate::api) fn bambu_connected(mock: &Mock) -> Probe {
     let probe = Probe::bambu(mock);
     probe.project("BBL", P1S);
     probe.ask(

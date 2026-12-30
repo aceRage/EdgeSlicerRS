@@ -18,7 +18,7 @@ use crate::{
     known::{CHALLENGE_MS, Challenges},
     net, pairing,
     pairing::{Created, Requests, State},
-    printers::{Board, Printers},
+    printers::{Board, Hide, Printers},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
 };
@@ -104,6 +104,7 @@ impl Hub {
             config.announce = false;
         }
         let settings = Settings::open(&config.folder)?;
+        (config.printers).hide(Hide::new(&settings.ids));
         let events = Events::open(config.folder.join("events.json"));
         let on = settings.phone;
         let hub = Self(Arc::new(Inner {
@@ -311,6 +312,13 @@ impl Inner {
 
     fn printers(&self) -> Option<Arc<Board>> {
         lock(&self.door).board.clone()
+    }
+
+    /// Whether a request has the link.
+    fn knows(&self, request: &Request) -> bool {
+        let link = request.path.strip_prefix("/r/").unwrap_or_default();
+        let token = link.split('/').next().unwrap_or_default();
+        pairing::same(&lock(&self.settings).token, token)
     }
 
     fn announce(&self, door: &mut Door) {
@@ -596,10 +604,7 @@ impl Inner {
              <p class=\"note\">The app shows the printers, their cameras and what happened. This \
              hub has no pages of its own for a browser yet.</p>",
         );
-        Answer::page(200, &html).with(format!(
-            "Set-Cookie: rt={}; Path=/; HttpOnly; SameSite=Lax",
-            settings.token
-        ))
+        Answer::page(200, &html)
     }
 
     /// The key a phone comes back with (section 4.5 of the document).
@@ -697,7 +702,7 @@ impl Inner {
         let (id, secret, now) = (text("id"), text("secret"), now());
         match rest {
             "pair/challenge" if !reconnect => say(403, "reconnect_off"),
-            "pair/challenge" => match lock(&self.challenges).issue(now) {
+            "pair/challenge" => match lock(&self.challenges).issue(ip, now) {
                 Some((nonce, hub_key)) => Answer::json(
                     200,
                     &json!({ "nonce": nonce, "hub_key": hub_key, "expires_in": CHALLENGE_MS / 1000 }),
@@ -799,12 +804,6 @@ impl Inner {
         let Some(link) = request.path.strip_prefix("/r/") else {
             return Answer::text(404, "not found").into();
         };
-        let ip = request.from.ip().to_canonical();
-        if let Some(seconds) = lock(&self.wrong).waits(ip, now()) {
-            return Answer::text(429, "too many wrong links; wait a minute")
-                .with(format!("Retry-After: {seconds}"))
-                .into();
-        }
         let (token, rest) = match link.find('/') {
             Some(at) => link.split_at(at),
             None => (link, ""),
@@ -828,7 +827,16 @@ impl Inner {
         if old {
             return Answer::page(404, &replaced()).into();
         }
-        lock(&self.wrong).count(ip, now());
+        // Only a wrong one is counted and refused: whoever shares a phone's
+        // address, or a page open on it, must not shut the phone out.
+        let ip = request.from.ip().to_canonical();
+        let mut wrong = lock(&self.wrong);
+        if let Some(seconds) = wrong.waits(ip, now()) {
+            return Answer::text(429, "too many wrong links; wait a minute")
+                .with(format!("Retry-After: {seconds}"))
+                .into();
+        }
+        wrong.count(ip, now());
         Answer::text(404, "not found").into()
     }
 
@@ -925,6 +933,10 @@ struct Route(Weak<Inner>);
 impl Serve for Route {
     fn body_limit(&self, _: &Request) -> usize {
         SMALL
+    }
+
+    fn knows(&self, request: &Request) -> bool {
+        (self.0.upgrade()).is_some_and(|inner| inner.knows(request))
     }
 
     fn answer(&self, request: &Request, body: &[u8]) -> Reply {

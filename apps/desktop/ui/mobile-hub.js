@@ -52,6 +52,7 @@ const MobileHub = (() => {
     asked = asking.id;
     const box = $('hub-asks');
     $('hub-asks-who').textContent = fmt(t('%s wants to connect to the Mobile Hub.'), asking.device || t('A phone'));
+    $('hub-asks-from').textContent = fmt(t('It asks from the address %s.'), asking.ip);
     $('hub-asks-code').textContent = asking.code;
     const allow = await modal(box);
     await attempt(async () => {

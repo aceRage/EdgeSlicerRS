@@ -65,13 +65,43 @@ impl From<Answer> for Reply {
 pub trait Serve: Send + Sync + 'static {
     /// How long a request's body may be.
     fn body_limit(&self, request: &Request) -> usize;
+    /// Whether whoever asks showed what lets them in: such a connection
+    /// does not give way to others.
+    fn knows(&self, request: &Request) -> bool;
     fn answer(&self, request: &Request, body: &[u8]) -> Reply;
 }
 
 #[derive(Default)]
 struct Open {
-    connections: HashMap<u64, TcpStream>,
-    from: HashMap<IpAddr, usize>,
+    connections: HashMap<u64, Held>,
+}
+
+struct Held {
+    stream: TcpStream,
+    ip: IpAddr,
+    /// It showed what lets it in ([`Serve::knows`]).
+    known: bool,
+}
+
+impl Open {
+    /// Room for one more of `ip`: where there is none, the oldest that has
+    /// shown nothing yet is ended. False when there is none such.
+    fn room(&mut self, ip: IpAddr) -> bool {
+        let mine = self.connections.values().filter(|c| c.ip == ip).count();
+        let of_mine = mine >= FROM_ONE;
+        if !of_mine && self.connections.len() < MOST {
+            return true;
+        }
+        let oldest = (self.connections.iter())
+            .filter(|(_, held)| !held.known && (!of_mine || held.ip == ip))
+            .map(|(id, _)| *id)
+            .min();
+        let Some(held) = oldest.and_then(|id| self.connections.remove(&id)) else {
+            return false;
+        };
+        let _ = held.stream.shutdown(Shutdown::Both);
+        true
+    }
 }
 
 /// A listener at work. Dropping it closes it and every connection of it.
@@ -191,20 +221,24 @@ fn wait(
         let id = next.fetch_add(1, Ordering::Relaxed);
         {
             let mut open = lock(open);
-            let mine = open.from.get(&ip).copied().unwrap_or(0);
-            if open.connections.len() >= MOST || mine >= FROM_ONE {
+            if !open.room(ip) {
                 continue;
             }
             let Ok(held) = stream.try_clone() else {
                 continue;
             };
-            open.connections.insert(id, held);
-            *open.from.entry(ip).or_default() += 1;
+            open.connections.insert(
+                id,
+                Held {
+                    stream: held,
+                    ip,
+                    known: false,
+                },
+            );
         }
         let done = Done {
             open: open.clone(),
             id,
-            ip,
         };
         let serve = serve.clone();
         // When no thread is to be had, `done` goes with the closure and the
@@ -213,8 +247,7 @@ fn wait(
             .name("hub phone".into())
             .stack_size(STACK)
             .spawn(move || {
-                let _done = done;
-                talk(stream, serve.as_ref());
+                talk(stream, serve.as_ref(), &done);
             });
     }
 }
@@ -223,24 +256,16 @@ fn wait(
 struct Done {
     open: Arc<Mutex<Open>>,
     id: u64,
-    ip: IpAddr,
 }
 
 impl Drop for Done {
     fn drop(&mut self) {
-        let mut open = lock(&self.open);
-        open.connections.remove(&self.id);
-        if let Some(count) = open.from.get_mut(&self.ip) {
-            *count -= 1;
-            if *count == 0 {
-                open.from.remove(&self.ip);
-            }
-        }
+        lock(&self.open).connections.remove(&self.id);
     }
 }
 
 /// One connection: its request and the answer.
-fn talk(mut stream: TcpStream, serve: &dyn Serve) {
+fn talk(mut stream: TcpStream, serve: &dyn Serve, own: &Done) {
     let _ = stream.set_nodelay(true);
     let refuse = |stream: &mut TcpStream, refusal: Refusal| {
         let (status, said) = match refusal {
@@ -264,6 +289,11 @@ fn talk(mut stream: TcpStream, serve: &dyn Serve) {
         Ok(request) => request,
         Err(refusal) => return refuse(&mut stream, refusal),
     };
+    if serve.knows(&request)
+        && let Some(held) = lock(&own.open).connections.get_mut(&own.id)
+    {
+        held.known = true;
+    }
     let limit = serve.body_limit(&request);
     let body = match request.body(&mut stream, limit) {
         Ok(body) => body,
@@ -286,11 +316,11 @@ impl Listening {
     /// Ends every connection there is, and goes on listening: for a link
     /// that is no longer good. `but` is the one that asked for it.
     pub fn cut_all(&self, but: Option<SocketAddr>) {
-        for stream in lock(&self.open).connections.values() {
-            if but.is_some() && stream.peer_addr().ok() == but {
+        for held in lock(&self.open).connections.values() {
+            if but.is_some() && held.stream.peer_addr().ok() == but {
                 continue;
             }
-            let _ = stream.shutdown(Shutdown::Both);
+            let _ = held.stream.shutdown(Shutdown::Both);
         }
     }
 }
@@ -357,6 +387,10 @@ mod tests {
     impl Serve for Echo {
         fn body_limit(&self, _: &Request) -> usize {
             16
+        }
+
+        fn knows(&self, request: &Request) -> bool {
+            request.path == "/known"
         }
 
         fn answer(&self, request: &Request, body: &[u8]) -> Reply {
@@ -450,5 +484,42 @@ mod tests {
             assert!(said.contains("agent test mode"), "{said}");
             assert!(bind(Ports::Any, Reach::Here, None).is_ok());
         });
+    }
+
+    /// Connections that say nothing give way to those that come after, and
+    /// never one that showed what lets it in.
+    #[test]
+    fn silent_connections_keep_nobody_out() {
+        let up = start(Ports::Any, Reach::Here, None, Arc::new(Echo)).unwrap();
+        let connect = || TcpStream::connect((Ipv4Addr::LOCALHOST, up.port)).unwrap();
+        // One that is known, and still sending its body.
+        let mut known = connect();
+        write!(
+            known,
+            "POST /known HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\nab"
+        )
+        .unwrap();
+        for _ in 0..200 {
+            if lock(&up.open).connections.values().any(|held| held.known) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let silent: Vec<_> = (0..FROM_ONE + 8).map(|_| connect()).collect();
+        let mut late = connect();
+        write!(late, "GET /late HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
+        let read = |stream: &mut TcpStream| {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        assert!(read(&mut late).ends_with("GET /late 0"));
+        assert!(up.connections() <= FROM_ONE);
+        write!(known, "cd").unwrap();
+        assert!(read(&mut known).ends_with("POST /known 4"));
+        drop(silent);
     }
 }

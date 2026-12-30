@@ -166,9 +166,10 @@ fn only_the_link_lets_anybody_in() {
     assert!(head.contains(&format!("Location: /r/{token}/\r\n")));
     let (status, head, body) = up.ask("GET", &format!("/r/{token}/"), "", "");
     assert_eq!(status, 200);
-    assert!(head.contains(&format!(
-        "Set-Cookie: rt={token}; Path=/; HttpOnly; SameSite=Lax"
-    )));
+    assert!(
+        !head.contains("Set-Cookie"),
+        "it would go to every port here"
+    );
     assert!(head.contains("X-Frame-Options: DENY") && head.contains("Cache-Control: no-store"));
     assert!(head.contains("Referrer-Policy: no-referrer"));
     assert!(!body.contains(token), "the page does not show it");
@@ -189,7 +190,7 @@ fn only_the_link_lets_anybody_in() {
 }
 
 #[test]
-fn an_address_that_keeps_guessing_has_to_wait() {
+fn an_address_that_keeps_guessing_has_to_wait_but_not_with_the_right_link() {
     let up = Up::new();
     let guess = |from: &str, token: &str| {
         let request = http::request(&format!("GET /r/{token}/pair HTTP/1.1\r\nHost: h"), from);
@@ -202,11 +203,8 @@ fn an_address_that_keeps_guessing_has_to_wait() {
         assert_eq!(guess(PHONE, "abcdefghijkmnp"), 404);
     }
     assert_eq!(guess(PHONE, "abcdefghijkmnp"), 429);
-    assert_eq!(
-        guess(PHONE, &up.token),
-        429,
-        "nor is a right guess told then"
-    );
+    assert_eq!(guess(PHONE, &up.token), 200, "the link itself always works");
+    assert_eq!(guess(PHONE, "abcdefghijkmnp"), 429);
     assert_eq!(guess("192.168.77.10", &up.token), 200);
 }
 
@@ -625,4 +623,82 @@ fn a_copy_an_agent_drives_opens_no_door_to_the_network() {
         assert!(!(13640..=13659).contains(&state["port"].as_u64().unwrap()));
         assert_eq!(state["announced"], false);
     });
+}
+
+/// What the dialog says of "Forget" and "New link": all phones have one
+/// link, and a phone on the list may fetch the next.
+#[test]
+fn a_phone_is_shut_out_by_a_new_link_that_forgets() {
+    let up = Up::new();
+    let hubid = lock(&up.hub.0.settings).hubid.clone();
+    let paired = || {
+        let phone = Phone::new();
+        let mut settings = lock(&up.hub.0.settings);
+        settings.known.remember(&phone.key, Some("guest"), now());
+        phone
+    };
+    // Whether it gets the link of today without being asked about.
+    let comes_back = |phone: Phone| {
+        let (_, q) = up.discover("pair/challenge", PHONE, "", &json!({}));
+        let (nonce, hub_key) = (q["nonce"].as_str().unwrap(), q["hub_key"].as_str().unwrap());
+        let key = phone.key.clone();
+        let proof = phone.proof(nonce, hub_key, SECRET, &hubid);
+        let ask = json!({
+            "device": "x", "secret": SECRET,
+            "known": { "key": key, "nonce": nonce, "proof": proof },
+        });
+        up.discover("pair", PHONE, "", &ask).1["auto"] == true
+    };
+    let phone = paired();
+    up.hub.new_link(false).unwrap();
+    assert!(comes_back(phone), "it is still on the list");
+
+    let link = lock(&up.hub.0.settings).token.clone();
+    let summary = || up.ask("GET", &format!("/r/{link}/summary"), "", "").0;
+    let phone = paired();
+    up.hub.forget(Some(&phone.key)).unwrap();
+    assert_eq!(summary(), 200, "forgotten, it still has the link");
+    assert!(!comes_back(phone));
+
+    let phone = paired();
+    up.hub.new_link(true).unwrap();
+    assert_eq!(summary(), 404);
+    assert!(!comes_back(phone));
+}
+
+#[test]
+fn strangers_do_not_stop_a_paired_phone_from_coming_back() {
+    let up = Up::new();
+    let hubid = lock(&up.hub.0.settings).hubid.clone();
+    let phone = Phone::new();
+    let key = phone.key.clone();
+    lock(&up.hub.0.settings)
+        .known
+        .remember(&key, Some("mine"), now());
+    let (_, q) = up.discover("pair/challenge", PHONE, "", &json!({}));
+    for n in 0..40 {
+        let stranger = format!("192.168.77.{}", 60 + n % 4);
+        up.discover("pair/challenge", &stranger, "", &json!({}));
+        let ask = json!({ "device": "s", "secret": SECRET });
+        up.discover("pair", &stranger, "", &ask);
+    }
+    let (nonce, hub_key) = (q["nonce"].as_str().unwrap(), q["hub_key"].as_str().unwrap());
+    let proof = phone.proof(nonce, hub_key, SECRET, &hubid);
+    let ask = json!({
+        "device": "x", "secret": SECRET,
+        "known": { "key": key, "nonce": nonce, "proof": proof },
+    });
+    let (status, asked) = up.discover("pair", PHONE, "", &ask);
+    assert_eq!((status, &asked["auto"]), (202, &json!(true)));
+}
+
+#[test]
+fn a_hub_that_is_only_looked_at_writes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(config(folder.path())).unwrap();
+    let file = folder.path().join("settings.json");
+    assert_eq!(hub.state()["open"], false);
+    assert!(!file.exists());
+    hub.turn(true).unwrap();
+    assert!(file.exists());
 }

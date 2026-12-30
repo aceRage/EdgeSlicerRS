@@ -52,7 +52,8 @@ fn event(now: &Seen, kind: &str, severity: &str, title: String, text: String, jo
     })
 }
 
-fn clip(text: &str, most: usize) -> &str {
+/// `text`, not longer than `most` bytes.
+pub(crate) fn clip(text: &str, most: usize) -> &str {
     &text[..text.floor_char_boundary(most)]
 }
 

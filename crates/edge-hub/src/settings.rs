@@ -39,6 +39,9 @@ pub struct Settings {
     key: Vec<u8>,
     pub public_key: String,
     pub hubid: String,
+    /// What the ids that hide a printer's own are made with
+    /// (`crate::printers::Hide`); it stays, so the ids do.
+    pub ids: String,
     /// The name it goes by; empty for the one made of the computer's.
     pub name: String,
     /// "Allow pairing requests from phones on this network".
@@ -134,6 +137,10 @@ impl Settings {
                 Some(instance) => instance,
                 None => hex(&random::<16>()?),
             },
+            ids: match Some(text("ids")).filter(|t| t.len() == 64 && unhex(t).is_some()) {
+                Some(ids) => ids,
+                None => hex(&random::<32>()?),
+            },
             public_key: hex(public),
             hubid: hex(&sum.as_ref()[..8]),
             key,
@@ -144,7 +151,9 @@ impl Settings {
             port: read["port"].as_u64().and_then(|port| port.try_into().ok()),
             file,
         };
-        if made.kept() != read {
+        // Looked at, a hub leaves nothing behind: the first is written when
+        // it is turned on.
+        if !read.is_null() && made.kept() != read {
             made.save()?;
         }
         Ok(made)
@@ -158,6 +167,7 @@ impl Settings {
             "old_tokens": self.old_tokens,
             "hub_instance": self.instance,
             "key": hex(&self.key),
+            "ids": self.ids,
             "name": self.name,
             "lan_pairing": self.lan_pairing,
             "reconnect_known": self.reconnect_known,
@@ -207,6 +217,8 @@ mod tests {
         assert!(is_token(&first.token) && first.token.len() == TOKEN);
         assert_eq!((first.hubid.len(), first.instance.len()), (16, 32));
         assert_eq!(first.token_version, 1);
+        assert!(!folder.path().join("settings.json").exists());
+        first.save().unwrap();
         let again = Settings::open(folder.path()).unwrap();
         assert_eq!(
             (&again.token, &again.instance, &again.hubid),
@@ -220,6 +232,7 @@ mod tests {
         assert_ne!(again.token, before);
         assert_eq!((again.token_version, again.old_tokens.len()), (6, 3));
         assert_eq!(again.instance, first.instance);
+        assert_eq!((again.ids.len(), &again.ids), (64, &first.ids));
         assert_eq!(again.shown_name("shed"), "EdgeSlicer on shed");
     }
 
@@ -237,7 +250,7 @@ mod tests {
     fn only_its_owner_may_read_it() {
         use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
-        Settings::open(folder.path()).unwrap();
+        Settings::open(folder.path()).unwrap().save().unwrap();
         let file = folder.path().join("settings.json");
         let mode = std::fs::metadata(file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
