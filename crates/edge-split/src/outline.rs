@@ -48,7 +48,7 @@ pub(crate) fn area(regions: &[ExPolygon]) -> f64 {
 }
 
 /// The box round some regions, in mm.
-pub(crate) fn extents(regions: &[ExPolygon]) -> Option<[[f64; 2]; 2]> {
+pub fn extents(regions: &[ExPolygon]) -> Option<[[f64; 2]; 2]> {
     regions
         .iter()
         .filter_map(ExPolygon::extents)

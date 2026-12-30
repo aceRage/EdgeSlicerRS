@@ -176,6 +176,7 @@ pub use edge_mesh::covering::Covering;
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify, touching};
 pub use edge_slice::layering::EditAction;
+pub use edge_split as split;
 pub use edge_support::Hanging;
 /// Making what stands beside an object geometry of the model
 /// ([`Model::bake`]): how, and what comes of it.
@@ -216,9 +217,10 @@ pub use model::{
     ImageObject, ImageObjectPart, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look,
     MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS,
     Neighbours, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings,
-    PlateStamp, Prepared, Reach, Reloaded, Remade, Saved, Saving, Shape, Side, SnapHeld, Sprayed,
-    Standing, Stands, SurfaceUnder, connector_mesh, mix_step, open_edges, own_settings,
-    primitive_size, project_settings,
+    PlateStamp, Prepared, Reach, Reloaded, Remade, Saved, Saving, Shape, Side, SnapHeld,
+    SplitArranged, SplitDone, SplitPart, SplitWatch, Sprayed, Standing, Stands, SurfaceUnder,
+    connector_mesh, mix_step, open_edges, own_settings, primitive_size, printer_volume,
+    project_settings, split_plan,
 };
 pub use model::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,

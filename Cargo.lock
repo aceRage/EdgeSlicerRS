@@ -880,6 +880,7 @@ dependencies = [
  "edge-perimeter",
  "edge-sculpt",
  "edge-slice",
+ "edge-split",
  "edge-step",
  "edge-support",
  "edge-svg",

@@ -32,6 +32,7 @@ pub use dowels::{
 pub use labels::{
     Label, LabelOptions, LabelStyle, label_mesh, label_pattern_shapes, label_text_shapes,
 };
+pub use outline::extents;
 pub use pieces::{Mate, Piece, nudged_off};
 pub use plan::{
     CONTACT_HEIGHT, Error, Face, LARGEST_GRID, LEAST_CONTACT_AREA, Layout, Options, Part,
