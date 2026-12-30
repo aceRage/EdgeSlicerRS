@@ -307,6 +307,8 @@
         if (spool) cell.append(spool);
         const height = this.heightMark(row, ids, label);
         if (height) cell.append(height);
+        const view = this.viewMark(`object ${row.object.id}`, label);
+        if (view) cell.append(view);
       }
       const node = el('div', { className: `obj-row${row.child ? ' child' : ''}${printable ? '' : ' off'}` }, cell, eye);
       node.setAttribute('role', 'treeitem');
@@ -372,6 +374,22 @@
     // or a modifier its filament, "default" being its object's. A click
     // selects it as it is in the copies the row is under; its menu is the
     // part menu.
+    // How an object or a part is seen, where not as ever: a click goes on
+    // to the next of the three (GUI_ObjectList.cpp `toggle_visibility`).
+    viewMark(key, label) {
+      const { stage } = GL.edit;
+      const view = stage.mine().views.get(key);
+      if (!view) return null;
+      const said = view === 'ghost' ? t('Ghost') : t('Hidden');
+      const mark = this.host.el('button', { type: 'button', className: 'obj-view', textContent: said, title: t('Per-object view mode in the Prepare view') });
+      mark.setAttribute('aria-label', `${t('Visibility')}: ${label}, ${said}`);
+      mark.addEventListener('click', (event) => {
+        event.stopPropagation();
+        stage.setView([key], view === 'ghost' ? 'hidden' : 'normal');
+      });
+      return mark;
+    },
+
     partRow(row, ids, swatch) {
       const { el } = this.host;
       const { part } = row;
@@ -383,7 +401,10 @@
       if (warn) name.prepend(warn);
       const badge = window.SupportGroups.badge(part);
       if (badge) name.append(badge);
-      const node = el('div', { className: `obj-row child part${part.kind === 'part' ? '' : ' helper'}` }, this.named(name, part.settings, { object: row.object.id, part: part.id }), el('span'));
+      const cell = this.named(name, part.settings, { object: row.object.id, part: part.id });
+      const view = this.viewMark(`part ${part.id}`, label);
+      if (view) cell.append(view);
+      const node = el('div', { className: `obj-row child part${part.kind === 'part' ? '' : ' helper'}` }, cell, el('span'));
       name.addEventListener('click', (event) => this.pick(node, event));
       name.addEventListener('dblclick', () => this.renamePart(row.object.id, part.id));
       name.addEventListener('keydown', (event) => { if (event.key === 'F2') { event.preventDefault(); this.renamePart(row.object.id, part.id); } });

@@ -312,7 +312,7 @@ Export the STL as (a full path)
 Path of the folder to export the STL files to
 Path of the configs to import
 Saved ${answer.path} (${answer.triangles} triangles).
-Saved ${answer.files.length} STL files in ${dir}.
+Saved ${answer.files.length} STL ${answer.files.length === 1 ? 'file' : 'files'} in ${dir}.
 The object is open where it was cut: %d of the cut's outlines could not be closed.
 Send to Bambu Connect is for a Bambu Lab printer.
 In a browser no other application is opened. The file was written to %1%; in the app's window Bambu Connect is opened with:

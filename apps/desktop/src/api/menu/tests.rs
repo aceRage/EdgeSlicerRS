@@ -506,6 +506,83 @@ fn a_project_opened_or_saved_is_the_latest_recent_one_and_kept() {
 }
 
 #[test]
+fn a_selection_or_one_part_exports_as_an_stl_named_by_the_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_in(dir.path());
+    ask(
+        &session,
+        "project_open",
+        json!({ "path": reference(THREE_PLATES) }),
+    );
+    let (copies, name, part) = {
+        let state = super::lock(&session.state);
+        let model = &state.projects[0].file.as_ref().unwrap().model;
+        let copies: Vec<u64> = (model.objects().iter())
+            .map(|object| object.copies()[0].id())
+            .collect();
+        let object = &model.objects()[0];
+        let part = object.shape().part_ids()[0];
+        (copies, edge_engine::export::file_stem(object.name()), part)
+    };
+    assert!(copies.len() > 1);
+    let one = json!([copies[0]]);
+    // The first object names its file too (the reference: `obj_idx > 0`).
+    let offered = ask(
+        &session,
+        "export_stl",
+        json!({ "copies": one, "suggest": true }),
+    );
+    let offered = offered["suggested"].as_str().unwrap().to_owned();
+    assert!(offered.ends_with(&format!("{name}.stl")), "{offered}");
+    let several = ask(
+        &session,
+        "export_stl",
+        json!({ "copies": copies, "suggest": true }),
+    );
+    assert!(
+        several["suggested"]
+            .as_str()
+            .unwrap()
+            .ends_with("mcbrim_test.stl")
+    );
+    let count = |args: Value| {
+        ask(&session, "export_stl", args)["triangles"]
+            .as_u64()
+            .unwrap()
+    };
+    let at = |name: &str| dir.path().join(name);
+    let all = count(json!({ "path": at("all.stl") }));
+    let whole = count(json!({ "path": at("one.stl"), "copies": one }));
+    let piece = count(json!({ "path": at("part.stl"), "copies": one, "part": part }));
+    assert!(0 < piece && piece <= whole && whole < all);
+    // A file for each object of the selection.
+    let out = at("each");
+    std::fs::create_dir(&out).unwrap();
+    let each = ask(
+        &session,
+        "export_stls",
+        json!({ "dir": out, "copies": [copies[0], copies[1]] }),
+    );
+    assert_eq!(each["files"].as_array().unwrap().len(), 2);
+    for (args, said) in [
+        (json!({ "copies": [987_654] }), "there is no such copy"),
+        (
+            json!({ "copies": [copies[0], copies[1]], "part": part }),
+            "a part is of one copy",
+        ),
+        (
+            json!({ "copies": one, "part": 987_654 }),
+            "there is no such part",
+        ),
+    ] {
+        let mut args = args;
+        args["path"] = json!(at("no.stl"));
+        assert_eq!(session.call("export_stl", &args).unwrap_err(), said);
+    }
+    assert!(!at("no.stl").exists());
+}
+
+#[test]
 fn objects_export_as_one_stl_or_one_for_each_and_nothing_is_written_over() {
     let dir = tempfile::tempdir().unwrap();
     let session = session_in(dir.path());

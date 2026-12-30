@@ -1051,6 +1051,60 @@ fn objects_with_empty_layers_are_named() {
 }
 
 #[test]
+fn a_box_is_scaled_to_the_build_volume_and_what_was_asked_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("box.stl"),
+        &[([0.0; 3], [30.0, 20.0, 10.0])],
+    );
+    let kept = dir.path().join("data");
+    let session = Arc::new(Session::with_settings(None, Some(kept.clone())));
+    stl_project(&session, &path);
+    let copy = ask(&session, "scene", json!({}))["placings"][0]["id"].clone();
+    let size = |session: &Arc<Session>| {
+        let scene = ask(session, "scene", json!({}));
+        let reach = &scene["placings"][0]["box"];
+        let (low, high) = (numbers(&reach[0]), numbers(&reach[1]));
+        [0, 1, 2].map(|axis| high[axis] - low[axis])
+    };
+    let window = |values: Value| {
+        ask(
+            &session,
+            "scale_to_volume",
+            json!({ "copies": [copy], "values": values }),
+        )
+    };
+    let first = window(json!({}));
+    assert_eq!(first["values"]["uniform"], true);
+    assert_eq!(first["warning"], Value::Null);
+    assert_eq!(first["fits"], true);
+
+    // As large as it goes in its own shape, and one step to take back.
+    let before = size(&session);
+    edit(
+        &session,
+        json!({ "op": "scale_to_volume", "copies": [copy], "values": { "edge": 20.0 } }),
+    );
+    let after = size(&session);
+    assert!(after[0] > before[0] * 2.0, "{before:?} {after:?}");
+    for axis in 1..3 {
+        let (here, there) = (after[axis] / after[0], before[axis] / before[0]);
+        assert!((here - there).abs() < 1e-3, "{before:?} {after:?}");
+    }
+    ask(&session, "undo", json!({}));
+    let back = size(&session);
+    assert!((0..3).all(|axis| (back[axis] - before[axis]).abs() < 1e-3));
+
+    // What was asked last is there again, also in the next run.
+    assert_eq!(window(json!({}))["values"]["edge"], 20.0);
+    let next = Arc::new(Session::with_settings(None, Some(kept)));
+    stl_project(&next, &path);
+    let copy = ask(&next, "scene", json!({}))["placings"][0]["id"].clone();
+    let again = ask(&next, "scale_to_volume", json!({ "copies": [copy] }));
+    assert_eq!(again["values"]["edge"], 20.0);
+}
+
+#[test]
 fn a_box_is_laid_on_a_face_and_slices_as_it_then_lies() {
     let dir = tempfile::tempdir().unwrap();
     let path = boxes(

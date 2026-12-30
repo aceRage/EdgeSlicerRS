@@ -1822,18 +1822,26 @@ impl Session {
     /// `{ exists: true, path }`. Answers `{ path, bytes, triangles, uncut }`.
     /// With `suggest: true` only `{ suggested }`, the name the dialog
     /// offers (the project's, as `get_export_file` names it).
+    ///
+    /// `copies` keeps to the copies selected ("Export as one STL..." of
+    /// the object menu), named by the object where they are of one; with
+    /// `part` as well, to that part as it stands in the one copy ("Export
+    /// part as STL...", Plater.cpp `export_stl_part`).
     fn export_stl(&self, args: &Value) -> Result<Value, String> {
         let (model, name) = self.export_model(args)?;
+        let picked = Picked::of(&model, args)?;
         if args
             .get("suggest")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            let stem = model
-                .path()
-                .and_then(Path::file_stem)
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or(name);
+            let stem = picked.name(&model).unwrap_or_else(|| {
+                model
+                    .path()
+                    .and_then(Path::file_stem)
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or(name)
+            });
             let file = format!("{stem}.stl");
             let suggested = match model
                 .path()
@@ -1861,7 +1869,7 @@ impl Session {
         if path.exists() && !replace {
             return Ok(json!({ "exists": true, "path": shown(&path) }));
         }
-        let exported = edge_engine::export::model_mesh(&model);
+        let exported = picked.mesh(&model)?;
         let bytes = edge_engine::export::stl_binary(&exported.mesh);
         write_whole(&path, &bytes)?;
         Ok(json!({
@@ -1875,9 +1883,12 @@ impl Session {
     /// "Export all objects as STLs...": one file for each object, all its
     /// copies in it, in the folder `dir`, named by the object; a name
     /// taken gets "(1)", "(2)" (Plater.cpp `get_save_file`), so nothing
-    /// is written over. Answers `{ files: [path], uncut }`.
+    /// is written over. Answers `{ files: [path], uncut }`. `copies` keeps
+    /// to those selected, a file for each object they are of ("Export as
+    /// STLs..." of the object menu).
     fn export_stls(&self, args: &Value) -> Result<Value, String> {
         let (model, _) = self.export_model(args)?;
+        let picked = Picked::of(&model, args)?;
         let dir = PathBuf::from(super::needed(args, "dir")?.trim());
         if !dir.is_dir() {
             return Err(format!("{}: there is no such folder", dir.display()));
@@ -1885,7 +1896,20 @@ impl Session {
         let mut files = Vec::new();
         let mut uncut = Vec::new();
         for object in model.objects() {
-            let exported = edge_engine::export::object_mesh(object);
+            let exported = match &picked {
+                Picked::Copies(copies) => {
+                    let own: Vec<u64> = (object.copies().iter())
+                        .map(|copy| copy.id())
+                        .filter(|id| copies.contains(id))
+                        .collect();
+                    if own.is_empty() {
+                        continue;
+                    }
+                    edge_engine::export::selected_mesh(&model, &own)
+                }
+                Picked::Part { .. } => return Err("one part is one file".into()),
+                Picked::All => edge_engine::export::object_mesh(object),
+            };
             let stem = edge_engine::export::file_stem(object.name());
             let mut path = dir.join(format!("{stem}.stl"));
             let mut n = 1;
@@ -1898,6 +1922,86 @@ impl Session {
             uncut.extend(exported.uncut);
         }
         Ok(json!({ "files": files, "uncut": uncut }))
+    }
+}
+
+/// What of the model an STL is asked of.
+enum Picked {
+    All,
+    Copies(Vec<u64>),
+    Part { copy: u64, part: u64 },
+}
+
+impl Picked {
+    fn of(model: &edge_engine::Model, args: &Value) -> Result<Self, String> {
+        if args.get("copies").is_none() {
+            return Ok(Self::All);
+        }
+        let copies = super::edit::ids(args, "copies")?;
+        let known =
+            |id: &u64| (model.objects().iter()).any(|o| o.copies().iter().any(|c| c.id() == *id));
+        if !copies.iter().all(known) {
+            return Err("there is no such copy".into());
+        }
+        match (args.get("part").and_then(Value::as_u64), &copies[..]) {
+            (Some(part), [copy]) => Ok(Self::Part { copy: *copy, part }),
+            (Some(_), _) => Err("a part is of one copy".into()),
+            (None, _) => Ok(Self::Copies(copies)),
+        }
+    }
+
+    fn object<'a>(
+        model: &'a edge_engine::Model,
+        copy: u64,
+    ) -> Option<&'a edge_engine::ModelObject> {
+        (model.objects().iter()).find(|object| object.copies().iter().any(|held| held.id() == copy))
+    }
+
+    /// The name offered for the file: the object's, "object - part" for a
+    /// part (either alone where the other has none); none, the project's,
+    /// for several objects.
+    fn name(&self, model: &edge_engine::Model) -> Option<String> {
+        use edge_engine::export::file_stem;
+        match self {
+            Self::All => None,
+            Self::Copies(copies) => {
+                let object = Self::object(model, *copies.first()?)?;
+                let one =
+                    (copies.iter()).all(|id| object.copies().iter().any(|held| held.id() == *id));
+                one.then(|| file_stem(object.name()))
+            }
+            Self::Part { copy, part } => {
+                let object = Self::object(model, *copy)?;
+                let shape = object.shape();
+                let at = shape.part_ids().iter().position(|id| id == part)?;
+                let part = shape.parts().get(at)?;
+                let names: Vec<String> = [object.name(), part.name.as_deref().unwrap_or_default()]
+                    .into_iter()
+                    .filter(|name| !name.trim().is_empty())
+                    .map(file_stem)
+                    .collect();
+                Some(if names.is_empty() {
+                    "part".into()
+                } else {
+                    names.join(" - ")
+                })
+            }
+        }
+    }
+
+    fn mesh(&self, model: &edge_engine::Model) -> Result<edge_engine::export::Exported, String> {
+        use edge_engine::export;
+        match self {
+            Self::All => Ok(export::model_mesh(model)),
+            Self::Copies(copies) => Ok(export::selected_mesh(model, copies)),
+            Self::Part { copy, part } => Self::object(model, *copy)
+                .and_then(|object| export::part_mesh(object, *copy, *part))
+                .map(|mesh| export::Exported {
+                    mesh,
+                    uncut: Vec::new(),
+                })
+                .ok_or_else(|| "there is no such part".into()),
+        }
     }
 }
 

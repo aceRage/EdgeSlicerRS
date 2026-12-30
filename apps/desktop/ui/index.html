@@ -833,6 +833,24 @@
   </form>
 </dialog>
 
+<!-- "Scale to build volume" (laying-out.js). -->
+<dialog id="volume-dialog" aria-labelledby="volume-title">
+  <form id="volume-form" method="dialog">
+    <h2 id="volume-title">Scale to build volume</h2>
+    <div class="fill-fields">
+      <label class="fill-row" title="Uniform keeps the object's proportions: it is scaled by the single largest factor that still fits every axis inside the volume. Non-uniform scales each axis on its own so the object's bounding box fills the volume exactly - the proportions change, and a part that is rotated off the bed axes is sheared rather than rotated to fit, because the scale is applied in the bed's own frame."><span>Scale mode</span><select id="volume-mode"><option value="uniform">Uniform</option><option value="nonuniform">Non-uniform</option></select></label>
+      <label class="fill-row" title="Keep the scaled object at least this far from every bed edge. Taken off both sides of X and Y, so the usable width shrinks by twice this value."><span>Gap from bed edges</span><span class="unit"><input type="text" id="volume-edge" inputmode="decimal" autocomplete="off" spellcheck="false"> mm</span></label>
+      <label class="fill-row" title="Keep the top of the scaled object at least this far below the printer's maximum height. The object always sits on the bed, so this is taken off the top only."><span>Gap below maximum height</span><span class="unit"><input type="text" id="volume-top" inputmode="decimal" autocomplete="off" spellcheck="false"> mm</span></label>
+      <label class="tick" title="On, the scaled object is moved to the middle of the bed. Off, it keeps where it is and is only nudged the minimum needed to bring it back inside the bed edges. Either way it is dropped onto the bed."><input type="checkbox" id="volume-centre"><span>Centre on the bed</span></label>
+    </div>
+    <p class="warned" id="volume-warning" aria-live="polite" hidden></p>
+    <div class="row end">
+      <button type="submit" class="primary" id="volume-ok">Scale</button>
+      <button type="button" id="volume-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="confirm">
   <form method="dialog">
     <h2 id="confirm-title"></h2>

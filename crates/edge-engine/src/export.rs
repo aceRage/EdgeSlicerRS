@@ -48,11 +48,17 @@ pub struct Exported {
 
 /// One object, every copy of it, as one mesh.
 pub fn object_mesh(object: &ModelObject) -> Exported {
+    copies_mesh(object, |_| true)
+}
+
+/// The copies of an object that `wanted` says, by their ids, as one mesh.
+fn copies_mesh(object: &ModelObject, wanted: impl Fn(u64) -> bool) -> Exported {
     let parts = object.shape().parts();
+    let copies = || object.copies().iter().filter(|copy| wanted(copy.id()));
     let negative = parts.iter().any(|part| part.kind == PartKind::Negative);
     if negative && let Ok(solid) = cut(object) {
         let mut mesh = Mesh::default();
-        for copy in object.copies() {
+        for copy in copies() {
             mesh.append(&solid, &copy.world());
         }
         return Exported {
@@ -61,7 +67,7 @@ pub fn object_mesh(object: &ModelObject) -> Exported {
         };
     }
     let mut mesh = Mesh::default();
-    for copy in object.copies() {
+    for copy in copies() {
         for part in parts {
             if part.kind == PartKind::Normal {
                 mesh.append(&part.mesh, &part.transform.then(&copy.world()));
@@ -111,6 +117,40 @@ pub fn model_mesh(model: &Model) -> Exported {
         all.uncut.extend(one.uncut);
     }
     all
+}
+
+/// The copies selected as one mesh, where they stand (Plater.cpp
+/// `export_stl` with `selection_only`), in the model's order. **Differs**:
+/// the reference moves the file of a lone copy by the object's
+/// `origin_translation`, which puts it neither where it stands nor where
+/// its own file had it; here one is where it stands, as several are.
+pub fn selected_mesh(model: &Model, copies: &[u64]) -> Exported {
+    let mut all = Exported::default();
+    for object in model.objects() {
+        if !object
+            .copies()
+            .iter()
+            .any(|copy| copies.contains(&copy.id()))
+        {
+            continue;
+        }
+        let one = copies_mesh(object, |id| copies.contains(&id));
+        all.mesh.append(&one.mesh, &edge_mesh::Transform::IDENTITY);
+        all.uncut.extend(one.uncut);
+    }
+    all
+}
+
+/// One part of an object, of any kind, as it stands in one of its copies
+/// (Plater.cpp `export_stl_part`); none where there is no such part.
+pub fn part_mesh(object: &ModelObject, copy: u64, part: u64) -> Option<Mesh> {
+    let copy = object.copies().iter().find(|held| held.id() == copy)?;
+    let shape = object.shape();
+    let at = shape.part_ids().iter().position(|id| *id == part)?;
+    let part = shape.parts().get(at)?;
+    let mut mesh = Mesh::default();
+    mesh.append(&part.mesh, &part.transform.then(&copy.world()));
+    Some(mesh)
 }
 
 /// A file name from an object's name: what no file system the app runs
@@ -188,6 +228,43 @@ mod tests {
         assert!((volume - (4000.0 - 90.0 - 80.0)).abs() < 1e-3, "{volume}");
         let one = object_mesh(&model.objects()[0]);
         assert_eq!(one.mesh.triangles.len(), exported.mesh.triangles.len());
+    }
+
+    #[test]
+    fn a_selection_is_its_copies_where_they_stand_and_a_part_is_alone() {
+        let (_dir, mut model) = block();
+        let first = model.objects()[0].copies()[0].id();
+        let second = model.clone_copies(None, &[first], None).unwrap()[0];
+        let (low, _) = model.objects()[0].shape().parts()[0].mesh.bounds().unwrap();
+        let hole = cube(
+            [low[0] + 5.0, low[1] + 5.0, low[2]],
+            [low[0] + 8.0, low[1] + 8.0, low[2] + 10.0],
+        );
+        add(&mut model, PartKind::Negative, hole);
+        let one = selected_mesh(&model, &[first]).mesh;
+        assert!((one.signed_volume() - (4000.0 - 90.0)).abs() < 1e-3);
+        let other = selected_mesh(&model, &[second]).mesh;
+        assert!((other.signed_volume() - 4000.0).abs() < 1e-3);
+        let both = selected_mesh(&model, &[second, first]).mesh;
+        assert_eq!(
+            both.vertices.len(),
+            one.vertices.len() + other.vertices.len()
+        );
+        assert_eq!(both.bounds(), model_mesh(&model).mesh.bounds());
+
+        // The negative part by itself, a solid 3 x 3 x 10.
+        let object = &model.objects()[0];
+        let part = object.shape().part_ids()[1];
+        let alone = part_mesh(object, first, part).unwrap();
+        assert!((alone.signed_volume() - 90.0).abs() < 1e-3);
+        let (from, _) = alone.bounds().unwrap();
+        let (whole, _) = one.bounds().unwrap();
+        assert!(
+            (from[0] - whole[0] - 5.0).abs() < 1e-4,
+            "{from:?} {whole:?}"
+        );
+        assert!(part_mesh(object, second, part).is_none());
+        assert!(part_mesh(object, first, part + 1000).is_none());
     }
 
     #[test]

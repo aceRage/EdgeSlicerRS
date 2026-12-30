@@ -106,8 +106,11 @@ mod reloaded;
 mod repainted;
 pub use repainted::mix_step;
 use repainted::{EXACT, MadeOf, repainted};
+#[path = "fit_volume.rs"]
+mod fit_volume;
 #[path = "sunk.rs"]
 mod sunk;
+pub use fit_volume::{BuildVolume, FitVolume, GAP_MOST};
 
 #[path = "edited.rs"]
 pub mod edited;

@@ -128,25 +128,27 @@ const Menu = (() => {
 
   // "Export all objects as one STL...": where, through the save dialog
   // (in a browser a typed path, asked about before a file is replaced).
-  async function exportStl() {
-    const { suggested } = await call('export_stl', { project: activeId(), suggest: true });
+  // `which`: the copies selected, or one part of one (the menus of what is
+  // selected); without it all objects.
+  async function exportStl(which = {}) {
+    const { suggested } = await call('export_stl', { project: activeId(), ...which, suggest: true });
     const path = await pick('stl', suggested);
     if (!path) return;
-    let answer = await call('export_stl', { project: activeId(), path, replace: Boolean(tauri) });
+    let answer = await call('export_stl', { project: activeId(), ...which, path, replace: Boolean(tauri) });
     if (answer.exists) {
       const sure = await confirmBox(t('Confirm Save As'), fmt(t('The file %s already exists\nDo you want to replace it?'), answer.path), t('Yes'), t('No'));
       if (!sure) return;
-      answer = await call('export_stl', { project: activeId(), path, replace: true });
+      answer = await call('export_stl', { project: activeId(), ...which, path, replace: true });
     }
     say(`Saved ${answer.path} (${answer.triangles} triangles).`);
     uncut(answer.uncut);
   }
 
-  async function exportStls() {
+  async function exportStls(which = {}) {
     const dir = await pick('stl_folder');
     if (!dir) return;
-    const answer = await call('export_stls', { project: activeId(), dir });
-    say(`Saved ${answer.files.length} STL files in ${dir}.`);
+    const answer = await call('export_stls', { project: activeId(), ...which, dir });
+    say(`Saved ${answer.files.length} STL ${answer.files.length === 1 ? 'file' : 'files'} in ${dir}.`);
     uncut(answer.uncut);
   }
 
@@ -413,8 +415,8 @@ const Menu = (() => {
         return go(() => edit.add());
       case 'import.configs': return go(() => presets('import'));
       case 'export.preset_bundle': return go(() => presets('export'));
-      case 'export.stl': return go(exportStl);
-      case 'export.stls': return go(exportStls);
+      case 'export.stl': return go(() => exportStl());
+      case 'export.stls': return go(() => exportStls());
       case 'export.gcode': return go(exportGcode);
       case 'export.plate_sliced': return go(() => exportSliced(false));
       case 'export.all_sliced': return go(() => exportSliced(true));
@@ -801,7 +803,7 @@ const Menu = (() => {
     return Prefs.show();
   }
 
-  return { refresh, run, pageState, exportSliced, get tree() { return tree; } };
+  return { refresh, run, pageState, exportSliced, exportStl, exportStls, get tree() { return tree; } };
 })();
 
 // The first menu, and again as the session changes (app.js `tick` calls

@@ -208,6 +208,10 @@
       // drawn meanwhile (`InstancesHider`, which shows the active instance
       // alone), and the copy is cut by the section it took over, if any.
       this.isolated = null;
+      // "Visibility": 'ghost' or 'hidden' by "object ID" or "part ID"
+      // (GLCanvas3D.hpp `m_object_view_modes`); what is not in it is drawn
+      // as ever. The stage gives the shown project's (stage.js `mine`).
+      this.views = new Map();
       // "Show Overhang": the angle automatic supports hold an object up
       // from, by its id; null where the highlight is off.
       this.overhangs = null;
@@ -505,14 +509,31 @@
     // `apart` each part by itself too where some are not printed.
     pieces(placing, apart = false) {
       const moving = this.moving;
-      const parts = this.data.objects[placing.object].part_list || [];
+      const object = this.data.objects[placing.object];
+      const parts = object.part_list || [];
       const moved = moving && moving.object === placing.object;
-      if (!moved && !(apart && parts.some((part) => part.kind !== 'part'))) return [{ matrix: placing.matrix, range: null, kind: 'part' }];
+      const viewed = this.viewed(object);
+      if (!moved && !viewed && !(apart && parts.some((part) => part.kind !== 'part'))) return [{ matrix: placing.matrix, range: null, kind: 'part', view: 'normal' }];
       return parts.map((part, at) => ({
         matrix: this.partMatrix(placing, at),
         range: part.triangles,
         kind: part.kind,
+        view: this.viewOf(object, part),
       }));
+    }
+
+    // How a part of an object is seen: its own mode before its object's
+    // (GLCanvas3D.cpp `apply_object_view_modes`). Not while a tool draws
+    // the objects its own way.
+    viewOf(object, part) {
+      if (!this.views.size || this.painting || this.cutting || this.isolated || this.replacing) return 'normal';
+      return (part && this.views.get(`part ${part.id}`)) || this.views.get(`object ${object.id}`) || 'normal';
+    }
+
+    // Whether anything of an object is not seen as ever, so that its parts
+    // are drawn and picked one by one.
+    viewed(object) {
+      return this.views.size > 0 && (this.views.has(`object ${object.id}`) || (object.part_list || []).some((part) => this.views.has(`part ${part.id}`)));
     }
 
     // Where part `at` of a copy is drawn: with the copy, unless it is
@@ -654,6 +675,7 @@
         }
         const slope = this.slopeOf(placing);
         for (const piece of this.pieces(placing, slope !== null || volume !== null)) {
+          if (piece.view !== 'normal') continue;
           r.drawMesh(mesh, frame, piece.matrix, {
             palette: this.palette,
             // A copy that is not to be printed is a shadow of itself.
@@ -681,7 +703,8 @@
     // "X-Ray": every object seen through, its surfaces told by how edge-on
     // they are (GLCanvas3D.cpp `_render_xray_volumes`). Drawn after the bed
     // and without a depth of its own, so that what lies behind shows.
-    drawXray(frame) {
+    // `ghosts`: only what "Visibility" has as "Ghost", drawn the same.
+    drawXray(frame, ghosts = false) {
       if (!this.data) return;
       const r = this.renderer;
       r.blend(true);
@@ -689,6 +712,7 @@
         const mesh = this.meshOf(placing.object);
         if (!mesh) continue;
         for (const piece of this.pieces(placing)) {
+          if (piece.view === 'hidden' || (ghosts && piece.view !== 'ghost')) continue;
           r.drawMesh(mesh, frame, piece.matrix, { palette: this.palette, tint: placing.printable ? [0, 0, 0, -1] : UNPRINTABLE, range: piece.range, xray: true });
         }
       }
@@ -870,7 +894,11 @@
       this.data.placings.forEach((placing, index) => {
         const mesh = this.meshOf(placing.object);
         if (this.isolated && placing.id !== this.isolated.copy) return;
-        if (mesh) this.renderer.drawFlat(mesh, M.multiply(matrix, placing.matrix), GL.Renderer.pickColour(index + 1));
+        if (!mesh) return;
+        // A click goes through what is a ghost or hidden.
+        for (const piece of this.viewed(this.data.objects[placing.object]) ? this.pieces(placing) : [{ matrix: placing.matrix, view: 'normal' }]) {
+          if (piece.view === 'normal') this.renderer.drawFlat(mesh, M.multiply(matrix, piece.matrix), GL.Renderer.pickColour(index + 1), undefined, piece.range || undefined);
+        }
       });
     }
 
@@ -892,7 +920,7 @@
       const hit = r.pick(x, y, frame.projection, (projection) => {
         const matrix = M.multiply(projection, frame.view);
         (this.data.objects[placing.object].part_list || []).forEach((part, at) => {
-          r.drawFlat(mesh, M.multiply(matrix, this.partMatrix(placing, at)), GL.Renderer.pickColour(at + 1), undefined, part.triangles);
+          if (this.viewOf(this.data.objects[placing.object], part) === 'normal') r.drawFlat(mesh, M.multiply(matrix, this.partMatrix(placing, at)), GL.Renderer.pickColour(at + 1), undefined, part.triangles);
         });
       });
       return hit ? hit - 1 : null;
