@@ -11,6 +11,7 @@
 //! No key is sent: the inbox wants none.
 
 pub mod loadout;
+pub mod preflight;
 
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -63,11 +64,15 @@ pub fn origin(typed: &str) -> Result<String, String> {
     if typed.trim().is_empty() {
         return Err(tr("Enter the printer's IP address or host name."));
     }
-    origin_of(typed).ok_or_else(|| {
+    let origin = origin_of(typed).ok_or_else(|| {
         tr(
             "This is not an address EdgeSlicer can send to. Enter the printer's IP address or host name, for example 192.168.1.50.",
         )
-    })
+    })?;
+    if loadout::is_cloud(&origin) {
+        return Err(loadout::cloud_said());
+    }
+    Ok(origin)
 }
 
 /// The name a file is sent under (`inbox_file_name`): no folder, none of the

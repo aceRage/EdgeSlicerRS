@@ -1089,6 +1089,21 @@
   </form>
 </dialog>
 
+<!-- "Check and print": a plate checked by multiACE and started from here (multiace-print.js). -->
+<dialog id="ace-print-dialog" class="host-dialog" aria-labelledby="ace-print-title">
+  <form method="dialog">
+    <h2 id="ace-print-title"></h2>
+    <p id="ace-print-what" class="quiet"></p>
+    <table class="send-map"><tbody id="ace-print-map"></tbody></table>
+    <p id="ace-print-status" class="quiet" role="status"></p>
+    <div class="row end">
+      <button type="button" id="ace-print-again">Check again</button>
+      <button type="button" id="ace-print-start" class="primary">Start the print…</button>
+      <button type="submit" value="cancel">Close</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- "Send G-code to printer host" (PrintHostDialogs.cpp `PrintHostSendDialog`, and the Centauri Carbon's options of `ElegooPrintHostSendDialog`). -->
 <dialog id="send-dialog" class="host-dialog" aria-labelledby="send-title">
   <form method="dialog" id="send-form">
@@ -1101,7 +1116,8 @@
     <div id="send-multiace" class="send-options" hidden>
       <p>The plate goes to the multiACE inbox on the printer. multiACE matches the filaments to the loaded spools and plans the swaps in its preflight; nothing prints until you start it there.</p>
       <label for="send-ace-address">Printer address</label>
-      <input id="send-ace-address" type="text" autocomplete="off" spellcheck="false">
+      <input id="send-ace-address" type="text" list="send-ace-addresses" autocomplete="off" spellcheck="false">
+      <datalist id="send-ace-addresses"></datalist>
       <p class="quiet">Only one file waits at a time; a new upload replaces it.</p>
       <p class="quiet">Snapmaker print dialog: no multiACE preflight, tools T0-T3 only.</p>
     </div>
@@ -1127,6 +1143,7 @@
     <p id="send-to" class="quiet"></p>
     <div class="row end">
       <button type="submit" value="multiace" id="send-ace" class="primary" hidden>Send to multiACE</button>
+      <button type="submit" value="multiace-print" id="send-ace-print" hidden title="multiACE says which spool each filament gets; you check it, then start the print from here.">Check and print…</button>
       <button type="button" id="send-snapmaker" hidden>Snapmaker print dialog</button>
       <button type="submit" value="upload" id="send-upload" class="primary">Upload</button>
       <button type="submit" value="print" id="send-print">Upload and Print</button>

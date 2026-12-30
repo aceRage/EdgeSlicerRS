@@ -144,6 +144,11 @@ pub struct Loadout {
     pub units: Vec<Unit>,
     /// [`HEADS`] of them.
     pub heads: Vec<Head>,
+    /// What the printer does ("idle", "printing", ..), lower case; empty where
+    /// it is not said.
+    pub printer: String,
+    /// It is changing or unloading filament.
+    pub swapping: bool,
     /// The heads fed by a unit in head mode; none: not said.
     wired: Option<Vec<i64>>,
     /// Where the answers say something that is not understood.
@@ -185,7 +190,7 @@ impl Loadout {
 }
 
 /// The tool of a changer's slot.
-fn tool_of(unit: Option<i64>, slot: Option<i64>) -> Option<usize> {
+pub fn tool_of(unit: Option<i64>, slot: Option<i64>) -> Option<usize> {
     let within = |value: Option<i64>, most: usize| {
         usize::try_from(value?).ok().filter(|value| *value < most)
     };
@@ -200,7 +205,7 @@ pub fn slot_of(tool: usize) -> Option<(usize, usize)> {
 
 /// The first of `keys` with text in it, on one line, 80 characters at most
 /// (whole ones: the reference cuts at 80 bytes, through a character too).
-fn text(value: &Value, keys: &[&str]) -> String {
+pub fn text(value: &Value, keys: &[&str]) -> String {
     (keys.iter())
         .filter_map(|key| value[*key].as_str())
         .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -222,7 +227,7 @@ fn whole(value: &Value) -> Option<i64> {
     }
 }
 
-fn number(value: &Value, keys: &[&str]) -> Option<i64> {
+pub fn number(value: &Value, keys: &[&str]) -> Option<i64> {
     keys.iter().find_map(|key| whole(&value[*key]))
 }
 
@@ -476,6 +481,10 @@ pub fn parse(live: &str, state: Option<&str>) -> Option<Loadout> {
         ..Loadout::default()
     };
     let state = state.unwrap_or_default();
+    out.printer = text(&state, &["printer_state"]).to_lowercase();
+    out.swapping = ["swap_in_progress", "unload_all_active"]
+        .iter()
+        .any(|key| state[*key] == true);
     let context = &live["head_ctx"];
     if !context.is_object() {
         out.odd.push("head_ctx".into());
@@ -653,11 +662,17 @@ pub fn is_cloud(origin: &str) -> bool {
         || host.contains(".iot.")
 }
 
+pub fn cloud_said() -> String {
+    tr(
+        "This is a cloud address, not the printer. multiACE is reached on the local network: enter the printer's own IP address.",
+    )
+}
+
 /// Why there is no loadout.
-struct Refusal {
-    said: String,
+pub struct Refusal {
+    pub said: String,
     /// Nobody answered; what was read before may still be so.
-    unreachable: bool,
+    pub unreachable: bool,
 }
 
 impl From<String> for Refusal {
@@ -671,7 +686,7 @@ impl From<String> for Refusal {
 
 /// The printer's multiACE at an address typed, or why it cannot be one, in
 /// the words of the reference's dialog (MultiAceSyncDialog.cpp `read`).
-fn reach(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<(String, Http), String> {
+pub fn reach(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<(String, Http), String> {
     if typed.trim().is_empty() {
         return Err(tr("Enter the printer's IP address or host name."));
     }
@@ -681,9 +696,7 @@ fn reach(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<(String, Http)
         )
     })?;
     if is_cloud(&origin) {
-        return Err(tr(
-            "This is a cloud address, not the printer. multiACE is reached on the local network: enter the printer's own IP address.",
-        ));
+        return Err(cloud_said());
     }
     let connection = Connection {
         print_host: origin.clone(),
@@ -695,7 +708,7 @@ fn reach(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<(String, Http)
 }
 
 /// The loadout (`read_loadout`), of any mode.
-fn ask(origin: &str, http: &Http) -> Result<Loadout, Refusal> {
+pub fn ask(origin: &str, http: &Http) -> Result<Loadout, Refusal> {
     let get = |path: &str| {
         (http.get(path)).map_err(|why| Refusal {
             said: MultiAce::unreachable_at(origin, &why),
