@@ -620,7 +620,11 @@ enum Recovery {
 ///
 /// A slab never takes a layer where another nozzle's lines lie in its area:
 /// there its bottom is raised over them, piece by piece, and what is too
-/// thin then goes to the slab above or below, or is left out.
+/// thin then goes to the slab above or below, or is left out. What the region
+/// has in the band under those lines is laid as slabs of its own. The
+/// reference leaves that out without a word, whole layers of a mix painted on
+/// where its filaments take turns: it has the band's lower layers covered by
+/// what is on its last one, whatever lies between.
 pub(crate) fn plan(
     heights: &[f64],
     outlines: &[&[ExPolygon]],
@@ -724,7 +728,41 @@ pub(crate) fn plan(
         let mut slabs: Vec<Slab> = Vec::new();
         // Where in `orphans` those of this band begin.
         let own_orphans = orphans.len();
-        for (top, area) in tops {
+        let mut tops = tops.into_iter();
+        let mut under = (band.bottom..band.top).rev();
+        loop {
+            let (top, area) = match tops.next() {
+                Some(own) => own,
+                None => {
+                    let Some(layer) = under.next() else {
+                        break;
+                    };
+                    let taken: Vec<ExPolygon> = (slabs.iter())
+                        .filter(|slab| (slab.bottom..=slab.top).contains(&layer))
+                        .map(|slab| &slab.area)
+                        .chain(
+                            (orphans[own_orphans..].iter())
+                                .filter(|orphan| (orphan.bottom..=orphan.top).contains(&layer))
+                                .map(|orphan| &orphan.area),
+                        )
+                        .flat_map(|area| area.iter().cloned())
+                        .collect();
+                    let left = edge_clip::difference(slices[layer], &taken)?;
+                    let over: Vec<ExPolygon> = (occupied[layer + 1..=band.top].iter())
+                        .flat_map(|others| others.iter().cloned())
+                        .collect();
+                    if left.is_empty() || over.is_empty() {
+                        continue;
+                    }
+                    let cut_off = printable_core(edge_clip::intersection(&left, &over)?, nozzle)?;
+                    if cut_off.is_empty() {
+                        continue;
+                    }
+                    // Up to its own outline, which a sloped wall has further out.
+                    let round = edge_clip::offset(&cut_off, scaled(nozzle), Join::MITER)?;
+                    (layer, edge_clip::intersection(&left, &round)?)
+                }
+            };
             let area = edge_clip::difference(&area, &occupied[top])?;
             if area.is_empty() {
                 continue;
@@ -1943,6 +1981,51 @@ mod tests {
         assert_eq!((first.slabs[0].bottom, first.slabs[0].top), (6, 6));
         assert!((laid - 5.0 * 20.0).abs() < 1e-3, "{laid}");
         assert!(plan.laid[0][5].as_ref().unwrap().slabs.is_empty());
+    }
+
+    #[test]
+    fn a_layer_cut_off_inside_a_band_is_laid_by_itself() {
+        // The two take turns, layer by layer: a band of three has one or two
+        // layers of the coarse region, with a fine one between them.
+        for first in [0, 1] {
+            let turn = |own: usize| -> Vec<Vec<ExPolygon>> {
+                (0..9)
+                    .map(|layer| match (layer + first) % 2 == own {
+                        true => block(0.0, 10.0),
+                        false => Vec::new(),
+                    })
+                    .collect()
+            };
+            let coarse = turn(0);
+            let (heights, whole) = ([0.12; 9], block(0.0, 10.0));
+            let fine = turn(1);
+            let outlines: Vec<&[ExPolygon]> = vec![&whole; 9];
+            let region = |nozzle: f64, size: usize, own: &'static str| Printed {
+                nozzle,
+                range: Range::of(nozzle),
+                size,
+                slices: match own {
+                    "coarse" => coarse.iter().map(Vec::as_slice).collect(),
+                    _ => fine.iter().map(Vec::as_slice).collect(),
+                },
+                bed: None,
+                bed_area: None,
+                stands: 0,
+                from_bed: None,
+            };
+            let regions = [region(0.6, 3, "coarse"), region(0.2, 1, "fine")];
+            let plan = plan(&heights, &outlines, &regions).unwrap();
+            let laid: Vec<usize> = (plan.laid[0].iter().flatten())
+                .flat_map(|own| &own.slabs)
+                .map(|slab| {
+                    assert_eq!(slab.bottom, slab.top);
+                    slab.top
+                })
+                .collect();
+            let own: Vec<usize> = (1..9).filter(|layer| !coarse[*layer].is_empty()).collect();
+            assert_eq!(laid, own);
+            assert!(plan.left_out.is_empty());
+        }
     }
 
     #[test]
