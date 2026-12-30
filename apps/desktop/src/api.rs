@@ -39,6 +39,7 @@ mod flushing;
 mod gcode_file;
 mod gcode_pictures;
 mod image_fill;
+mod image_objects;
 mod layout;
 mod masses;
 mod matching;
@@ -139,6 +140,8 @@ pub struct Session {
     fonts: Mutex<emboss::Fonts>,
     /// The SVG tool's last drawing.
     svg: svg::Last,
+    /// The picture "Image to object" has open.
+    image_objects: image_objects::Last,
     /// The features of the meshes "Measure" and "Assemble" looked at last.
     surfaces: measure::Known,
     /// The same for "Edit".
@@ -1386,6 +1389,7 @@ impl Session {
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
             svg: svg::Last::default(),
+            image_objects: image_objects::Last::default(),
             surfaces: measure::Known::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
@@ -1513,6 +1517,7 @@ impl Session {
             name if edit::BYTES.contains(&name) => self.edit_bytes(name, args),
             name if mesh::BYTES.contains(&name) => self.mesh_bytes(name, args),
             name if texture::BYTES.contains(&name) => self.texture_bytes(name, args),
+            name if image_objects::BYTES.contains(&name) => self.image_objects_bytes(args),
             name if sculpting::BYTES.contains(&name) => self.sculpt_bytes(name, args),
             other => Err(format!(
                 "there is no call named {other} that answers in bytes"
@@ -1813,6 +1818,7 @@ impl Session {
             name if sculpting::JSON.contains(&name) => self.sculpt_json(name, args),
             name if texture::JSON.contains(&name) => self.texture_json(name, args),
             name if image_fill::JSON.contains(&name) => self.image_fill_json(name, args),
+            name if image_objects::JSON.contains(&name) => self.image_objects_json(name, args),
             name if bake::JSON.contains(&name) => self.bake_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)

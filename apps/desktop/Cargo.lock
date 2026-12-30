@@ -1267,6 +1267,7 @@ dependencies = [
  "edge-extrusion",
  "edge-gcode",
  "edge-geom",
+ "edge-outline",
  "edge-text",
  "keyring-core",
  "md-5",

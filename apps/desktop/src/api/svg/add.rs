@@ -60,7 +60,7 @@ pub(super) fn is_piece(entry: Option<&str>) -> bool {
 
 /// The project's filament nearest a colour, counting from 1, and how far it
 /// is from it (`svg_split_nearest_filament`).
-fn nearest(colour: [u8; 3], filaments: &[String]) -> Option<(usize, f64)> {
+pub(in crate::api) fn nearest(colour: [u8; 3], filaments: &[String]) -> Option<(usize, f64)> {
     (filaments.iter().enumerate())
         .filter_map(|(at, held)| Some((at + 1, colour_distance(colour, read(held)?))))
         .min_by(|a, b| a.1.total_cmp(&b.1))

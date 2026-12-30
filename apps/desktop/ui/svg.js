@@ -83,6 +83,7 @@
         const how = this.asking(files.filter((file) => isSvg(file.name)).length);
         for (const file of files) {
           if (isModel(file.name)) { this.host.say(t('A browser does not tell where a dropped file is. Add it with Import instead.'), true); continue; }
+          if (window.ImageObject.isPicture(file.name)) { await window.ImageObject.dropped(() => window.ImageObject.read(file)); continue; }
           if (!isSvg(file.name)) { this.host.say(fmt(t('Filename has to end with ".svg" but you selected %1%'), file.name), true); continue; }
           // The session says no to a larger one (`SVG_MAX_FILE_BYTES`); it
           // is not read here to find out.
@@ -100,6 +101,7 @@
         const drawings = (paths || []).filter(isSvg);
         const how = this.asking(drawings.length);
         for (const path of drawings) await this.drop({ path }, position.x / scale, position.y / scale, how);
+        for (const path of (paths || []).filter(window.ImageObject.isPicture)) await window.ImageObject.dropped({ path });
         // The models after the drawings (`import_svg_files` comes first).
         const models = (paths || []).filter(isModel);
         if (models.length) await this.editor.takeFiles(models);

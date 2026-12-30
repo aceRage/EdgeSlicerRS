@@ -188,6 +188,7 @@
       if (GL.mesher) GL.mesher.init(host, this);
       if (GL.texter) GL.texter.init(host, this);
       if (GL.svger) GL.svger.init(host, this);
+      window.ImageObject.init(host, this);
       if (GL.measurer) GL.measurer.init(host, this);
       if (GL.shaper) GL.shaper.init(host, this);
       if (GL.sculptor) GL.sculptor.init(host, this);
@@ -953,6 +954,7 @@
       ];
       // An object of one drawing is edited as a whole.
       if (GL.svger && GL.svger.selected()) items.push([t('Edit SVG'), () => this.setTool('svg')]);
+      if (object && object.image_recipe && copies.length === 1) items.push([`${t('Edit image object')}...`, () => window.ImageObject.edit(object.id), { title: t('Change the settings this object was made with from its image') }]);
       if (copies.length === 1 && GL.objects) items.push([t('Rename'), () => GL.objects.rename(data.objects[copies[0].object].id)]);
       // "Edit cut..." and "Copy cut to...", for an object a cut kept
       // editable made (GUI_Factories.cpp `append_menu_item_edit_cut`,

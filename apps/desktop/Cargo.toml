@@ -19,6 +19,7 @@ edge-engine = { path = "../../crates/edge-engine" }
 edge-extrusion = { path = "../../crates/edge-extrusion" }
 edge-gcode = { path = "../../crates/edge-gcode" }
 edge-geom = { path = "../../crates/edge-geom" }
+edge-outline = { path = "../../crates/edge-outline" }
 edge-text = { path = "../../crates/edge-text" }
 # The clock here against UTC, for when a plate was sent (`print_history`).
 # Already in the tree through Tauri.
