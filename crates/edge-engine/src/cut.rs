@@ -7,10 +7,9 @@
 //!
 //! - a printed part is cut ([`edge_mesh::cut`]); each piece keeps its name
 //!   (with `_A` above and `_B` under for "Cut to parts"), its filament and
-//!   its settings, and what was painted on it where the piece is the
-//!   triangle it was; a piece of a triangle that was painted takes the
-//!   paint at its middle, the cap none (the fork carries paint over a cut:
-//!   `KeepPaint`, CutUtils.cpp `Cut::finalize`);
+//!   its settings, and what was painted and sprayed on it
+//!   ([`super::repainted`]), the cap none (the fork carries paint over a
+//!   cut: `KeepPaint`, CutUtils.cpp `Cut::finalize`);
 //! - a modifier, a negative part, a support blocker or enforcer is not
 //!   cut: it goes whole to each side it reaches into (by the box round it),
 //!   and is left out of a side whose printed material it does not reach
@@ -41,13 +40,20 @@ use edge_3mf::{
     CutConnectorInfo, CutId, CutRecipe, ObjectKept, PaintKind, Part, PartKept, PartKind,
     RecipeConnector, RecipeGroove, RecipeKind,
 };
+use edge_config::mixed::Mixed;
 use edge_mesh::{
     Transform,
     cut::{self, Half},
     selector::code,
 };
 
-use super::{Bed, Model, ModelCopy, ModelObject, Shape, fresh, refused};
+use super::{
+    Bed, Model, ModelCopy, ModelObject, Shape,
+    edited::{DEEPEST, paint_of, pieces},
+    fresh, refused,
+    repainted::{EXACT, MadeOf, bare, repainted, repainted_by},
+    textured::Painted,
+};
 use crate::Failure;
 
 /// Which side a cut's thickness is taken from (the reference's
@@ -472,6 +478,9 @@ pub struct CutEdit {
     /// Whether fewer halves were left than the cut made: cutting again
     /// makes them all.
     pub missing: bool,
+    /// Whether the halves were painted and none of it is where the object
+    /// was: a part was moved in its half.
+    pub unpainted: bool,
 }
 
 /// The pieces a cut makes: each half's parts split into the shells that
@@ -784,8 +793,12 @@ impl Model {
         let mut lower: Vec<Part> = Vec::new();
         let mut helpers: Vec<(Part, bool, bool)> = Vec::new();
         let mut open = 0;
+        let mixed = self.mixed();
         for (number, part) in held.shape.parts.iter().enumerate() {
             let placed = part.transform.then(&turned);
+            // A piece cut out by booleans, painted by where it was.
+            let painted =
+                |made: Part| repainted(&[MadeOf::whole(part, placed)], made, EXACT, &mixed);
             // A drawn surface: the part cut with the solid the line sweeps,
             // in the plane's own coordinates (DrawCut.cpp `draw_cut_split`).
             if part.kind == PartKind::Normal
@@ -837,6 +850,7 @@ impl Model {
                         kept: part.kept.as_deref().map(|kept| Arc::new(kept.piece())),
                         ..part.clone()
                     };
+                    let made = painted(made);
                     if side {
                         upper.push(made);
                     } else {
@@ -877,8 +891,6 @@ impl Model {
                     if (side && !keep_upper) || (!side && !keep_lower) {
                         continue;
                     }
-                    // Cut through by a boolean: what was painted is not
-                    // carried.
                     let made = Part {
                         mesh: Arc::new(mesh),
                         paint: None,
@@ -887,6 +899,7 @@ impl Model {
                         kept: part.kept.as_deref().map(|kept| Arc::new(kept.piece())),
                         ..part.clone()
                     };
+                    let made = painted(made);
                     if side {
                         upper.push(made);
                     } else {
@@ -910,8 +923,6 @@ impl Model {
                     for piece in &meshes {
                         mesh.append(piece, &Transform::IDENTITY);
                     }
-                    // The pieces are cut many times over: what was
-                    // painted is not carried (see the module's words).
                     let made = Part {
                         mesh: Arc::new(mesh),
                         paint: None,
@@ -920,6 +931,7 @@ impl Model {
                         kept: part.kept.as_deref().map(|kept| Arc::new(kept.piece())),
                         ..part.clone()
                     };
+                    let made = painted(made);
                     if side {
                         upper.push(made);
                     } else {
@@ -934,6 +946,7 @@ impl Model {
                 }
                 let into = placed.then(&to_plane);
                 let made = cut::cut(&part.mesh, &into, faces, &back);
+                let mixed = &mixed;
                 open += made.open;
                 // What was painted on it fits a whole triangle of a piece
                 // only when its corners keep their order.
@@ -954,7 +967,7 @@ impl Model {
                     } else {
                         part.name.clone()
                     };
-                    let piece = carry_paint(part, &placed, half, name, flipped);
+                    let piece = carry_paint(part, &placed, half, name, flipped, mixed);
                     if side {
                         upper.push(piece);
                     } else {
@@ -1021,7 +1034,12 @@ impl Model {
             sides: Some(Vec::new()),
             ..options.clone()
         };
-        let made = self.cut_parts(at, &scene, plane, &options, None, None)?;
+        // Shapes alone are asked for: what is on them is left out.
+        let mut plain = self.clone();
+        let shape = &plain.objects[at].shape;
+        let parts = shape.parts.iter().map(bare).collect();
+        plain.objects[at].shape = Shape::keeping(parts, shape.ids.clone());
+        let made = plain.cut_parts(at, &scene, plane, &options, None, None)?;
         let mut out = CutPieces {
             offset: scene.rows[3],
             ..CutPieces::default()
@@ -1035,7 +1053,7 @@ impl Model {
             let pieces = if options.groove.is_some() {
                 vec![part.clone()]
             } else {
-                split_part(part)
+                split_part(part, &Mixed::default())
             };
             for piece in pieces {
                 let number = out.upper.len() as u32;
@@ -1432,6 +1450,7 @@ impl Model {
         // `perform_by_contour` and `merge_solid_parts_inside_object` make
         // them.
         let to_parts = to_parts && options.sides.is_none() && options.groove.is_none();
+        let mixed = self.mixed();
         let mut renamed: Option<(String, String)> = None;
         if let Some(groove) = &options.groove {
             if !groove.sound() {
@@ -1445,7 +1464,9 @@ impl Model {
                 .map(|part| (part, true))
                 .chain(lower.iter().map(|part| (part, false)))
                 .flat_map(|(part, side)| {
-                    split_part(part).into_iter().map(move |piece| (piece, side))
+                    split_part(part, &mixed)
+                        .into_iter()
+                        .map(move |piece| (piece, side))
                 })
                 .collect();
             if sides.len() != pieces.len() {
@@ -1468,7 +1489,7 @@ impl Model {
                 if chosen.is_empty() {
                     Vec::new()
                 } else {
-                    vec![merge_parts(&chosen, Some(base.clone()))]
+                    vec![merge_parts(&chosen, Some(base.clone()), &mixed)]
                 }
             };
             upper = if keep_upper {
@@ -1511,6 +1532,7 @@ impl Model {
                 &crate::flexi::upper_reliefs(p),
                 &there,
                 format!("{base}_A"),
+                &mixed,
             )?];
             lower = vec![flexi_half(
                 &lower,
@@ -1518,6 +1540,7 @@ impl Model {
                 &crate::flexi::lower_reliefs(p),
                 &there,
                 format!("{base}_B"),
+                &mixed,
             )?];
         }
         let mut dowels: Vec<Part> = Vec::new();
@@ -2100,6 +2123,18 @@ impl Model {
                 }
             }
         }
+        // What the halves have on them now, but for their cut faces
+        // (CutUtils.cpp `carry_cut_painting_to_uncut`).
+        let painted: Vec<MadeOf> = (halves.iter())
+            .flat_map(|&index| self.objects[index].shape.parts.iter())
+            .filter(|part| part.kind == PartKind::Normal && !is_connector(part))
+            .map(|part| MadeOf::whole(part, part.transform))
+            .collect();
+        let coloured = |part: &Part| PaintKind::ALL.into_iter().any(|kind| part.has_paint(kind));
+        let was = painted.iter().any(|from| coloured(from.part));
+        let whole = repainted(&painted, parts.remove(0), EXACT, &self.mixed());
+        let unpainted = was && !coloured(&whole);
+        parts.insert(0, whole);
         let shape = Shape::new(parts);
         let held = &first.copies[which];
         // Where the half stands, its turn left out, standing on the bed.
@@ -2182,6 +2217,7 @@ impl Model {
             plane,
             recipe,
             missing,
+            unpainted,
         })
     }
 }
@@ -2232,6 +2268,7 @@ fn flexi_half(
     reliefs: &[edge_mesh::Mesh],
     there: &Transform,
     name: String,
+    mixed: &Mixed,
 ) -> Result<Part, Failure> {
     use edge_mesh::boolean::{Op, Options, Solid};
     let printed: Vec<&Part> = parts
@@ -2262,14 +2299,16 @@ fn flexi_half(
         }
     }
     let made = crate::curved::tidy(solid.mesh().map_err(failed)?);
-    Ok(Part {
+    let whole: Vec<MadeOf> = (printed.iter())
+        .map(|part| MadeOf::whole(part, part.transform))
+        .collect();
+    let made = Part {
         name: Some(name),
         mesh: Arc::new(made),
         transform: Transform::IDENTITY,
-        paint: None,
-        seam: None,
-        ..(*first).clone()
-    })
+        ..unpainted_piece(first)
+    };
+    Ok(repainted(&whole, made, EXACT, mixed))
 }
 
 /// Whether a part is a connector a cut made.
@@ -2868,22 +2907,23 @@ fn shells(mesh: &edge_mesh::Mesh) -> Vec<Vec<u32>> {
     out
 }
 
+/// A part with its settings and nothing its triangles carried.
+fn unpainted_piece(part: &Part) -> Part {
+    Part {
+        paint: None,
+        seam: None,
+        kept: part.kept.as_deref().map(|kept| Arc::new(kept.piece())),
+        ..part.clone()
+    }
+}
+
 /// A part's mesh as a part for each of its shells, each with what was
 /// painted on its triangles.
-fn split_part(part: &Part) -> Vec<Part> {
+fn split_part(part: &Part, mixed: &Mixed) -> Vec<Part> {
     let shells = shells(&part.mesh);
     if shells.len() < 2 {
         return vec![part.clone()];
     }
-    let codes: Vec<(PaintKind, Vec<(u32, String)>)> = PaintKind::ALL
-        .into_iter()
-        .map(|kind| {
-            let mut codes = part.paint_codes(kind);
-            codes.sort_by_key(|(triangle, _)| *triangle);
-            (kind, codes)
-        })
-        .filter(|(_, codes)| !codes.is_empty())
-        .collect();
     shells
         .into_iter()
         .map(|shell| {
@@ -2899,27 +2939,20 @@ fn split_part(part: &Part) -> Vec<Part> {
                 });
                 mesh.triangles.push(tri);
             }
-            let mut piece = Part {
+            let piece = Part {
                 mesh: Arc::new(mesh),
-                paint: None,
-                seam: None,
-                kept: part.kept.as_deref().map(|kept| Arc::new(kept.piece())),
-                ..part.clone()
+                ..unpainted_piece(part)
             };
-            for (kind, codes) in &codes {
-                let mapped: Vec<(u32, String)> = shell
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(at, t)| {
-                        codes
-                            .binary_search_by_key(t, |(triangle, _)| *triangle)
-                            .ok()
-                            .map(|found| (at as u32, codes[found].1.clone()))
-                    })
-                    .collect();
-                piece = piece.with_paint(*kind, &mapped);
-            }
-            piece
+            let whole = [MadeOf::whole(part, Transform::IDENTITY)];
+            repainted_by(&whole, piece, mixed, &|parts| {
+                let mut paint = paint_of(&parts[0]);
+                for (_, codes) in &mut paint {
+                    *codes = (codes.drain(..))
+                        .filter_map(|(t, code)| Some((shell.binary_search(&t).ok()? as u32, code)))
+                        .collect();
+                }
+                paint
+            })
         })
         .collect()
 }
@@ -2927,7 +2960,7 @@ fn split_part(part: &Part) -> Vec<Part> {
 /// Parts of one object made one part (CutUtils.cpp
 /// `merge_solid_parts_inside_object`: their meshes side by side, the part
 /// named after the object), each part's paint going with its triangles.
-fn merge_parts(parts: &[&Part], name: Option<String>) -> Part {
+fn merge_parts(parts: &[&Part], name: Option<String>, mixed: &Mixed) -> Part {
     if let [one] = parts {
         return Part {
             name,
@@ -2935,40 +2968,39 @@ fn merge_parts(parts: &[&Part], name: Option<String>) -> Part {
         };
     }
     let mut mesh = edge_mesh::Mesh::default();
-    let mut codes: Vec<Vec<(u32, String)>> = vec![Vec::new(); PaintKind::ALL.len()];
+    let mut firsts = Vec::new();
     for part in parts {
-        let first = mesh.triangles.len() as u32;
+        firsts.push(mesh.triangles.len() as u32);
         mesh.append(&part.mesh, &part.transform);
-        // A mirrored part's triangles are turned round: its codes no
-        // longer fit them.
-        if part.transform.is_mirrored() {
-            continue;
-        }
-        for (slot, kind) in PaintKind::ALL.into_iter().enumerate() {
-            codes[slot].extend(
-                part.paint_codes(kind)
-                    .into_iter()
-                    .map(|(t, code)| (t + first, code)),
-            );
-        }
     }
-    let first = parts[0];
-    let mut merged = Part {
+    let merged = Part {
         name,
         mesh: Arc::new(mesh),
-        paint: None,
-        seam: None,
         transform: Transform::IDENTITY,
-        kept: first.kept.as_deref().map(|kept| Arc::new(kept.piece())),
-        ..first.clone()
+        ..unpainted_piece(parts[0])
     };
-    for (slot, kind) in PaintKind::ALL.into_iter().enumerate() {
-        if !codes[slot].is_empty() {
-            codes[slot].sort_by_key(|(t, _)| *t);
-            merged = merged.with_paint(kind, &codes[slot]);
-        }
+    let whole: Vec<MadeOf> = (parts.iter())
+        .map(|part| MadeOf::whole(part, part.transform))
+        .collect();
+    // A mirrored part's triangles are turned round: its codes no longer
+    // fit them.
+    if parts.iter().any(|part| part.transform.is_mirrored()) {
+        return repainted(&whole, merged, EXACT, mixed);
     }
-    merged
+    repainted_by(&whole, merged, mixed, &|parts| {
+        (PaintKind::ALL.into_iter())
+            .map(|kind| {
+                let mut codes: Vec<(u32, String)> = (parts.iter().zip(&firsts))
+                    .flat_map(|(part, first)| {
+                        (part.paint_codes(kind).into_iter()).map(move |(t, code)| (t + first, code))
+                    })
+                    .collect();
+                codes.sort_by_key(|(t, _)| *t);
+                (kind, codes)
+            })
+            .filter(|(_, codes)| !codes.is_empty())
+            .collect()
+    })
 }
 
 /// A piece of a part: its mesh, named as given, with what was painted on
@@ -2980,81 +3012,41 @@ fn carry_paint(
     half: Half,
     name: Option<String>,
     flipped: bool,
+    mixed: &Mixed,
 ) -> Part {
     let mesh = Arc::new(half.mesh);
-    let mut piece = Part {
+    let piece = Part {
         name,
         mesh: mesh.clone(),
-        paint: None,
-        seam: None,
         transform: Transform::IDENTITY,
-        own_filament: part.own_filament,
-        kept: part.kept.as_deref().map(|kept| Arc::new(kept.piece())),
-        ..part.clone()
+        ..unpainted_piece(part)
     };
-    let back = placed.inverse();
-    for kind in PaintKind::ALL {
-        let mut codes = part.paint_codes(kind);
-        codes.sort_by_key(|(triangle, _)| *triangle);
-        if codes.is_empty() {
-            continue;
-        }
-        let mut carried: Vec<(u32, String)> = Vec::new();
-        for (at, origin) in half.from.iter().enumerate() {
-            let Some(origin) = origin else { continue };
-            let Ok(found) = codes.binary_search_by_key(&origin.triangle, |(t, _)| *t) else {
-                continue;
-            };
-            let text = &codes[found].1;
-            if origin.whole && !flipped {
-                carried.push((at as u32, text.clone()));
-                continue;
-            }
-            // A piece: the state at its middle, back in the part's mesh.
-            let Some(back) = back else { continue };
-            let corners = mesh.triangle(at).map(|p| p.map(f64::from));
-            let middle: [f64; 3] = std::array::from_fn(|axis| {
-                (corners[0][axis] + corners[1][axis] + corners[2][axis]) / 3.0
-            });
-            let middle = back.apply(middle);
-            let whole = part.mesh.triangle(origin.triangle as usize);
-            let Some(leaves) = code::pieces(text, whole) else {
-                continue;
-            };
-            let state = leaves
-                .iter()
-                .find(|(leaf, _)| contains(leaf, middle))
-                .map(|(_, state)| *state)
-                .unwrap_or(0);
-            if state != 0 {
-                carried.push((at as u32, code::write(&[code::Node::Leaf(state)])));
-            }
-        }
-        piece = piece.with_paint(kind, &carried);
-    }
-    piece
-}
-
-/// Whether a point (in the triangle's plane, or near it) lies in a
-/// triangle, its edges included.
-fn contains(triangle: &[[f32; 3]; 3], p: [f64; 3]) -> bool {
-    let [a, b, c] = triangle.map(|v| v.map(f64::from));
-    let sub = |x: [f64; 3], y: [f64; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
-    let cross = |x: [f64; 3], y: [f64; 3]| {
-        [
-            x[1] * y[2] - x[2] * y[1],
-            x[2] * y[0] - x[0] * y[2],
-            x[0] * y[1] - x[1] * y[0],
-        ]
+    let Some(back) = placed.inverse() else {
+        return piece;
     };
-    let dot = |x: [f64; 3], y: [f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
-    let n = cross(sub(b, a), sub(c, a));
-    let scale = dot(n, n);
-    if scale == 0.0 {
-        return false;
-    }
-    let tolerance = -1e-9 * scale;
-    dot(cross(sub(b, a), sub(p, a)), n) >= tolerance
-        && dot(cross(sub(c, b), sub(p, b)), n) >= tolerance
-        && dot(cross(sub(a, c), sub(p, c)), n) >= tolerance
+    let whole = [MadeOf::whole(part, *placed)];
+    repainted_by(&whole, piece, mixed, &|parts| {
+        (PaintKind::ALL.into_iter())
+            .filter_map(|kind| Painted::new(&parts[0], kind))
+            .map(|own| {
+                let codes = (half.from.iter().enumerate())
+                    .filter_map(|(at, origin)| {
+                        let origin = origin.as_ref()?;
+                        let text = own.texts.get(&origin.triangle)?;
+                        if origin.whole && !flipped {
+                            return Some((at as u32, text.clone()));
+                        }
+                        // A piece: what is painted at each place of it.
+                        let nodes = pieces(
+                            mesh.triangle(at),
+                            &|place| own.at(back.apply(place), origin.triangle),
+                            DEEPEST,
+                        );
+                        (nodes != [code::Node::Leaf(0)]).then(|| (at as u32, code::write(&nodes)))
+                    })
+                    .collect();
+                (own.kind, codes)
+            })
+            .collect()
+    })
 }

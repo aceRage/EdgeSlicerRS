@@ -32,6 +32,7 @@ use edge_3mf::{Converted, MeshStat, PaintKind, PartKind, Source};
 use edge_mesh::{Mesh, Transform};
 
 use super::edited::laid_out;
+use super::repainted::{MadeOf, repainted_by};
 use super::{Bed, Model, ModelCopy, ModelObject, Part, Shape, fresh, refused};
 use crate::Failure;
 
@@ -303,16 +304,12 @@ impl Model {
                 ..old.clone()
             }
         } else {
-            let painted = PaintKind::ALL.into_iter().any(|kind| old.has_paint(kind));
+            let painted = old.airbrush().is_some()
+                || PaintKind::ALL.into_iter().any(|kind| old.has_paint(kind));
             let there = painted && meet(&old.mesh, &mesh);
-            did.unpainted = old.airbrush().is_some() || painted != there;
-            let paint = if there {
-                laid_out(old, &mesh)
-            } else {
-                Vec::new()
-            };
+            let mesh = Arc::new(mesh);
             let next = Part {
-                mesh: Arc::new(mesh),
+                mesh: mesh.clone(),
                 paint: None,
                 seam: None,
                 text: None,
@@ -323,7 +320,17 @@ impl Model {
                 )),
                 ..old.clone()
             };
-            (paint.iter()).fold(next, |part, (kind, codes)| part.with_paint(*kind, codes))
+            let next = if there {
+                let whole = MadeOf::whole(old, Transform::IDENTITY);
+                repainted_by(&[whole], next, &self.mixed(), &|parts| {
+                    laid_out(&parts[0], &mesh)
+                })
+            } else {
+                next
+            };
+            did.unpainted =
+                painted != there || (old.airbrush().is_some() && next.airbrush().is_none());
+            next
         };
         let mut list = shape.parts.clone();
         list[index] = next;

@@ -102,6 +102,10 @@ mod other_bed;
 pub mod printed;
 #[path = "reloaded.rs"]
 mod reloaded;
+#[path = "repainted.rs"]
+mod repainted;
+pub use repainted::mix_step;
+use repainted::{EXACT, MadeOf, repainted};
 #[path = "sunk.rs"]
 mod sunk;
 
@@ -133,7 +137,7 @@ pub use height_pattern::{
 };
 pub use item_settings::SettingChange;
 pub use mesh_boolean::{BooleanFailure, ObjectBoolean};
-pub use mesh_ops::{MeshErrors, open_edges};
+pub use mesh_ops::{MeshErrors, Remade, open_edges};
 pub use orient_job::{OrientScope, Oriented};
 pub use plates::{FIRST_LATER_LAYER, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, PlateSettings};
 pub use primitives::{PRIMITIVES, primitive_size};
@@ -1258,6 +1262,9 @@ impl Model {
         copy.local = local;
         copy.world = local.then(&Transform::translation([origin.0, origin.1, 0.0]));
         copy.reach = reach;
+        if at.1 == 0 {
+            self.bake_for_size(at.0);
+        }
     }
 
     /// Puts a copy on a plate, or on none, leaving it where it stands in
@@ -1864,6 +1871,7 @@ impl Model {
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| base.clone())
         };
+        let mixed = self.mixed();
         let mut made: Vec<(String, Part)> = Vec::new();
         if parts.len() == 1 {
             let part = &parts[0];
@@ -1879,23 +1887,21 @@ impl Model {
                     } else {
                         format!("{base}_{}", number + 1)
                     };
-                    // The paint was put on the whole mesh's triangles; the
-                    // reference starts each piece without it. A piece is not
-                    // what the file has, to be read again from it.
+                    // A piece is not what the file has, to be read again
+                    // from it. What is painted on it goes with it.
                     let kept = part.kept.clone().map(|kept| match count {
                         1 => kept,
                         _ => Arc::new((*kept).clone().with_source(None)),
                     });
-                    made.push((
-                        name,
-                        Part {
-                            mesh: Arc::new(piece),
-                            paint: None,
-                            seam: None,
-                            kept,
-                            ..part.clone()
-                        },
-                    ));
+                    let piece = Part {
+                        mesh: Arc::new(piece),
+                        paint: None,
+                        seam: None,
+                        kept: kept.map(|kept| Arc::new(kept.with_new_mesh(kept.mesh_stat()))),
+                        ..part.clone()
+                    };
+                    let whole = MadeOf::whole(part, Transform::IDENTITY);
+                    made.push((name, repainted(&[whole], piece, EXACT, &mixed)));
                 }
             }
         } else {
@@ -2364,8 +2370,8 @@ impl Model {
     /// GUI_ObjectList.cpp `ObjectList::split`, Model.cpp
     /// `ModelVolume::split`): each of its kind, named after it with `_1`,
     /// `_2`, …, given the filament it printed in as its own (Model.cpp,
-    /// "always set the extruder id the same as original"), the paint on
-    /// it let go; a piece that encloses nothing (whose convex hull is
+    /// "always set the extruder id the same as original"), painted and
+    /// sprayed as it was there; a piece that encloses nothing (whose convex hull is
     /// flat) is dropped. Its pieces keep its transform, so they stay
     /// where they were.
     pub fn split_part(&mut self, bed: Option<&Bed>, object: u64, part: u64) -> Result<(), Failure> {
@@ -2383,6 +2389,7 @@ impl Model {
             .clone()
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| self.name_of(at));
+        let mixed = self.mixed();
         let pieces: Vec<Part> = edge_mesh::split::split(&held.mesh)
             .into_iter()
             .filter(|piece| !piece.triangles.is_empty())
@@ -2406,6 +2413,10 @@ impl Model {
                 svg: None,
                 decoration: false,
                 ..held.clone()
+            })
+            .map(|piece| {
+                let whole = MadeOf::whole(held, Transform::IDENTITY);
+                repainted(&[whole], piece, EXACT, &mixed)
             })
             .collect();
         if pieces.is_empty() {

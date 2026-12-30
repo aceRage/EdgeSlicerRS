@@ -226,6 +226,8 @@ struct Leaf {
     /// What it is painted without the airbrush.
     under: u8,
     grain: Grain,
+    /// Where it is along the axis its cell faces.
+    depth: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -233,6 +235,8 @@ struct Cell {
     sum: [u32; MAX_SLOTS],
     n: u32,
     painted: bool,
+    /// From where to where along its axis it has colour.
+    reach: Option<[f32; 2]>,
     /// The filament the cell is given, and whether that is a mix step.
     given: Option<u8>,
     mixed: bool,
@@ -241,6 +245,14 @@ struct Cell {
 impl Cell {
     fn covered(&self) -> [f32; MAX_SLOTS] {
         self.sum.map(|sum| sum as f32 / (255.0 * self.n as f32))
+    }
+
+    /// Whether a surface at `depth` is the one with its colour, and not one
+    /// before or behind it that faces the same way. The reference does not
+    /// ask, and gives a wall inside a part the specks of the wall outside.
+    fn reaches(&self, depth: f32, grain: f32) -> bool {
+        (self.reach)
+            .is_some_and(|[low, high]| depth >= low - 2.0 * grain && depth <= high + 2.0 * grain)
     }
 }
 
@@ -310,7 +322,7 @@ fn listed(codes: &[(u32, String)]) -> Listed<'_> {
 
 /// A paint with the triangles `owned` as `other` has them
 /// (`replace_owned`).
-fn with_owned(paint: &[(u32, String)], owned: &[u32], other: &[(u32, String)]) -> Codes {
+pub(super) fn with_owned(paint: &[(u32, String)], owned: &[u32], other: &[(u32, String)]) -> Codes {
     let owned: FxHashSet<u32> = owned.iter().copied().collect();
     let mut out: Codes = (paint.iter())
         .filter(|(at, _)| !owned.contains(at))
@@ -324,7 +336,7 @@ fn with_owned(paint: &[(u32, String)], owned: &[u32], other: &[(u32, String)]) -
 /// What the last bake left, out of the paint as it is now
 /// (`airbrush_previous_bake`): None where that cannot be told, which is
 /// when a file of an older version has been painted on since.
-fn last_bake(record: &Record, paint: &[(u32, String)]) -> Option<Codes> {
+pub(super) fn last_bake(record: &Record, paint: &[(u32, String)]) -> Option<Codes> {
     if record.baked_known {
         return Some(with_owned(paint, &record.owned, &record.baked));
     }
@@ -462,7 +474,33 @@ pub fn bake(
     } else {
         None
     };
+    let touched = before
+        .as_deref()
+        .map(|before| TouchUps { before, now: paint });
+    Some(bake_over(
+        mesh, field, &base, params, ladder, touched, sprayed,
+    ))
+}
 
+/// What other tools painted since the last bake: the paint as that left it,
+/// and as it is (`TouchUps`).
+#[derive(Clone, Copy)]
+pub(super) struct TouchUps<'a> {
+    pub before: &'a [(u32, String)],
+    pub now: &'a [(u32, String)],
+}
+
+/// [`bake`] over `base`, the paint without the airbrush.
+pub(super) fn bake_over(
+    mesh: &Mesh,
+    field: &Field,
+    base: &[(u32, String)],
+    params: &Params,
+    ladder: Option<&Ladder<'_>>,
+    touched: Option<TouchUps<'_>>,
+    sprayed: bool,
+) -> Baked {
+    let n = mesh.triangles.len();
     // Lengths are as printed; the mesh may be printed larger or smaller.
     let mut params = *params;
     if params.scale != 1.0 && params.scale > 0.0 {
@@ -503,7 +541,7 @@ pub fn bake(
         leaf *= 1.5;
     }
 
-    let base_of = listed(&base);
+    let base_of = listed(base);
     let grain_at = |p: V3, facing: u8, flat: bool| -> Grain {
         let q: [f64; 3] = std::array::from_fn(|a| f64::from(p[a]) - field.origin[a]);
         // Across the surface: a wall's other level axis and up.
@@ -540,6 +578,7 @@ pub fn bake(
                         weights: weights.unwrap_or_default(),
                         under: 0,
                         grain: grain_at(p, facing, flat),
+                        depth: p[usize::from(facing / 2)],
                     }
                 })
                 .collect();
@@ -565,6 +604,10 @@ pub fn bake(
         }
         cell.n += 1;
         cell.painted |= leaf.under != 0;
+        if leaf.weights != [0; MAX_SLOTS] {
+            let [low, high] = cell.reach.unwrap_or([leaf.depth; 2]);
+            cell.reach = Some([low.min(leaf.depth), high.max(leaf.depth)]);
+        }
     }
     let mut stats = Stats {
         cells: cells.len(),
@@ -607,9 +650,18 @@ pub fn bake(
                 let high = ends.iter().map(of).max().unwrap_or(0);
                 low..=high
             };
+            let [low, high] = {
+                let [a, b, c] = corners.map(|p| p[usize::from(facing / 2)]);
+                [a.min(b).min(c), a.max(b).max(c)]
+            };
             let given = |i, j| {
                 let key = Grain { facing, flat, i, j };
-                cells.get(&key).is_some_and(|cell| cell.given.is_some())
+                (cells.get(&key)).is_some_and(|cell| {
+                    let near = cell.reach.is_some_and(|[from, to]| {
+                        low <= to + 2.0 * grain && high >= from - 2.0 * grain
+                    });
+                    cell.given.is_some() && near
+                })
             };
             if !span(|g| g.j).any(|j| span(|g| g.i).any(|i| given(i, j))) {
                 return None;
@@ -624,6 +676,7 @@ pub fn bake(
                         weights: [0; MAX_SLOTS],
                         under: pieces.at(p),
                         grain: grain_at(p, facing, flat),
+                        depth: p[usize::from(facing / 2)],
                     }
                 })
                 .collect();
@@ -635,8 +688,8 @@ pub fn bake(
     }
 
     // Each triangle's paint.
-    let before_of = before.as_deref().map(listed).unwrap_or_default();
-    let paint_of = listed(paint);
+    let before_of = touched.map(|t| listed(t.before)).unwrap_or_default();
+    let paint_of = touched.map(|t| listed(t.now)).unwrap_or_default();
     let mut out: BTreeMap<u32, String> = BTreeMap::new();
     let mut made = Record {
         facets: n as u32,
@@ -649,14 +702,17 @@ pub fn bake(
         let held = &leaves[at];
         let under = own(base_of.get(&index));
         let (was, now) = (before_of.get(&index), paint_of.get(&index));
-        if before.is_some() && was != now {
+        if touched.is_some() && was != now {
             // Painted on with another tool since.
             let now_text = own(now);
             let (Some(facing), flat) = faces[at] else {
                 out.extend(now_text.map(|text| (index, text)));
                 continue;
             };
-            let spray = |p: V3| cells.get(&grain_at(p, facing, flat));
+            let spray = |p: V3| {
+                (cells.get(&grain_at(p, facing, flat)))
+                    .filter(|cell| cell.reaches(p[usize::from(facing / 2)], grain))
+            };
             let touched = Touched::new(mesh.triangle(at), depth[at], was, now, under.as_deref());
             let merged = touched.merge(&spray, sprayed, &mut stats);
             if merged.sprayed || !held.is_empty() {
@@ -682,13 +738,16 @@ pub fn bake(
             continue;
         }
         let mut any = false;
+        let reached = |leaf: &Leaf| {
+            (cells.get(&leaf.grain)).is_some_and(|cell| cell.reaches(leaf.depth, grain))
+        };
         let states: Vec<u8> = (held.iter())
             .map(|leaf| match cells.get(&leaf.grain) {
                 Some(Cell {
                     given: Some(filament),
                     mixed,
                     ..
-                }) => {
+                }) if reached(leaf) => {
                     any = true;
                     stats.sprayed += 1;
                     stats.mixed += usize::from(*mixed);
@@ -712,11 +771,11 @@ pub fn bake(
     }
     let paint: Codes = out.into_iter().collect();
     made.paint_hash = paint_hash(&paint);
-    Some(Baked {
+    Baked {
         paint,
         record: made,
         stats,
-    })
+    }
 }
 
 /// A triangle other tools painted on since the last bake.

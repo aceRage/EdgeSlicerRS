@@ -39,9 +39,11 @@
 //! - an empty result (two parts that do not meet, intersected; a part the
 //!   other covers whole, taken away) is said as such ([`BooleanFailure::Empty`])
 //!   and changes nothing, in the reference's words (since
-//!   aceRage/EdgeSlicer#1005);
-//! - the airbrush field the reference carries onto the result
-//!   (`airbrush_carry_field`) is not: it is let go.
+//!   aceRage/EdgeSlicer#1005).
+//!
+//! The result is painted from both parts, and sprayed ([`super::repainted`]):
+//! the wall a part taken away leaves is plain, and what is not painted of a
+//! part of another filament is painted in that one.
 
 use std::sync::Arc;
 
@@ -51,7 +53,10 @@ use edge_mesh::{
     boolean::{self, BooleanError, InputError, Op, Operand},
 };
 
-use super::{Bed, Model, fresh, refused};
+use super::{
+    Bed, Model, fresh, refused,
+    repainted::{MadeOf, repainted_in_own},
+};
 use crate::Failure;
 
 /// Why a boolean of two parts made no change.
@@ -186,6 +191,13 @@ impl Model {
             kept: a.kept.as_deref().map(|kept| Arc::new(kept.piece())),
             ..a.clone()
         };
+        let back = Transform::translation(middle.map(|value| -value));
+        let sources = [(a, false), (b, op == Op::Difference)].map(|(part, cutter)| MadeOf {
+            part,
+            to: part.transform.then(&back),
+            cutter,
+        });
+        let made = repainted_in_own(&sources, made, &self.mixed());
         self.settle(bed);
         let id = fresh();
         let mut list = shape.parts.clone();
@@ -212,8 +224,8 @@ impl Model {
     /// parts united and its negative parts taken away, in the parts'
     /// order ([`edge_mesh::boolean::csg`], where the reference has mcut on
     /// `model_to_csgmesh`), made the object's one part; its modifiers,
-    /// support blockers and enforcers, and every part's own settings and
-    /// paint, go. For an object of more than one part, or of one part of
+    /// support blockers and enforcers, and every part's own settings, go;
+    /// what is painted on the parts goes on to it. For an object of more than one part, or of one part of
     /// several pieces (`can_mesh_boolean`); one undo step, "boolean".
     ///
     /// When the boolean cannot be done, the object is made of its printed
@@ -314,6 +326,15 @@ impl Model {
             text: None,
             svg: None,
         };
+        let back = Transform::translation(middle.map(|value| -value));
+        let sources: Vec<MadeOf> = (chosen.iter())
+            .map(|(op, _, part)| MadeOf {
+                part,
+                to: part.transform.then(&back),
+                cutter: *op == Op::Difference,
+            })
+            .collect();
+        let made = repainted_in_own(&sources, made, &self.mixed());
         self.reshape(bed, at, vec![made], vec![fresh()]);
         Ok(outcome)
     }

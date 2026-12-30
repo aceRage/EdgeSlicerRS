@@ -15,10 +15,12 @@
 //! - [`Dabs`]: a held button as dabs.
 //! - [`Recipe`]: a gradient or a pattern laid at once ([`Field::fill`]).
 //!
-//! Not here: carrying a field onto a mesh that was turned, scaled or cut.
+//! - [`carry()`]: a field onto the mesh its part gets when it is cut,
+//!   simplified, joined with another or turned.
 
 mod bake;
 mod blob;
+mod carry;
 mod dabs;
 mod fill;
 mod noise;
@@ -30,6 +32,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 pub use bake::{Baked, Ladder, Params, Stats, TONE_COVERAGE, bake, clean_grain, touched_up};
+pub use carry::{Laid, carry};
 pub use dabs::{Dabs, Hit};
 pub use fill::{Kind, MAX_STOPS, Near, Passed, Reach, Recipe, Stop, Under, Unfilled};
 
@@ -535,13 +538,17 @@ impl Flat {
         )
     }
 
-    fn holds(&self, q: [f32; 2]) -> bool {
+    /// How much of each corner a point is.
+    fn shares(&self, q: [f32; 2]) -> [f32; 3] {
         let ([a, b, c], det) = (self.corners, self.det);
         let l1 = ((b[0] - q[0]) * (c[1] - q[1]) - (c[0] - q[0]) * (b[1] - q[1])) / det;
         let l2 = ((c[0] - q[0]) * (a[1] - q[1]) - (a[0] - q[0]) * (c[1] - q[1])) / det;
-        let l3 = 1.0 - l1 - l2;
-        let size = det.abs().sqrt().max(1e-6);
-        [l1, l2, l3].iter().all(|l| l * size >= -0.01 * self.step)
+        [l1, l2, 1.0 - l1 - l2]
+    }
+
+    fn holds(&self, q: [f32; 2]) -> bool {
+        let size = self.det.abs().sqrt().max(1e-6);
+        (self.shares(q).iter()).all(|l| l * size >= -0.01 * self.step)
     }
 
     /// The points of the grid on the triangle from `low` to `high`, flat and

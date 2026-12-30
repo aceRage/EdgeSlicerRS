@@ -927,7 +927,7 @@ fn pair(dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn a_part_split_saves_its_pieces_with_its_settings_and_without_its_paint() {
+fn a_part_split_saves_its_pieces_with_its_settings_and_its_paint() {
     let dir = tempfile::tempdir().unwrap();
     let mut model = Model::open(&pair(dir.path())).unwrap();
     let (object, parts) = parts_of(&model);
@@ -943,7 +943,7 @@ fn a_part_split_saves_its_pieces_with_its_settings_and_without_its_paint() {
     let entries = part_entries(&settings);
     for piece in &entries[..2] {
         // Each piece keeps the part's settings and filament, as a copy of
-        // it; not where it came from, nor the paint.
+        // it; not where it came from.
         assert!(
             piece.contains(r#"<metadata key="wall_loops" value="3"/>"#),
             "{piece}"
@@ -955,8 +955,9 @@ fn a_part_split_saves_its_pieces_with_its_settings_and_without_its_paint() {
         assert!(!piece.contains("source_"), "{piece}");
     }
     assert!(entries[0].contains(r#"value="Pair_1""#));
-    assert!(again.objects()[0].shape().parts()[0].paint.is_none());
-    assert!(!settings.contains("paint_color"));
+    let painted = |at: usize| again.objects()[0].shape().parts()[at].paint.is_some();
+    assert!(painted(0) || painted(1));
+    assert!(settings.contains(r#"paint_color="8""#));
 }
 
 #[test]

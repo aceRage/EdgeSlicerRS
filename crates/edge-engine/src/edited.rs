@@ -16,7 +16,13 @@ use edge_mesh::{
     selector::code::{self, Node},
 };
 
-use super::{Bed, Model, measure::Anchor, refused, textured::Painted};
+use super::{
+    Bed, Model,
+    measure::Anchor,
+    refused,
+    repainted::{MadeOf, followed, repainted_by},
+    textured::Painted,
+};
 use crate::Failure;
 
 pub use edge_edit::{Bevel, BevelError, Chain, Grow, MOST_SEGMENTS, PushError, Region, Seen};
@@ -119,8 +125,10 @@ impl Model {
             Err(why) => return Ok(Err(why)),
         };
         let (part, _) = self.measure_part(bed, anchor)?;
-        let paint = paint_of(part);
-        self.set_edited(bed, (anchor.copy, anchor.part), Arc::new(mesh), paint)?;
+        let part = part.clone();
+        self.set_edited(bed, (anchor.copy, anchor.part), Arc::new(mesh), &|made| {
+            followed(&part, made)
+        })?;
         Ok(Ok(()))
     }
 
@@ -143,19 +151,23 @@ impl Model {
             Err(why) => return Ok(Err(why)),
         };
         let (part, _) = self.measure_part(bed, anchor)?;
-        let paint = laid_out(part, &made.mesh);
-        self.set_edited(bed, (anchor.copy, anchor.part), Arc::new(made.mesh), paint)?;
+        let (part, mixed) = (part.clone(), self.mixed());
+        let mesh = Arc::new(made.mesh);
+        self.set_edited(bed, (anchor.copy, anchor.part), mesh.clone(), &|next| {
+            let whole = MadeOf::whole(&part, Transform::IDENTITY);
+            repainted_by(&[whole], next, &mixed, &|parts| laid_out(&parts[0], &mesh))
+        })?;
         Ok(Ok(made.width))
     }
 
-    /// Puts an edited mesh in a part's place. A text or a drawing is a
+    /// Puts an edited mesh in a part's place, painted by `repaint`. A text or a drawing is a
     /// plain part from here on, as it no longer has that shape.
     pub(super) fn set_edited(
         &mut self,
         bed: Option<&Bed>,
         (copy, part): (u64, u64),
         mesh: Arc<Mesh>,
-        paint: Paint,
+        repaint: &dyn Fn(Part) -> Part,
     ) -> Result<(), Failure> {
         let (at, _) = self.copy_at(copy)?;
         let index = self.part_at(at, part)?;
@@ -173,8 +185,7 @@ impl Model {
             kept: Some(Arc::new(kept)),
             ..old.clone()
         };
-        list[index] =
-            (paint.iter()).fold(next, |part, (kind, codes)| part.with_paint(*kind, codes));
+        list[index] = repaint(next);
         self.settle(bed);
         self.reshape(bed, at, list, shape.ids.clone());
         Ok(())

@@ -214,8 +214,9 @@ pub use model::{
     FlushBasis, Groove, ImageObject, ImageObjectPart, LAST_LAYER, LONGEST_PLATE_NAME,
     LayerSequence, Look, MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject,
     ModelPlate, NEXT_COLOURS, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES,
-    PlateSettings, PlateStamp, Prepared, Reach, Reloaded, Saved, Saving, Shape, Sprayed, Standing,
-    Stands, connector_mesh, open_edges, own_settings, primitive_size, project_settings,
+    PlateSettings, PlateStamp, Prepared, Reach, Reloaded, Remade, Saved, Saving, Shape, Sprayed,
+    Standing, Stands, connector_mesh, mix_step, open_edges, own_settings, primitive_size,
+    project_settings,
 };
 pub use model::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,

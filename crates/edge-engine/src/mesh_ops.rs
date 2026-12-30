@@ -4,10 +4,10 @@
 //!
 //! What the reference does, and so this:
 //!
-//! - every part of the object loses what is painted on it, supports,
-//!   seams, colours and fuzzy skin, the part changed and the others alike
-//!   (Plater.cpp `clear_before_change_mesh`, which says so: "Custom
-//!   supports and color painting were removed before repairing.");
+//! - what is painted on the part, supports, seams, colours, fuzzy skin and
+//!   what was sprayed, is laid on the new mesh where that is near the old one
+//!   (RepairPaint.cpp `restore`, [`super::repainted`]); the object's other
+//!   parts keep theirs as it is;
 //! - the part keeps its place in the object, its matrix, name, kind,
 //!   filament and settings; only its mesh changes (`ModelVolume::set_mesh`),
 //!   and with it what the mesh's statistics say was repaired;
@@ -22,9 +22,12 @@
 use std::sync::Arc;
 
 use edge_3mf::{MeshStat, PaintKind, Part};
-use edge_mesh::Mesh;
+use edge_mesh::{Mesh, Transform};
 
-use super::{Bed, Model, Shape, refused};
+use super::{
+    Bed, Model, Shape, refused,
+    repainted::{MadeOf, near, repainted},
+};
 use crate::Failure;
 
 /// What the object list's warning says of a part or an object
@@ -58,6 +61,18 @@ pub fn open_edges(mesh: &Mesh) -> u64 {
         .flatten()
         .filter(|n| n.is_none())
         .count() as u64
+}
+
+/// A mesh made anew for a part.
+#[derive(Clone, Debug)]
+pub struct Remade {
+    pub part: u64,
+    pub mesh: Mesh,
+    /// What was repaired in it.
+    pub stat: MeshStat,
+    /// How far from the old surface it can be, in mm, where that is more
+    /// than is asked for anyway: three voxels of a remesh.
+    pub apart: f64,
 }
 
 impl Model {
@@ -97,8 +112,7 @@ impl Model {
 
     /// Part `part` of `object` given `mesh` in place of its own, with `stat`
     /// as what was repaired in it; see the module's words. Answers whether
-    /// any paint was taken off the object's parts (the reference then says
-    /// "Custom supports and color painting were removed before repairing.").
+    /// a paint of the part's was lost with its surface.
     pub fn set_part_mesh(
         &mut self,
         bed: Option<&Bed>,
@@ -107,7 +121,13 @@ impl Model {
         mesh: Mesh,
         stat: MeshStat,
     ) -> Result<bool, Failure> {
-        self.set_part_meshes(bed, object, vec![(part, mesh, stat)])
+        let made = Remade {
+            part,
+            mesh,
+            stat,
+            apart: 0.0,
+        };
+        self.set_part_meshes(bed, object, vec![made])
     }
 
     /// [`Model::set_part_mesh`] for several parts of one object at once
@@ -116,54 +136,46 @@ impl Model {
         &mut self,
         bed: Option<&Bed>,
         object: u64,
-        meshes: Vec<(u64, Mesh, MeshStat)>,
+        meshes: Vec<Remade>,
     ) -> Result<bool, Failure> {
         let at = self.object_at(object)?;
         let mut places = Vec::with_capacity(meshes.len());
-        for (part, mesh, _) in &meshes {
-            places.push(self.part_at(at, *part)?);
-            if mesh.triangles.is_empty() {
+        for made in &meshes {
+            places.push(self.part_at(at, made.part)?);
+            if made.mesh.triangles.is_empty() {
                 return Err(refused("the new mesh has no triangles"));
             }
         }
         let shape = self.objects[at].shape.clone();
-        let mut painted = false;
-        let mut list: Vec<Part> = shape
-            .parts
-            .iter()
-            .map(|part| {
-                let kinds: Vec<PaintKind> = PaintKind::ALL
-                    .into_iter()
-                    .filter(|kind| part.has_paint(*kind))
-                    .collect();
-                painted |= !kinds.is_empty();
-                kinds
-                    .into_iter()
-                    .fold(part.with_airbrush(None), |part, kind| {
-                        part.with_paint(kind, &[])
-                    })
-            })
-            .collect();
-        for (index, (_, mesh, stat)) in places.into_iter().zip(meshes) {
-            let old = &list[index];
+        let mixed = self.mixed();
+        let mut lost = false;
+        let mut list: Vec<Part> = shape.parts.clone();
+        for (index, made) in places.into_iter().zip(meshes) {
+            let old = &shape.parts[index];
             let kept = old
                 .kept
                 .as_deref()
                 .cloned()
                 .unwrap_or_default()
-                .with_new_mesh(stat);
-            list[index] = Part {
-                mesh: Arc::new(mesh),
+                .with_new_mesh(made.stat);
+            let within = near(&made.mesh).max(made.apart);
+            let next = Part {
+                mesh: Arc::new(made.mesh),
                 paint: None,
                 seam: None,
                 kept: Some(Arc::new(kept)),
                 ..old.clone()
             };
+            let whole = MadeOf::whole(old, Transform::IDENTITY);
+            let next = repainted(&[whole], next, within, &mixed);
+            lost |= (PaintKind::ALL.into_iter())
+                .any(|kind| old.has_paint(kind) && !next.has_paint(kind));
+            list[index] = next;
         }
         self.settle(bed);
         let ids = shape.ids.clone();
         self.reshape(bed, at, list, ids);
-        Ok(painted)
+        Ok(lost)
     }
 
     /// The printed parts of `object` a "Repair" of it is for, each with its

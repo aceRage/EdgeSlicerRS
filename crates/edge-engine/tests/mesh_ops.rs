@@ -7,7 +7,8 @@
 use std::path::Path;
 
 use edge_engine::{
-    Bed, Chosen, MeshStat, Model, Overrides, PaintKind, Saving, Unwatched, open_edges, simplify,
+    Bed, Chosen, MeshStat, Model, Overrides, PaintKind, Remade, Saving, Unwatched, open_edges,
+    simplify,
 };
 use edge_mesh::Mesh;
 
@@ -198,7 +199,7 @@ fn open_edges_are_counted_as_the_reference_counts_them() {
 }
 
 #[test]
-fn paint_on_the_object_goes_with_a_new_mesh() {
+fn paint_stays_on_a_new_mesh_where_that_is_the_old_surface() {
     let dir = tempfile::tempdir().unwrap();
     let (mut model, object, part) = opened(dir.path(), &sphere());
     model
@@ -211,11 +212,21 @@ fn paint_on_the_object_goes_with_a_new_mesh() {
         .unwrap();
     assert!(model.objects()[0].shape().parts()[0].has_paint(PaintKind::Supports));
     let mesh = (*model.mesh_of_part(object, None).unwrap().1).clone();
-    let painted = model
+    let away = edge_mesh::Transform::translation([100.0, 0.0, 0.0]);
+    let mut moved = Mesh::default();
+    moved.append(&mesh, &away);
+    let lost = model
         .set_part_mesh(Some(&BED), object, part, mesh, MeshStat::default())
         .unwrap();
-    assert!(painted);
-    assert!(!model.objects()[0].shape().parts()[0].has_paint(PaintKind::Supports));
+    assert!(!lost);
+    let codes =
+        |model: &Model| model.objects()[0].shape().parts()[0].paint_codes(PaintKind::Supports);
+    assert_eq!(codes(&model), [(0, "4".to_string()), (5, "8".to_string())]);
+    // Another surface has none of it, which is said.
+    let lost = model
+        .set_part_mesh(Some(&BED), object, part, moved, MeshStat::default())
+        .unwrap();
+    assert!(lost && codes(&model).is_empty());
 }
 
 #[test]
@@ -259,7 +270,16 @@ fn the_bed_is_found_in_a_parts_own_coordinates_and_a_repair_is_put_in() {
     .unwrap();
     assert!(report.triangles_after > 0);
     model
-        .set_part_meshes(Some(&BED), object, vec![(part, made, MeshStat::default())])
+        .set_part_meshes(
+            Some(&BED),
+            object,
+            vec![Remade {
+                part,
+                mesh: made,
+                stat: MeshStat::default(),
+                apart: 0.0,
+            }],
+        )
         .unwrap();
     assert!(!model.mesh_errors(object, None).unwrap().shown());
     assert!(lowest(&model).abs() < 1e-4);
