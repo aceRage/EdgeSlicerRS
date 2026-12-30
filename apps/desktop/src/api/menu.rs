@@ -1950,10 +1950,7 @@ impl Picked {
         }
     }
 
-    fn object<'a>(
-        model: &'a edge_engine::Model,
-        copy: u64,
-    ) -> Option<&'a edge_engine::ModelObject> {
+    fn object(model: &edge_engine::Model, copy: u64) -> Option<&edge_engine::ModelObject> {
         (model.objects().iter()).find(|object| object.copies().iter().any(|held| held.id() == copy))
     }
 
