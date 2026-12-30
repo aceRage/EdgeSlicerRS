@@ -170,6 +170,47 @@ impl Tree {
         best.map(|(_, at)| at)
     }
 
+    /// The triangle nearest a point of those no farther than `at_most` that
+    /// face the way of `normal` (a unit one; the cosine between them over
+    /// 0.2), and how far it is. Of two as near, the first.
+    pub fn closest_facing(
+        &self,
+        point: [f64; 3],
+        normal: [f64; 3],
+        at_most: f64,
+    ) -> Option<(f64, usize)> {
+        let mut best: Option<(f64, usize)> = None;
+        let mut stack: Vec<u32> = if self.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![0]
+        };
+        while let Some(at) = stack.pop() {
+            let node = self.nodes[at as usize];
+            let most = best.map_or(at_most * at_most, |(least, _)| least);
+            if box_distance_sqr(&node, point) > most {
+                continue;
+            }
+            if node.count == 0 {
+                stack.push(node.at);
+                stack.push(at + 1);
+                continue;
+            }
+            for &triangle in &self.order[node.at as usize..(node.at + node.count) as usize] {
+                let triangle = triangle as usize;
+                let d = point_triangle_distance_sqr(point, &self.corners[triangle]);
+                let nearer = match best {
+                    None => d <= at_most * at_most,
+                    Some((least, at)) => d < least || (d == least && triangle < at),
+                };
+                if nearer && dot(self.normal(triangle), normal) > 0.2 {
+                    best = Some((d, triangle));
+                }
+            }
+        }
+        best.map(|(d, at)| (d.sqrt(), at))
+    }
+
     /// How many triangles there are.
     pub fn len(&self) -> usize {
         self.corners.len()

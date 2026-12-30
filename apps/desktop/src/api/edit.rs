@@ -2007,6 +2007,12 @@ impl Session {
                 let mut recipe = recipe_json(&edit.recipe, &edit.plane);
                 recipe["missing"] = json!(edit.missing);
                 outcome.recipe = Some(recipe);
+                // GLGizmoCut.cpp `begin_reedit`.
+                outcome.note = edit.unpainted.then(|| {
+                    super::i18n::tr(
+                        "Edit cut: the painting on the cut parts could not be matched to the uncut part, so it was dropped. Cancel keeps the painted parts.",
+                    )
+                });
                 outcome.name = "Edit cut".into();
             }
             // "Mesh Boolean" (GLGizmoMeshBoolean.cpp `run_boolean`,

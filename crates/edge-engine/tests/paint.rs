@@ -211,23 +211,37 @@ fn a_mirror_a_scale_and_a_split_do_to_paint_what_the_reference_does() {
         paint
     );
 
-    // Split to parts: each piece starts unpainted.
+    // Split to parts: each piece has its own triangles' (PaintTransfer.cpp
+    // `SplitPainter`).
+    let whole = model.objects()[0].shape().parts()[0].clone();
     model.split_to_parts(Some(&BED), object).unwrap();
-    for piece in model.objects()[0].shape().parts() {
-        assert!(piece.paint_codes(PaintKind::Seam).is_empty());
-        assert!(piece.seam.is_none());
+    let on = |model: &Model| -> Vec<_> {
+        (model.objects()[0].shape().parts().iter())
+            .map(|piece| piece.paint_codes(PaintKind::Seam))
+            .collect()
+    };
+    let pieces = on(&model);
+    // The pieces' triangles are in another order: each painted one is
+    // found by its corners.
+    for (at, (triangle, code)) in [(1, "4"), (13, "8")].into_iter().enumerate() {
+        let [(painted, text)] = pieces[at].as_slice() else {
+            panic!("{:?}", pieces[at]);
+        };
+        assert_eq!(text, code);
+        let piece = &model.objects()[0].shape().parts()[at];
+        let corners = |part: &edge_3mf::Part, t: usize| {
+            (part.mesh.triangle(t)).map(|p| part.transform.apply(p.map(f64::from)))
+        };
+        let now = corners(piece, *painted as usize);
+        let then = corners(&whole, triangle);
+        for (now, then) in now.iter().zip(&then) {
+            assert!((0..3).all(|k| (now[k] - then[k]).abs() < 1e-4));
+        }
     }
-    // Saved, nothing of the old paint goes onto the pieces.
     let file = dir.path().join("split.3mf");
     model.save(&file, &Saving::None, Some(&BED)).unwrap();
     let back = Model::open(&file).unwrap();
-    assert!(
-        back.objects()[0]
-            .shape()
-            .parts()
-            .iter()
-            .all(|piece| piece.paint_codes(PaintKind::Seam).is_empty())
-    );
+    assert_eq!(on(&back), pieces);
 }
 
 #[test]
