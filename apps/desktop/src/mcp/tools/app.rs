@@ -256,6 +256,10 @@ fn app_quit(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {
     let mcp = mcp.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(250));
+        // Dropped is dropped: the next start does not offer them back.
+        if unsaved {
+            let _ = mcp.ask("backup_clear", json!({}));
+        }
         mcp.close();
         // The answer to this call is out by now; a page is left first.
         match mcp.page.get() {

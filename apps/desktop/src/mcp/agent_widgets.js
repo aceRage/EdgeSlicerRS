@@ -156,11 +156,11 @@
 
   function menuLines(tree, out, depth) {
     for (const item of tree || []) {
-      if (!item || !item.text) continue;
+      if (!item || !item.label) continue;
       const states = [];
       if (item.enabled === false) states.push('disabled');
       if (item.checked) states.push('checked');
-      out.push({ depth, node: null, ref: item.items ? null : `m:${item.id}`, kind: item.items ? 'menu' : 'menu_item', label: item.text, name: null, option: null, states });
+      out.push({ depth, node: null, ref: item.items ? null : `m:${item.id}`, kind: item.items ? 'menu' : 'menu_item', label: item.label, name: null, option: null, states });
       if (item.items) menuLines(item.items, out, depth + 1);
     }
   }
@@ -202,9 +202,9 @@
         const id = ref.slice(2);
         const item = find(Menu.tree && Menu.tree.menus, id);
         if (!item) throw refuse('stale_ref', `There is no menu entry ${ref}`);
-        if (item.enabled === false) throw refuse('disabled', `"${item.text}" is disabled`, { why: item.title || null });
+        if (item.enabled === false) throw refuse('disabled', `"${item.label}" is disabled`, { why: item.tip || null });
         later(() => Menu.run(id));
-        return { clicked: item.text, queued: true };
+        return { clicked: item.label, queued: true };
       }
       const node = usable(ref);
       if (node.type === 'file') throw refuse('unsupported', 'A file field is not clicked');
@@ -363,7 +363,9 @@
     const met = new Map();
     for (const item of items) {
       if (!item) continue;
-      const [label, , more = {}] = item;
+      const [said, , more = {}] = item;
+      // Its key stands after a wide space.
+      const [label] = said.split('\u2003');
       const count = (met.get(label) || 0) + 1;
       met.set(label, count);
       const path = `${before}${label}${count > 1 ? ` #${count}` : ''}`;

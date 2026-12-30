@@ -125,7 +125,11 @@ have its names, arguments and answers: the copy's state, log and jobs;
 projects, undo and redo, printers and presets, settings of the presets, the
 project, a plate, an object, a part or a height range, what stands on the
 plates, layer heights, painting, slicing, layer commands, G-code and its
-layers, and export, into `<folder>/mcp/out` only.
+layers, and export, into `<folder>/mcp/out` only. Those that need the page
+list its elements and click, fill and answer them, open its menus, set the
+view, click and drag in the 3D view, and picture the window, a dialog or one
+element: the page draws the picture itself, so nothing is read from the
+screen and the window stays out of sight.
 
 On a Mac, `tools/make_app.sh` builds the release app and wraps it in
 `target/EdgeSlicerRS.app` (or the path given), which opens as a window with

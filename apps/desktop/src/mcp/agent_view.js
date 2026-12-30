@@ -38,6 +38,23 @@
   const ownState = can.state;
   can.state = () => ({ ...ownState(), busy: waiting > 0, view: agent.loaded() && state.started ? viewNow() : null });
   can.settled = () => settled();
+  // What a control set off has reached the session, or has asked something,
+  // by the time the tool answers; what goes on for longer is not waited for.
+  for (const name of ['click', 'set', 'key', 'answer', 'choose']) {
+    const act = can[name];
+    can[name] = async (args) => {
+      const done = await act(args);
+      const asked = can.dialogs().length;
+      const until = performance.now() + 1500;
+      let quiet = 0;
+      while (quiet < 2 && performance.now() < until) {
+        await pause(30);
+        if (can.dialogs().length > asked) break;
+        quiet = waiting ? 0 : quiet + 1;
+      }
+      return done;
+    };
+  }
 
   // ---- the view ----
 
@@ -198,6 +215,8 @@
   // placed copy: how far, and its outward normal.
   function cast(mesh, matrix, range, origin, direction, last = false) {
     const M = GL.math;
+    // A mirrored copy's triangles run the other way round.
+    const outward = Math.sign(M.determinant3(matrix)) || 1;
     let best = null;
     const [from, count] = range || [0, mesh.corners.length / 3];
     for (let t = from; t < from + count; t += 1) {
@@ -214,13 +233,15 @@
       if (v < -1e-9 || u + v > 1 + 1e-9) continue;
       const far = M.dot(ac, q) / det;
       if (far < 1e-6 || (best && (last ? far <= best.far : far >= best.far))) continue;
-      best = { far, normal: M.normalize(M.cross(ab, ac)), triangle: t };
+      best = { far, normal: M.normalize(M.cross(ab, ac)).map((part) => part * outward), triangle: t };
     }
     return best;
   }
 
   function nearest(mesh, matrix, range, point) {
     const M = GL.math;
+    // A mirrored copy's triangles run the other way round.
+    const outward = Math.sign(M.determinant3(matrix)) || 1;
     let best = null;
     const [from, count] = range || [0, mesh.corners.length / 3];
     const onEdge = (a, b) => {
@@ -235,7 +256,7 @@
       const inside = [[a, b], [b, c], [c, a]].every(([p, q]) => M.dot(M.cross(M.sub(q, p), M.sub(flat, p)), normal) >= 0);
       for (const place of inside ? [flat] : [onEdge(a, b), onEdge(b, c), onEdge(c, a)]) {
         const far = M.length(M.sub(point, place));
-        if (!best || far < best.far) best = { far, point: place, normal };
+        if (!best || far < best.far) best = { far, point: place, normal: normal.map((part) => part * outward) };
       }
     }
     return best;
@@ -561,6 +582,7 @@
   async function pickPage({ region, copy, part, range, page }) {
     if (!['prepare', 'preview'].includes(state.tab) || ((copy !== undefined) && state.tab !== 'prepare')) await selectTab('prepare');
     if (copy !== undefined) {
+      GL.objects.range = null;
       if (part !== undefined && part !== null) stage3d.selectParts(copy, [part]); else stage3d.select([copy]);
       if (range) {
         const row = [...document.querySelectorAll('[data-range]')].find((one) => one.dataset.object === String(range.object) && one.dataset.range === String(range.number));
@@ -642,11 +664,27 @@
             source.getContext('2d').drawImage(node, 0, 0);
           }
           copy.setAttribute('src', source.toDataURL());
+          // Else it is read some time after the page says that it is loaded.
+          copy.setAttribute('decoding', 'sync');
         } catch { /* a picture that may not be read stays empty */ }
         Object.assign(copy.style, { width: `${node.offsetWidth || box.width}px`, height: `${node.offsetHeight || box.height}px` });
         return copy;
       }
       copy = node.cloneNode(false);
+      // The 3D navigator's cube: a picture has no depth, so each of its faces
+      // that looks this way is laid flat as it is seen.
+      if (node.classList.contains('gl-cube')) {
+        const turned = new DOMMatrix(style.transform);
+        for (const face of node.children) {
+          const flat = turned.multiply(new DOMMatrix(getComputedStyle(face).transform));
+          if (flat.m33 <= 0) continue;
+          const inner = copied(face);
+          inner.style.transform = `matrix(${[flat.a, flat.b, flat.c, flat.d, flat.e, flat.f].join(',')})`;
+          copy.append(inner);
+        }
+        copy.style.transform = 'none';
+        return copy;
+      }
       if (node.tagName === 'INPUT') {
         if (['checkbox', 'radio'].includes(node.type)) copy.toggleAttribute('checked', node.checked);
         else copy.setAttribute('value', node.type === 'password' ? '•'.repeat(node.value.length) : node.value);
@@ -683,7 +721,7 @@
     for (const { name, value } of root.attributes) page.setAttribute(name, value);
     const head = document.createElement('head');
     const sheet = document.createElement('style');
-    sheet.textContent = `${rulesNow()}\n* { transition: none !important; animation: none !important; caret-color: transparent !important; }`;
+    sheet.textContent = `${rulesNow()}\n* { transition: none !important; animation: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; caret-color: transparent !important; --shadow-float: none !important; }`;
     head.append(sheet);
     page.append(head, body);
     const space = 'http://www.w3.org/2000/svg';
