@@ -34,8 +34,10 @@ use super::{
     settings::items::{self, ItemKind},
 };
 
+mod obj;
+
 /// The calls answered here as JSON.
-pub(super) const JSON: [&str; 3] = ["scene", "toolpath", "gcode_lines"];
+pub(super) const JSON: [&str; 4] = ["scene", "toolpath", "gcode_lines", "export_toolpaths"];
 
 /// The calls answered here as bytes.
 pub(super) const BYTES: [&str; 7] = [
@@ -1041,6 +1043,7 @@ impl Session {
             "scene" => self.scene(args),
             "toolpath" => self.toolpath(args),
             "gcode_lines" => self.gcode_lines(args),
+            "export_toolpaths" => self.export_toolpaths(args),
             other => Err(format!("there is no call named {other}")),
         }
     }

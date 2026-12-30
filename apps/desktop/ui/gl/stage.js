@@ -638,6 +638,31 @@
       return { low, high, last, from, end, to: at === null || at === undefined ? end : Math.max(from + 1, Math.min(end, at)) };
     },
 
+    // What is shown of a print, and how it is coloured.
+    showing(path) {
+      const kept = this.model.kept;
+      const view = T.VIEWS.find((known) => known.name === kept.viewType) || T.VIEWS[0];
+      const options = kept.options || new Set(['Seams']);
+      const hiddenFeatures = this.hiddenFeatures(kept);
+      const colours = {};
+      for (const filament of path.index.filaments) colours[filament] = hex(this.host.filamentColour(this.model.summary, filament));
+      path.setColours(colours);
+      return {
+        view: view.id,
+        range: view.id >= 2 ? path.range(view.id, hiddenFeatures, options.has('Travel'), options.has('Wipe')) : [0, 0, 0],
+        hiddenFeatures,
+        hiddenFilaments: [...kept.hidden].filter((key) => /^f\d+$/.test(key)).map((key) => Number(key.slice(1))),
+        options,
+      };
+    },
+
+    // The lines shown, for "Export Toolpaths as OBJ..."; null while they
+    // are on their way.
+    linesShown() {
+      const [path, range] = [this.path(), this.range()];
+      return path && range && path.complete ? path.lines(range.from, range.to, this.showing(path)) : null;
+    },
+
     syncControls() {
       const preview = this.model && this.model.tab === 'preview';
       const path = preview ? this.path() : null;
@@ -1472,24 +1497,11 @@
         // print, they are all there is to show of the plate.
         this.scene.drawShells(frame, plate);
         if (path && range) {
-          const kept = model.kept;
-          const view = T.VIEWS.find((known) => known.name === kept.viewType) || T.VIEWS[0];
-          const options = kept.options || new Set(['Seams']);
-          const hiddenFeatures = this.hiddenFeatures(kept);
-          const colours = {};
-          for (const filament of path.index.filaments) colours[filament] = hex(this.host.filamentColour(model.summary, filament));
-          path.setColours(colours);
+          const show = this.showing(path);
           const origin = [...(this.plateOrigin() || [0, 0]), 0];
-          path.draw(frame, origin, range.from, range.to, {
-            view: view.id,
-            range: view.id >= 2 ? path.range(view.id, hiddenFeatures, options.has('Travel'), options.has('Wipe')) : [0, 0, 0],
-            hiddenFeatures,
-            hiddenFilaments: [...kept.hidden].filter((key) => /^f\d+$/.test(key)).map((key) => Number(key.slice(1))),
-            options,
-            dim: this.dimmed(range),
-          });
+          path.draw(frame, origin, range.from, range.to, { ...show, dim: this.dimmed(range) });
           const overhangs = T.OVERHANGS.map((kind) => this.prefs[kind.pref]);
-          if (view.id === 0 && overhangs.includes(true) && !this.print.path.index.file) {
+          if (show.view === 0 && overhangs.includes(true) && !this.print.path.index.file) {
             if (this.print.overhangs) this.print.overhangs.draw(M.chain(frame.projection, frame.view, M.translation(...origin)), range.low, range.high, overhangs);
             else this.loadOverhangs(this.print);
           }

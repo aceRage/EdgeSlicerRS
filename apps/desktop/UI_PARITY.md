@@ -303,7 +303,7 @@ does with each option.
 | "Auto slice after changes", with its delay in seconds | Preferences.cpp l.2891; Plater.cpp `schedule_auto_reslice_if_needed` l.17740 | **added** (`auto-slice.js`; off until asked for): while Preview is shown, the plate shown is sliced again when something it is sliced with has changed (`changed` in the strip's lines counts that), changes within the delay making one slice; a slice still running is given up first. **better**: a pause or a filament change set on the layer slider, and Undo, count as changes too; the C++ goes by the settings alone |
 | "Dim lower layers in the G-code preview", "Dimmed layer brightness" | Preferences.cpp l.2656 | **added** in 3D (section 10) |
 | "Color set": the default colours, or a set for eyes weak in green, red or blue, of the preview's scales, the axes, the pairs of the measure and cut tools, and the painting tools' brushes and overhangs | Preferences.cpp l.2584; `GUI_Colors.cpp` | **added** (`gl/colour-sets.js`); the pictures of plates and the prime tower's colours do not go by it, as in the reference |
-| "Export Toolpaths as OBJ" | MainFrame.cpp l.4417 | **not yet** |
+| "Export Toolpaths as OBJ..." | MainFrame.cpp l.4950, GCodeViewer.cpp `ToolpathsObjExporter` l.2515 | **added** (`export_toolpaths`, `crates/edge-engine/src/toolpath_obj.rs`), in File > Export while Preview shows a print: the lines shown, from the layers and moves of the sliders, in the colours of the view, with the materials beside the model (`.mtl`). **differs**: for a slice too, where the reference has it in its G-code viewer's window alone; kinds of lines and filaments hidden in the legend are left out (the reference writes them all the same); lower layers dimmed in the view are not grey in the file; a line that turns right back on itself ends there (the reference's tube goes on twisted) |
 
 ### Compare Slices
 
@@ -1322,6 +1322,7 @@ the project is on.
 | `menu` | what the page knows: `tab`, `selected`, `pasteable`, `window` (the app's window, not a browser), and the scene's `perspective`, `auto_perspective`, `gcode_window`, `navigator`, `labels` | the menu bar as it stands, in the language (section 17): `{ mac, menus: [{ id, label, enabled, items: [{ id, label, key (as shown), bind { command, shift, key }, accelerator (the window bar's, or null where the page binds the key), enabled, checked (null for none), radio, tip, waits } \| { line: true } \| a menu]}], recent: [{ path, missing }], preset_calls }`. In the window `call` also makes the system's menu bar of it (`src/menubar.rs`) |
 | `shortcuts` | — | `{ title, sections: [{ title, rows: [{ key, does, built }] }] }`: "Keyboard Shortcuts", the reference's lists with the keys as this system shows them |
 | `recent_remove` | `path` | `{ recent }`: the recent projects without it, kept |
+| `export_toolpaths` | `project?`, `plate?`, `path` (".obj" added), `first` (a move), `runs` (how many moves and the colour's place in `colours`, -1 for none, one after another), `colours` ([red, green, blue]), `replace?` | the lines shown in Preview as a model at `path` and its materials beside it: `{ path, materials, bytes, triangles }`; `{ exists: true, path }` when one of the two is there and `replace` was not given |
 | `export_stl` | `project?`, `path` (".stl" added), `replace?`; or `suggest: true` | `{ path, bytes, triangles, uncut }`; `{ exists: true, path }` when a file is there and `replace` was not given; with `suggest`, `{ suggested }`. An error with no objects: "There are no objects in the project." |
 | `export_stls` | `project?`, `dir` | `{ files, uncut }`: a file for each object, named by it, none written over |
 | `shape_look` | `project?`, `origin` and `direction`, or `anchor`; `take`: `face` with `within`, `curved` with `step` and `total`, `chain` with `bend` and `on`, all in degrees | "Edit": the face or the chain of edges a line of sight meets, or an earlier pick stands for now: `{ anchor, is }`. `is` is null with nothing there or when the part has another mesh, else `{ triangles, area, normal, middle, lines, fill }` or `{ edges, closed, far, lines }`, where they are in the scene |
@@ -5439,8 +5440,6 @@ What File > Export still waits for (shown, off):
 
 - "Export as STEP...": a CAD kernel to write solids (the reference's
   OpenCASCADE); the engine has triangles only.
-- "Export Toolpaths as OBJ" is the G-code viewer's menu
-  (`init_menubar_as_gcodeviewer` l.4417), not the editor's; not this app's.
 
 ### Errors found in the C++
 

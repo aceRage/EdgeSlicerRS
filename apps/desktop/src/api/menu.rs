@@ -124,6 +124,8 @@ pub enum When {
     Gcode,
     /// The same, or a G-code file is looked at, which can be written again.
     Written,
+    /// The same, in Preview (`can_export_toolpaths`).
+    Toolpaths,
     /// Every plate that holds something is sliced and its G-code written
     /// (`can_export_all_gcode`).
     AllGcode,
@@ -390,6 +392,15 @@ static EXPORT: &[Node] = &[
         "Export G-code",
         "Export current plate as G-code",
         When::Written,
+    )
+    .dots()),
+    // The G-code viewer's own (MainFrame.cpp
+    // `init_menubar_as_gcodeviewer`), here for a slice too.
+    I(item(
+        "export.toolpaths",
+        "Export &Toolpaths as OBJ",
+        "Export toolpaths as OBJ",
+        When::Toolpaths,
     )
     .dots()),
     I(item(
@@ -1148,6 +1159,9 @@ pub fn enabled(item: &Item, page: &PageState, session: &SessionState) -> bool {
         When::Preview => page.tab == "preview",
         When::Gcode => plater && session.gcode && !session.slicing,
         When::Written => plater && (session.gcode || session.file) && !session.slicing,
+        When::Toolpaths => {
+            page.tab == "preview" && (session.gcode || session.file) && !session.slicing
+        }
         When::AllGcode => plater && session.all_gcode && !session.slicing,
         When::BambuGcode => session.bambu && plater && session.gcode && !session.slicing,
         When::BambuAllGcode => session.bambu && plater && session.all_gcode && !session.slicing,

@@ -64,6 +64,7 @@ fn every_id_is_one_entrys_on_each_system() {
         "export.stl",
         "export.stls",
         "export.gcode",
+        "export.toolpaths",
         "edit.undo",
         "edit.redo",
         "view.default",

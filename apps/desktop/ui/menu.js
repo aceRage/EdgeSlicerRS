@@ -144,6 +144,25 @@ const Menu = (() => {
     uncut(answer.uncut);
   }
 
+  // "Export Toolpaths as OBJ...": the lines Preview shows, in the colours
+  // it shows them in (src/api/scene/obj.rs). Not while they are on their
+  // way, which the view says.
+  function exportToolpaths() {
+    const scene = stage();
+    const lines = scene && state.tab === 'preview' ? scene.linesShown() : null;
+    if (!lines) return false;
+    attempt(async () => {
+      const project = state.project;
+      const which = { project: project.id, plate: project.plate ?? undefined };
+      const { name } = await call('print_send_name', { ...which, export: true });
+      const path = await pick('obj', `${name.replace(/\.gcode$/i, '')}.obj`);
+      if (!path) return;
+      const answer = await written('export_toolpaths', { ...which, ...lines, path });
+      if (answer) say(`Saved ${answer.path} (${answer.triangles} triangles).`);
+    });
+    return true;
+  }
+
   // What a G-code file was sliced with, for the project shown
   // (src/api/gcode_file.rs `config_from_gcode`).
   async function configFromGcode() {
@@ -438,6 +457,7 @@ const Menu = (() => {
       case 'export.stl': return go(() => exportStl());
       case 'export.stls': return go(() => exportStls());
       case 'export.gcode': return go(exportGcode);
+      case 'export.toolpaths': return exportToolpaths();
       case 'export.plate_sliced': return go(() => exportSliced(false));
       case 'export.all_sliced': return go(() => exportSliced(true));
       case 'export.generic_3mf': return go(exportGeneric);
