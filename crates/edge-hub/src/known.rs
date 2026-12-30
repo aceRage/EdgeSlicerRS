@@ -7,6 +7,8 @@
 //! question, both sides work out the same secret, and the phone returns a
 //! MAC made with it over all that was exchanged.
 
+use std::net::IpAddr;
+
 use ring::{
     agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral},
     hkdf, hmac,
@@ -18,6 +20,8 @@ use serde_json::{Value, json};
 const MOST: usize = 64;
 /// The questions open at once, and how long one is.
 const CHALLENGES: usize = 16;
+/// Of one address.
+const FROM_ONE: usize = 4;
 pub const CHALLENGE_MS: i64 = 60_000;
 const PURPOSE: &[u8] = b"edgeslicer-hub-reconnect-v1";
 
@@ -114,6 +118,7 @@ fn proves(shared: &[u8], of: &Exchange, proof: &str) -> bool {
 }
 
 struct Challenge {
+    from: IpAddr,
     nonce: String,
     hub_key: String,
     own: EphemeralPrivateKey,
@@ -125,16 +130,26 @@ struct Challenge {
 pub struct Challenges(Vec<Challenge>);
 
 impl Challenges {
-    /// Another: its nonce and the hub's key for it.
-    pub fn issue(&mut self, now: i64) -> Option<(String, String)> {
+    /// Another for `from`: its nonce and the hub's key for it. Whoever has
+    /// the most open loses the oldest, so nobody pushes out another's.
+    pub fn issue(&mut self, from: IpAddr, now: i64) -> Option<(String, String)> {
         let own = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).ok()?;
         let hub_key = b64url(own.compute_public_key().ok()?.as_ref());
         let nonce = b64url(&crate::settings::random::<32>().ok()?);
         self.0.retain(|c| c.until > now);
-        if self.0.len() >= CHALLENGES {
-            self.0.remove(0);
+        let held = |of: IpAddr| self.0.iter().filter(|c| c.from == of).count();
+        let gives_way = if held(from) >= FROM_ONE {
+            Some(from)
+        } else if self.0.len() >= CHALLENGES {
+            (self.0.iter().map(|c| c.from)).max_by_key(|of| held(*of))
+        } else {
+            None
+        };
+        if let Some(at) = self.0.iter().position(|c| Some(c.from) == gives_way) {
+            self.0.remove(at);
         }
         self.0.push(Challenge {
+            from,
             nonce: nonce.clone(),
             hub_key: hub_key.clone(),
             own,
@@ -333,10 +348,12 @@ pub(crate) mod tests {
         assert!(!proves(&shared[1..], &exchange("0123456789abcdef"), proof));
     }
 
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+
     #[test]
     fn a_question_is_good_for_one_answer_in_its_time() {
         let mut open = Challenges::default();
-        let ask = |open: &mut Challenges| open.issue(1000).unwrap();
+        let ask = |open: &mut Challenges| open.issue(HERE, 1000).unwrap();
         let (nonce, hub_key) = ask(&mut open);
         let phone = Phone::new();
         let key = phone.key.clone();
@@ -355,7 +372,19 @@ pub(crate) mod tests {
         for _ in 0..40 {
             ask(&mut open);
         }
+        assert_eq!(open.0.len(), FROM_ONE);
+    }
+
+    #[test]
+    fn nobody_pushes_out_the_question_of_another() {
+        let mut open = Challenges::default();
+        let (nonce, _) = open.issue(HERE, 1000).unwrap();
+        for n in 0..100u8 {
+            let stranger = IpAddr::from([192, 0, 2, 10 + n % 5]);
+            open.issue(stranger, 1000).unwrap();
+        }
         assert_eq!(open.0.len(), CHALLENGES);
+        assert!(open.0.iter().any(|c| c.nonce == nonce));
     }
 
     #[test]

@@ -1462,20 +1462,22 @@
     <label class="check"><input type="checkbox" id="hub-known"> Phones paired before may come back by themselves after a new link</label>
     <h3>Paired phones</h3>
     <ul id="hub-phones"></ul>
+    <p class="quiet">All phones use the same link. A phone you forget still gets in with it: make a new link as well to shut it out.</p>
     <div class="row end"><button type="submit" value="ok">Close</button></div>
   </form>
 </dialog>
 <dialog id="hub-renew" aria-labelledby="hub-renew-title">
   <form method="dialog">
     <h2 id="hub-renew-title">Make a new link?</h2>
-    <p>The link and code used until now stop working at once, on every phone.</p>
-    <label class="check"><input type="checkbox" id="hub-renew-forget"> Forget the paired phones too</label>
+    <p>The link and code used until now stop working at once. The paired phones may fetch the new link by themselves; every other phone has to be paired again.</p>
+    <label class="check"><input type="checkbox" id="hub-renew-forget"> Forget the paired phones too: for a phone that was lost or given away</label>
     <div class="row end"><button type="submit" value="cancel">Cancel</button><button type="submit" value="ok">New link</button></div>
   </form>
 </dialog>
 <dialog id="hub-asks" aria-labelledby="hub-asks-who">
   <form method="dialog">
     <h2 id="hub-asks-who"></h2>
+    <p id="hub-asks-from" class="quiet"></p>
     <p>Allow it only if the phone shows the same code:</p>
     <p id="hub-asks-code" class="hub-figures"></p>
     <div class="row end"><button type="submit" value="cancel">Deny</button><button type="submit" value="ok">Allow</button></div>

@@ -28,6 +28,8 @@ pub struct Request {
     /// Before the `?`, as it was sent (still percent-encoded).
     pub path: String,
     pub query: String,
+    /// When all of it has to have come.
+    until: Instant,
     /// Names in lower case.
     headers: Vec<(String, String)>,
     /// What came after the head.
@@ -79,7 +81,7 @@ impl Request {
         }
     }
 
-    /// The body, when it says it is no longer than `limit`.
+    /// The body, in the time the head began, when it says it is no longer than `limit`.
     pub fn body(&mut self, stream: &mut TcpStream, limit: usize) -> Result<Vec<u8>, Refusal> {
         let length = self.length()?;
         if length > limit {
@@ -87,7 +89,7 @@ impl Request {
         }
         let mut body = std::mem::take(&mut self.rest);
         body.truncate(length);
-        let until = Instant::now() + HEAD_TIME;
+        let until = self.until;
         let mut part = [0; 4096];
         while body.len() < length {
             let want = part.len().min(length - body.len());
@@ -136,7 +138,9 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Refusal> {
     }
     let rest = held.split_off(end + 4);
     held.truncate(end);
-    parse(&held, rest, from).ok_or(Refusal::Bad)
+    let mut request = parse(&held, rest, from).ok_or(Refusal::Bad)?;
+    request.until = until;
+    Ok(request)
 }
 
 fn parse(head: &[u8], rest: Vec<u8>, from: SocketAddr) -> Option<Request> {
@@ -181,6 +185,7 @@ fn parse(head: &[u8], rest: Vec<u8>, from: SocketAddr) -> Option<Request> {
         method: method.to_owned(),
         path: path.to_owned(),
         query: query.to_owned(),
+        until: Instant::now() + HEAD_TIME,
         headers,
         rest,
         from,
