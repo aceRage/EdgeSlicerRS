@@ -11,6 +11,8 @@ mod plates;
 mod presets;
 mod projects;
 mod settings;
+mod views;
+mod widgets;
 
 use std::{
     path::{Path, PathBuf},
@@ -32,6 +34,8 @@ pub const ALL: &[&[Entry]] = &[
     presets::TOOLS,
     settings::TOOLS,
     painting::TOOLS,
+    widgets::TOOLS,
+    views::TOOLS,
 ];
 
 /// How long the page may take to put up what a tool changed.

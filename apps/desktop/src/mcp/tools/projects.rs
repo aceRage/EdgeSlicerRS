@@ -138,7 +138,7 @@ fn project_new(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {
 
 /// Puts the file at `path` in `<datadir>/mcp/in`, in a folder of its own so
 /// that it keeps its name.
-fn taken_in(mcp: &Mcp, path: &Path) -> Result<std::path::PathBuf, Fail> {
+pub(super) fn taken_in(mcp: &Mcp, path: &Path) -> Result<std::path::PathBuf, Fail> {
     let failed = |error: std::io::Error| {
         Fail::new(
             "load_failed",

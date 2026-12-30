@@ -292,3 +292,22 @@ fn a_program_is_found_on_the_path() {
     assert!(on_path(&path, "bambu-studio", &there));
     assert!(!on_path(&path, "flatpak", &there));
 }
+
+#[test]
+fn the_guides_the_page_names_are_opened_and_no_other_page() {
+    let page = include_str!("../../ui/calib.js");
+    let guides: Vec<&str> =
+        (page.split('\'').filter(|text| text.starts_with("https://"))).collect();
+    assert!(guides.len() > 5, "{guides:?}");
+    for guide in guides {
+        assert!(shown_page(guide), "{guide}");
+    }
+    for other in [
+        GUIDES,
+        "https://github.com/SoftFever/OrcaSlicer/wiki/../../../x",
+        "https://github.com/SoftFever/OrcaSlicer/wiki/a?b",
+        "https://example.com/",
+    ] {
+        assert!(!shown_page(other), "{other}");
+    }
+}

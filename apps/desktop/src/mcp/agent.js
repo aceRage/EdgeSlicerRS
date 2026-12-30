@@ -15,6 +15,11 @@ window.EdgeAgent = (() => {
   // In a browser (`--serve`) the page fetches its questions itself.
   const served = Boolean(document.currentScript && 'served' in document.currentScript.dataset);
 
+  // What the page copies as text stays in this copy: the clipboard is the
+  // person's.
+  let clip = '';
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { clip = String(text); }, readText: async () => clip } });
+
   // The window is never on screen, where a web view draws no frames: they
   // are given by a timer instead, as often as a screen would.
   if (!served) {
@@ -123,11 +128,11 @@ window.EdgeAgent = (() => {
   }
 
   function stateNow() {
-    if (!loaded()) return { ready: false, tab: 'prepare', dialogs: dialogs(), view: null, notifications: [] };
+    if (!loaded()) return { ready: false, tab: 'prepare', dialogs: can.dialogs(), view: null, notifications: [] };
     return {
       ready: Boolean(state.started && state.project),
       tab: state.tab,
-      dialogs: dialogs(),
+      dialogs: can.dialogs(),
       view: { tab: state.tab },
       notifications: notifications(),
     };

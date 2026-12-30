@@ -304,7 +304,7 @@ fn hand_off(
     }
     let what = match (connect, page, studio) {
         (Some(url), _, _) => outside::HandOff::Connect(url),
-        (_, Some(url), _) if url == outside::CONNECT_INFO_URL => outside::HandOff::Page(url),
+        (_, Some(url), _) if outside::shown_page(&url) => outside::HandOff::Page(url),
         (_, _, Some(file)) => outside::HandOff::BambuStudio(file.into()),
         _ => return "failed:".into(),
     };

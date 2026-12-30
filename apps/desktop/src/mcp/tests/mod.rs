@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::{Mcp, guard::Launch};
 use crate::api::Session;
 
+mod page;
 mod tools;
 
 pub struct Copy {
