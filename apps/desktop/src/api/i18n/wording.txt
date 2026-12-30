@@ -25,6 +25,58 @@ Printer:	GUI/PrinterWebView.cpp:158
 # C++: shown in English in every language.
 It answers so while a head is set to manual.
 Not understood in multiACE's answer, and left out: %s
+%1%: the unit is not connected.
+%1% does not feed head %2%.
+The nozzle size of head %1% is not known, so it cannot be checked against the plate.
+Head %1% has a %2% mm nozzle; the plate was sliced for %3% mm.
+%1% (%2%), head %3%
+Filament %1% has no spool.
+Filament %1%:
+Printer: %1%
+File: %1%
+Filament %1% (%2% %3%) from %4%
+No loaded spool fits filament %1%: load %2%, then check again.
+multiACE %1% cannot be started from here: that needs version 1.94 or newer. Update it on the printer, or use "Send to multiACE" and start the print in its own page.
+Changed: %1%
+It is not known whether the print started. Look at the printer or at %1% before you send it again; nothing is sent a second time from here.
+multiACE handed the file to the printer to be printed. The printer says: %1%
+%1%: the printer does not say which filament is loaded.
+%1% holds %2%, not %3%.
+The print starts at once. Is the plate clear?
+Start the print
+Start the print?
+multiACE found no spool for it.
+multiACE would also print from further spools of the same colour. Started from here, it uses only the spools shown.
+of a version it does not say
+multiACE does not feed the heads now: set it to multi or head mode on the printer.
+multiACE read other filaments from the file than this plate prints. Nothing was started.
+This check is used up. Check the plate again.
+The printer could not be asked again before the start. Nothing was started.
+The printer is no longer as it was checked. Nothing was started; check the plate again.
+Nothing was started.
+Another print is being started.
+multiACE did not start the print:
+multiACE no longer knows of this start.
+multiACE handed the file to the printer to be printed. The printer's state could not be read.
+multiACE did not answer with its preflight. Nothing was started.
+Cancelled
+This multiACE has no preflight for other programs.
+The file is too large for the preflight on the printer.
+multiACE refused the preflight (HTTP %u).
+multiACE's preflight is not one this app understands. Nothing was started.
+multiACE's answer was not understood.
+multiACE does not say whether the printer is idle.
+The printer is moving filament.
+The printer is not idle: %s
+Start the print…
+Check and print…
+multiACE says which spool each filament gets; you check it, then start the print from here.
+multiACE is preparing the print…
+Print with multiACE
+multiACE is checking the plate. This can take a few minutes; nothing prints yet.
+Spool for filament %1%
+No spool
+Asking the printer once more, then starting…
 loading unit %1% slot %2% failed
 multiACE
 The project will have %d filaments.

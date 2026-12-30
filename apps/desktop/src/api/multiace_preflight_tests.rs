@@ -477,6 +477,21 @@ fn what_cannot_be_checked_says_so_and_sends_no_plate_to_the_old() {
 }
 
 #[test]
+fn the_send_dialog_offers_the_addresses_known_and_no_cloud() {
+    let bench = Bench::new();
+    bench.call(
+        "print_host_set",
+        json!({ "host_type": "octoprint", "print_host": "http://127.0.0.1:7125" }),
+    );
+    let known = bench.call("print_host", json!({}));
+    assert_eq!(known["multiace_addresses"], json!(["127.0.0.1"]));
+    let args = json!({ "name": "part.gcode", "multiace": "x.iot.snapmaker.com" });
+    let said = bench.session.call("print_send", &args).unwrap_err();
+    assert!(said.starts_with("This is a cloud address"), "{said}");
+    assert!(bench.printer.asked().is_empty());
+}
+
+#[test]
 fn a_filament_nothing_fits_says_what_to_load() {
     let bench = Bench::new();
     bench.says(|says| {

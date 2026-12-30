@@ -662,6 +662,12 @@ pub fn is_cloud(origin: &str) -> bool {
         || host.contains(".iot.")
 }
 
+pub fn cloud_said() -> String {
+    tr(
+        "This is a cloud address, not the printer. multiACE is reached on the local network: enter the printer's own IP address.",
+    )
+}
+
 /// Why there is no loadout.
 pub struct Refusal {
     pub said: String,
@@ -690,9 +696,7 @@ pub fn reach(typed: &str, cafile: &str, timeouts: Timeouts) -> Result<(String, H
         )
     })?;
     if is_cloud(&origin) {
-        return Err(tr(
-            "This is a cloud address, not the printer. multiACE is reached on the local network: enter the printer's own IP address.",
-        ));
+        return Err(cloud_said());
     }
     let connection = Connection {
         print_host: origin.clone(),

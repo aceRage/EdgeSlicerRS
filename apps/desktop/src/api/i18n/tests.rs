@@ -441,8 +441,11 @@ fn every_word_shown_is_a_message_id_or_listed() {
                 shown.push((name.clone(), line, text));
             }
         } else if !name.ends_with("tests.rs") && !name.contains("/tests/") {
-            for (line, text) in literals_of(source, "tr", true) {
-                shown.push((name.clone(), line, text));
+            // `filled` puts its values into the words it passes to `tr`.
+            for call in ["tr", "filled"] {
+                for (line, text) in literals_of(source, call, true) {
+                    shown.push((name.clone(), line, text));
+                }
             }
         }
     }

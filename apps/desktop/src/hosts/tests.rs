@@ -1202,6 +1202,8 @@ fn a_plate_goes_to_the_multiace_inbox() {
     for bad in ["", "ftp://a", "a b", ":80"] {
         assert!(origin(bad).is_err(), "{bad}");
     }
+    let cloud = origin("https://a1.iot.eu.amazonaws.com").unwrap_err();
+    assert!(cloud.starts_with("This is a cloud address"), "{cloud}");
     assert_eq!(inbox_name("a/b.GCO"), "b.GCO");
     assert_eq!(inbox_name("..."), "plate_1.gcode");
     assert_eq!(inbox_name("part"), "part.gcode");

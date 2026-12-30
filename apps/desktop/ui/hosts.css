@@ -116,6 +116,10 @@ label.device-pick[hidden] { display: none; }
 .send-options h3 { margin: var(--space-2) 0 0; font-size: var(--size-label); color: var(--text-2); font-weight: 600; }
 .send-map td { padding: 2px var(--space-2) 2px 0; white-space: nowrap; }
 .send-map select { min-width: 12em; }
+#ace-print-map td { vertical-align: top; }
+#ace-print-map select { max-width: 100%; }
+#ace-print-map p { margin: 2px 0 0; white-space: normal; }
+#ace-print-status { white-space: pre-line; margin: 0; }
 #send-map-note { white-space: pre-line; margin: 0; }
 #device-status { flex: 1 1 0; min-width: 0; padding-left: var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--size-label); color: var(--text-2); }
 #device-status.state-printing { color: var(--accent); }
