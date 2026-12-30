@@ -2880,6 +2880,15 @@ Known gap: typed settings (values are text until a stage needs them).
     same, so which one comes out is a matter of how that solver breaks
     ties and of the order it is handed the tools in; both are ported as
     they stand, because the tower is a layer taller or shorter by it.
+    Not where the layers above would have more changes from the tool the
+    solver's pick ends with than from another it could end with for the
+    same: then the other is taken (2026-12-30). The reference looks at one
+    layer at a time, and a tie that falls wrong can be met again on every
+    layer: a mix on one part beside two in a third filament had 414 changes
+    for the 331 it needs. No layer costs more by it,
+    but a tower is as deep all the way up as its fullest layer: of the 73
+    test projects it changes one needs 6 % more plastic and one 0.5 %, for
+    a change less each, and the rest up to 23 % less.
   - A tool change follows the reference: pull the filament well back, cool
     the tool being put away (with `ooze_prevention`, to its filament's
     `idle_temperature` where that is set, else by
