@@ -37,6 +37,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-edit` | A part's mesh edited by its faces and edges, as the reference's Edit tool does (MeshEdit.cpp): the flat or gently curved face a triangle is of, the chain an edge is of, a face pushed or pulled, and a chain cut or rounded. The reference sews strips and corner patches into the surface; here one body is laid along the chain and taken off by the exact boolean, or put to the part in an inside corner, which the reference leaves alone |
 | `crates/edge-sculpt` | A part's mesh shaped by a brush, as the reference's Sculpt tool does (MeshSculpt.cpp): eleven brushes, what no brush moves (the area on the bed, sharp edges, a painted mask), and each triangle cut in four |
 | `crates/edge-texture` | Relief from images, as the reference's Texture displacement bakes it (TextureDisplacement.cpp, TextureBake/): the painted surface cut finely enough, each corner moved out by how bright the layers' images are there, and the triangles it can do without taken away again. Images laid from three sides, round a cylinder, round a sphere, from a view, through a frame, or on the surface laid flat (`unwrap/`: cut into pieces at sharp edges or marked seams, each flattened by least squares conformal maps, joined into a net), tiled, turned, blended; a reader and writer of its own for the height images (PNG), bounded in size |
+| `crates/edge-outline` | A printable object from a picture's outline, as the reference's "Image to object..." makes it (ImageTrace.cpp, OutlineObjects.cpp, ImageObjectRecipe.cpp): a PNG or JPEG read (its size looked at first, nothing of its metadata kept) and traced into one shape or a few colours, the silhouette sized and cleaned up, and of it a cookie cutter, a box with a lid or the body and cap of a clicker round a keyboard switch, each a closed mesh on the bed; and the text a project keeps them by |
 | `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts, with the reference's functions (`one_of`, `digits`, `random`, `interpolate_table` …), lists and regular expressions |
 | `crates/edge-time` | How long a G-code file takes, with acceleration: the file is read as a printer reads it and planned as the reference's estimator plans, or as Klipper does |
 | `crates/edge-tower` | The prime tower a nozzle is primed on after a tool change |
@@ -1183,6 +1184,9 @@ Working:
     Those a "Color Pattern..." made (bands of the object by height) are
     ranges like any other; the record of what they were made from
     (`Metadata/edgeslicer_height_patterns.json`) is kept with the object.
+    An object that "Image to object..." made keeps its settings and a small
+    copy of the picture the same way
+    (`Metadata/edgeslicer_image_objects.json`).
     What the reference asks of one object is asked of each by itself here
     too, though objects in the same settings share their regions: whether its
     walls are thought as one set when its shells are made (only with a
