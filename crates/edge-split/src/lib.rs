@@ -30,7 +30,8 @@ pub use dowels::{
     DowelKind, DowelOptions, DowelShape, Fit, ManualRefusal, ManualSite, Site, pick_sites,
 };
 pub use labels::{
-    Label, LabelOptions, LabelStyle, label_mesh, label_pattern_shapes, label_text_shapes,
+    Label, LabelOptions, LabelStyle, label_lines, label_mesh, label_pattern_shapes,
+    label_text_shapes,
 };
 pub use outline::extents;
 pub use pieces::{Mate, Piece, nudged_off};

@@ -140,6 +140,7 @@ pub struct Session {
     handing: Mutex<Option<(String, print_history::Sending)>>,
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
+    split_jobs: Mutex<split_to_fit::Jobs>,
     step: Mutex<step::Held>,
     /// The files being brought in, while they are asked about.
     bringing: Mutex<bringing::Held>,
@@ -623,6 +624,7 @@ mod printers;
 mod rack_request;
 mod settings;
 mod snapmaker_account;
+mod split_to_fit;
 mod spoolman;
 mod step;
 mod store;
@@ -1413,6 +1415,7 @@ impl Session {
             seen: file_colours::Seen::default(),
             handing: Mutex::default(),
             mesh_jobs: Mutex::default(),
+            split_jobs: Mutex::default(),
             step: Mutex::default(),
             bringing: Mutex::default(),
             hosts: Hosts {
@@ -1831,6 +1834,7 @@ impl Session {
             "tower_defaults" => self.tower_defaults(args),
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
+            name if split_to_fit::JSON.contains(&name) => self.split_to_fit_json(name, args),
             name if step::JSON.contains(&name) => self.step_json(name, args),
             name if bringing::JSON.contains(&name) => self.bring_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),

@@ -424,13 +424,25 @@ pub fn label_pattern_shapes(number: usize, stroke: f64) -> Result<(Vec<ExPolygon
     Ok((edge_clip::union(&dots)?, size))
 }
 
-/// The label as what is taken out of its piece, closed, from a little
-/// outside the face to its depth; None for one with nothing to it.
-pub fn label_mesh(label: &Label) -> Result<Option<Mesh>, Error> {
+fn shapes_of(label: &Label) -> Result<Vec<ExPolygon>, Error> {
     let (shapes, _) = match label.pattern {
         Some(number) => label_pattern_shapes(number, label.stroke)?,
         None => label_text_shapes(&label.text, label.height, label.stroke)?,
     };
+    Ok(shapes)
+}
+
+/// The label's outlines on its face, two points a line, to be drawn.
+pub fn label_lines(label: &Label) -> Result<Vec<[f64; 3]>, Error> {
+    Ok(outline::lines(&shapes_of(label)?, |[x, y]| {
+        std::array::from_fn(|a| label.centre[a] + x * label.right[a] + y * label.up[a])
+    }))
+}
+
+/// The label as what is taken out of its piece, closed, from a little
+/// outside the face to its depth; None for one with nothing to it.
+pub fn label_mesh(label: &Label) -> Result<Option<Mesh>, Error> {
+    let shapes = shapes_of(label)?;
     if shapes.is_empty() || label.depth <= 0.0 {
         return Ok(None);
     }

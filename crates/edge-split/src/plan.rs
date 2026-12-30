@@ -300,6 +300,14 @@ impl Plan {
             .collect()
     }
 
+    /// The outlines of a pair's patches on their plane, two points a line,
+    /// to be drawn.
+    pub fn mate_lines(&self, mate: usize) -> Vec<[f64; 3]> {
+        let mate = &self.mates[mate];
+        let plane = &self.planes[self.faces[mate.face].plane];
+        outline::lines(&mate.patches, |p| on_plane(plane.axis, plane.at, p))
+    }
+
     /// The piece of a section a point is of, by the pieces' boxes.
     pub fn piece_at(&self, among: &[usize], p: [f64; 3]) -> Option<usize> {
         pieces::piece_at(&self.pieces, among, p)

@@ -274,3 +274,20 @@ pub(crate) fn overlap(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
 pub(crate) fn units(mm: f64) -> Coord {
     scaled(mm)
 }
+
+/// The outlines of shapes as lines, two points each, put where `place` says.
+pub(crate) fn lines(shapes: &[ExPolygon], place: impl Fn([f64; 2]) -> [f64; 3]) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    for ring in shapes
+        .iter()
+        .flat_map(|shape| std::iter::once(&shape.contour).chain(&shape.holes))
+    {
+        let at: Vec<[f64; 3]> = (ring.points.iter())
+            .map(|p| place(mm(*p)))
+            .collect();
+        for (index, from) in at.iter().enumerate() {
+            out.extend([*from, at[(index + 1) % at.len()]]);
+        }
+    }
+    out
+}
