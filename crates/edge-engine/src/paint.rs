@@ -330,6 +330,11 @@ pub(crate) fn run_scale(
 /// (they are far narrower than the closing radius) and leave only the
 /// outside to share the layer out from.
 ///
+/// Each is simplified by `simplify`, as the layers themselves are: paint cut
+/// from the outline before that would leave steps of some micrometres in the
+/// layer's edge wherever two colours meet, and tree supports are held up from
+/// the corners of what hangs over.
+///
 /// Nothing is cut from `ends_at` up, where the object's own layers end
 /// though the plate's go on.
 pub(crate) fn outlines(
@@ -337,6 +342,7 @@ pub(crate) fn outlines(
     ends_at: Option<f64>,
     planes: &[f64],
     making: edge_slice::Making,
+    simplify: edge_geom::Coord,
     base: usize,
 ) -> Result<Vec<Vec<ExPolygon>>, ClipError> {
     /// Ten times the reference's `SCALED_EPSILON`, in scaled units.
@@ -351,15 +357,18 @@ pub(crate) fn outlines(
     });
     let parts = (object.parts.par_iter().enumerate())
         .map(|(at, part)| {
-            edge_slice::slice_regions(
+            edge_slice::slice_regions_by_object(
                 &[edge_slice::Body {
                     solid: part,
                     negative: object.negative.as_ref(),
                     filament: base,
                     cut: (object.part_cuts.get(at)).map(|cut| (cut, object.negative_cut.as_ref())),
                 }],
+                &[object.object],
                 &planes[..own],
                 making,
+                &[],
+                simplify,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -626,13 +635,71 @@ mod tests {
 
     #[test]
     fn parts_a_micrometre_apart_are_one_outline_and_wider_cracks_stay() {
-        let touching = outlines(&two_boxes(0.001), None, &[0.5], 0.into(), 1).unwrap();
+        let touching = outlines(&two_boxes(0.001), None, &[0.5], 0.into(), 0, 1).unwrap();
         assert_eq!(touching[0].len(), 1);
         assert!((area(&touching[0]) - 200.0).abs() < 0.01);
         // Three micrometres is more than growing each side by one closes,
         // and the crack between the boxes is kept.
-        let apart = outlines(&two_boxes(0.003), None, &[0.5], 0.into(), 1).unwrap();
+        let apart = outlines(&two_boxes(0.003), None, &[0.5], 0.into(), 0, 1).unwrap();
         assert_eq!(apart[0].len(), 2);
+    }
+
+    #[test]
+    fn paint_is_cut_from_the_outline_the_layer_has() {
+        // Round, 16 mm across with 288 sides: the corners stand 1.9 µm out
+        // from the lines past them, so the layers, simplified by 2.5, have
+        // every other one at most.
+        let rim = |at: usize, z: f64| -> [f32; 3] {
+            let turn = std::f64::consts::TAU * at as f64 / 288.0;
+            [
+                (8.0 * turn.cos()) as f32,
+                (8.0 * turn.sin()) as f32,
+                z as f32,
+            ]
+        };
+        let mut soup = Vec::new();
+        for at in 0..288 {
+            let (a, b) = (rim(at, 0.0), rim(at + 1, 0.0));
+            let (c, d) = (rim(at, 1.0), rim(at + 1, 1.0));
+            soup.extend([[a, b, d], [a, d, c]]);
+            soup.extend([[[0.0, 0.0, 0.0], b, a], [[0.0, 0.0, 1.0], c, d]]);
+        }
+        let mut object = two_boxes(1.0);
+        object.parts = vec![edge_mesh::Mesh::from_triangle_soup(soup)];
+        let layer = edge_slice::slice_regions_by_object(
+            &[edge_slice::Body {
+                solid: &object.parts[0],
+                negative: None,
+                filament: 1,
+                cut: None,
+            }],
+            &[None],
+            &[0.5],
+            0,
+            &[],
+            2_500,
+        )
+        .unwrap();
+        let count = |outline: &[ExPolygon]| outline[0].contour.points.len();
+        assert!(
+            count(&layer[0].regions) < 200,
+            "{}",
+            count(&layer[0].regions)
+        );
+        let painted = outlines(&object, None, &[0.5], 0.into(), 2_500, 1).unwrap();
+        // Nothing of either lies outside the other: colours put side by side
+        // have the layer's edge and no steps in it.
+        for (one, other) in [
+            (&layer[0].regions, &painted[0]),
+            (&painted[0], &layer[0].regions),
+        ] {
+            let out = edge_clip::difference(one, other).unwrap();
+            assert!(area(&out) < 1e-6, "{}", area(&out));
+        }
+        // As cut it is another outline, 0.05 mm² larger.
+        let as_cut = outlines(&object, None, &[0.5], 0.into(), 0, 1).unwrap();
+        assert_eq!(count(&as_cut[0]), 288);
+        assert!(area(&as_cut[0]) - area(&painted[0]) > 0.03);
     }
 
     #[test]

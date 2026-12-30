@@ -3004,9 +3004,15 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 .par_iter()
                 .zip(&weighed)
                 .map(|(object, (from, _, paint, least, same, laid_in))| {
-                    let own =
-                        crate::paint::outlines(object, ends_at(object), &planes, making, *from)
-                            .map_err(|e| e.to_string())?;
+                    let own = crate::paint::outlines(
+                        object,
+                        ends_at(object),
+                        &planes,
+                        making,
+                        simplify,
+                        *from,
+                    )
+                    .map_err(|e| e.to_string())?;
                     let outlines: Vec<&[ExPolygon]> = own.iter().map(Vec::as_slice).collect();
                     let facets: Vec<edge_paint::Facet> = object
                         .facets
@@ -3233,7 +3239,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 );
             }
             // In whichever filament: only the outline is asked for.
-            let own = crate::paint::outlines(object, ends_at(object), &planes, making, 1)
+            let own = crate::paint::outlines(object, ends_at(object), &planes, making, simplify, 1)
                 .map_err(|e| e.to_string())?;
             let facets: Vec<edge_paint::Facet> = (object.facets.iter())
                 .map(|facet| edge_paint::Facet {
@@ -3869,6 +3875,12 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         // elephant's foot, whose outline is the one they had before. Hardly
         // any thickness, but the layers of a part are compared by it and the
         // branches of tree supports stand by it.
+        //
+        // Where two regions meet on a straight edge each has a corner, a few
+        // units off it as those are rounded. The reference's clipping library
+        // leaves out corners on a line; here they are taken out again, or a
+        // tree's tips are set out along the edge from another place.
+        const EVEN: edge_geom::Coord = 20;
         if in_several.contains(&true) && !shares.is_empty() {
             (layers.par_iter_mut().enumerate())
                 .skip(elephant_layers)
@@ -3896,7 +3908,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                             edge_clip::Join::MITER,
                         )?);
                     }
-                    layer.regions = whole;
+                    layer.regions = edge_clip::simplify(&whole, EVEN)?;
                     Ok::<_, edge_clip::ClipError>(())
                 })?;
         }
