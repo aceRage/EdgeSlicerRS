@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark light">
+<title>{{name}}</title>
+<style>
+:root{--back:#101318;--card:#181c23;--line:#2a303a;--text:#d6dbe3;--quiet:#8b93a1;--mark:#35c2a5}
+@media (prefers-color-scheme:light){:root{--back:#f5f6f8;--card:#fff;--line:#d9dde4;--text:#1b2028;--quiet:#5d6675;--mark:#0b8a72}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--back);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+#topbar{position:sticky;top:0;z-index:2;background:var(--back);border-bottom:1px solid var(--line);padding:max(8px,env(safe-area-inset-top)) 12px 8px}
+.tbrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#tabs{display:flex;gap:4px}
+.tab,.chip{font:inherit;color:var(--quiet);background:none;border:1px solid transparent;border-radius:999px;padding:4px 12px;cursor:pointer;display:inline-flex;align-items:center}
+.tab.active{color:var(--text);border-color:var(--line);background:var(--card)}
+#chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border-color:var(--line)}
+.chip span{white-space:nowrap}
+.chip[aria-pressed=true]{color:var(--text);border-color:var(--mark)}
+:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+#wall{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:10px;padding:10px 12px max(12px,env(safe-area-inset-bottom))}
+.cell{position:relative;margin:0;aspect-ratio:16/9;background:#000;border-radius:10px;overflow:hidden}
+.cell iframe,.cell img{display:block;width:100%;height:100%;border:0;object-fit:contain}
+.cell figcaption{position:absolute;left:8px;top:8px;max-width:70%;padding:2px 9px;border-radius:999px;background:#000a;color:#fff;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+.cell button{position:absolute;right:6px;top:6px;min-width:44px;min-height:32px;border:0;border-radius:8px;background:#000a;color:#fff;font:inherit;font-size:13px;cursor:pointer}
+.cell.large{position:fixed;inset:0;z-index:3;border-radius:0;aspect-ratio:auto}
+#note{max-width:28em;margin:0 auto;padding:10vh 22px;color:var(--quiet);text-align:center}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header id="topbar">
+<div class="tbrow">
+<nav id="tabs">
+<button class="tab" type="button" data-view="streams">Cameras</button>
+<button class="tab" type="button" data-view="prepare">Slice</button>
+</nav>
+<div id="chips"></div>
+</div>
+</header>
+<main id="wall"></main>
+<p id="note" role="status" hidden></p>
+<script>
+'use strict';
+// The page the apps show in their Stream tab (its names of elements, the
+// stored view and __edgeActive are the ones they know from the C++ hub's
+// stream_center.html), and what a browser shows of the link. It says only
+// what /state tells it, as text.
+const VIEW = 'snorca_remote_view';
+const HIDDEN = 'edgeslicer_hidden_cameras';
+const EVERY = 15000;
+const wall = document.getElementById('wall');
+const chips = document.getElementById('chips');
+const note = document.getElementById('note');
+const tabs = [...document.querySelectorAll('.tab')];
+
+const kept = (key, other) => { try { return localStorage.getItem(key) ?? other; } catch { return other; } };
+const keep = (key, value) => { try { localStorage.setItem(key, value); } catch { /* not kept then */ } };
+
+let view = kept(VIEW, 'streams') === 'prepare' ? 'prepare' : 'streams';
+let hidden = new Set();
+try { hidden = new Set(JSON.parse(kept(HIDDEN, '[]'))); } catch { /* none */ }
+let cameras = [];
+let known = false;
+let active = true;
+let timer = 0;
+// The tiles on the page, by camera: { cell, media, retry }.
+const tiles = new Map();
+
+const shows = () => active && !document.hidden && view === 'streams';
+
+function address(camera, many) {
+  const id = encodeURIComponent(camera.id);
+  if (camera.rkind === 'go2rtc') return `/stream.html?src=${encodeURIComponent(camera.rname)}&mode=mse`;
+  return `${camera.rkind === 'elegoo' ? 'elegoo' : 'bambu'}?id=${id}${many ? '&fps=10' : ''}`;
+}
+
+// The one thing that surely ends a camera's connection.
+function unplug(tile) {
+  clearTimeout(tile.retry);
+  if (!tile.media) return;
+  tile.media.onerror = null;
+  tile.media.src = 'about:blank';
+  tile.media.remove();
+  tile.media = null;
+}
+
+function plug(tile, camera, many) {
+  const video = camera.rkind === 'go2rtc';
+  const media = document.createElement(video ? 'iframe' : 'img');
+  const src = address(camera, many);
+  if (video) { media.allow = 'autoplay; fullscreen'; media.title = camera.alias; } else media.alt = camera.alias;
+  let failures = 0;
+  media.onerror = () => {
+    failures += 1;
+    tile.retry = setTimeout(() => { media.src = `${src}&retry=${failures}`; }, Math.min(1000 * failures, 10000));
+  };
+  media.src = src;
+  tile.media = media;
+  tile.cell.prepend(media);
+}
+
+function tile(camera) {
+  const cell = document.createElement('figure');
+  cell.className = 'cell';
+  const name = document.createElement('figcaption');
+  name.textContent = camera.alias;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Enlarge';
+  button.onclick = () => { button.textContent = cell.classList.toggle('large') ? 'Close' : 'Enlarge'; };
+  cell.append(name, button);
+  return { cell, media: null, retry: 0 };
+}
+
+function draw() {
+  for (const tab of tabs) tab.classList.toggle('active', tab.dataset.view === view);
+  chips.hidden = view !== 'streams' || cameras.length < 2;
+  chips.replaceChildren(...cameras.map((camera) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip';
+    chip.setAttribute('aria-pressed', String(!hidden.has(camera.id)));
+    const name = document.createElement('span');
+    name.textContent = camera.alias;
+    chip.append(name);
+    chip.onclick = () => {
+      if (!hidden.delete(camera.id)) hidden.add(camera.id);
+      keep(HIDDEN, JSON.stringify([...hidden]));
+      draw();
+    };
+    return chip;
+  }));
+  const wanted = shows() ? cameras.filter((camera) => !hidden.has(camera.id)) : [];
+  for (const [id, one] of tiles) {
+    const camera = wanted.find((c) => c.id === id);
+    // Another name of the stream: a new link, or another kind of camera.
+    if (camera && one.plays === camera.rkind + camera.rname) continue;
+    unplug(one);
+    if (view !== 'streams' || !cameras.some((c) => c.id === id) || hidden.has(id) || camera) { one.cell.remove(); tiles.delete(id); }
+  }
+  for (const camera of wanted) {
+    let one = tiles.get(camera.id);
+    if (!one) { one = tile(camera); tiles.set(camera.id, one); wall.append(one.cell); }
+    if (!one.media) { one.plays = camera.rkind + camera.rname; plug(one, camera, wanted.length > 1); }
+  }
+  wall.hidden = view !== 'streams';
+  let said = '';
+  if (view === 'prepare') said = 'This hub does not slice from the phone yet. Slice in EdgeSlicer on the computer.';
+  else if (known && !cameras.length) said = 'No camera yet. A printer\'s camera appears here once the printer answers.';
+  else if (known && cameras.every((camera) => hidden.has(camera.id))) said = 'Every camera is hidden. Tap a name above to show it.';
+  note.textContent = said;
+  note.hidden = !said;
+}
+
+async function look() {
+  clearTimeout(timer);
+  if (!shows()) return;
+  try {
+    const answer = await fetch('state', { cache: 'no-store' });
+    if (answer.status === 404) { location.reload(); return; }
+    if (answer.ok) {
+      const { hosts } = await answer.json();
+      cameras = hosts.filter((camera) => ['go2rtc', 'p1', 'elegoo'].includes(camera.rkind));
+      known = true;
+      draw();
+    }
+  } catch { /* The next look finds it. */ }
+  timer = setTimeout(look, EVERY);
+}
+
+function changed() { draw(); look(); }
+
+for (const tab of tabs) tab.onclick = () => { view = tab.dataset.view; keep(VIEW, view); changed(); };
+// The app says whether its Stream tab is the one that shows.
+window.__edgeActive = (on) => { if (active !== !!on) { active = !!on; changed(); } };
+document.addEventListener('visibilitychange', changed);
+changed();
+</script>
+</body>
+</html>
