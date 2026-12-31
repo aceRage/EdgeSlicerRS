@@ -14,12 +14,14 @@ mod events;
 mod http;
 mod hub;
 mod known;
+mod mp4;
 mod net;
 mod pairing;
 pub mod printers;
 pub mod qr;
 mod server;
 mod settings;
+mod video;
 
 pub use hub::{Config, Hub, secret};
 pub use server::{Ports, Reach};

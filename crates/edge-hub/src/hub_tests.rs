@@ -44,7 +44,7 @@ impl Up {
         Self::with(Mocks(Vec::new()), None)
     }
 
-    pub(crate) fn with(printers: Mocks, control: Option<String>) -> Self {
+    pub(crate) fn with(printers: impl Printers, control: Option<String>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let hub = Hub::open(Config {
             printers: Arc::new(printers),

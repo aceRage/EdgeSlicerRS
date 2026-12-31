@@ -6,9 +6,10 @@
 //! slow phone misses pictures and never holds up the others or fills the
 //! memory. A moment after the last viewer left, the printer is let go.
 //!
-//! Only what already comes as single pictures. A camera that sends H.264
-//! would have to be decoded and encoded again, which is out of reach for a
-//! small computer and is not done here.
+//! That is for cameras that send single pictures. The video of one that
+//! sends H.264 is handed on as it is, in another wrapping (`video.rs`):
+//! decoding and encoding it again is out of reach for a small computer and
+//! is not done here.
 
 use std::{
     collections::HashMap,
@@ -27,7 +28,10 @@ use edge_devices::{
 };
 use serde_json::{Value, json};
 
-use crate::http::{Answer, decoded};
+use crate::{
+    http::{Answer, decoded},
+    video::Video,
+};
 
 /// A printer is let go this long after the last viewer (`kLingerMs`).
 const LINGER: Duration = Duration::from_millis(1500);
@@ -38,22 +42,31 @@ const NEXT: Duration = Duration::from_secs(20);
 const TAKES: Duration = Duration::from_secs(10);
 /// Between two pictures, where the family does not say.
 const PACE: Duration = Duration::from_millis(100);
+/// How long a camera waits for the one before it to be let go.
+const LET_GO: Duration = Duration::from_secs(5);
+const ONE_AT_A_TIME: &str = "Another Bambu printer's camera is being shown, and only one can be at a time. Close that one first.";
 /// Viewers of all cameras together.
 const MOST: usize = 32;
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What the apps call the route of a printer's camera: "p1" (`/bambu`) or
-/// "elegoo" (`/elegoo`, asked for its state first). None for a camera they
-/// cannot be shown from here.
-pub fn kind(caps: &Caps, reading: &Reading, ip: &str) -> Option<&'static str> {
+/// The Bambu models whose camera sends single pictures ("local" for
+/// `liveview` in the reference's resources/printers); the others send H.264.
+const BAMBU_PICTURES: [&str; 5] = ["P1P", "P1S", "A1", "A1 mini", "A2L"];
+
+/// What the apps call the route of a printer's camera: "p1" (`/bambu`),
+/// "elegoo" (`/elegoo`, asked for its state first) or "go2rtc" (H.264, over
+/// `/api/ws`). None for a camera they cannot be shown from here.
+pub fn kind(caps: &Caps, reading: &Reading, ip: &str, model: &str) -> Option<&'static str> {
     if caps.camera_frames {
-        return Some(if caps.family == "elegoo" {
-            "elegoo"
-        } else {
-            "p1"
+        let model = model.trim();
+        let model = model.strip_prefix("Bambu Lab ").unwrap_or(model);
+        return Some(match caps.family {
+            "elegoo" => "elegoo",
+            "bambu" if !model.is_empty() && !BAMBU_PICTURES.contains(&model) => VIDEO,
+            _ => "p1",
         });
     }
     stream_of(caps, reading, ip).map(|_| "p1")
@@ -66,21 +79,38 @@ fn stream_of(caps: &Caps, reading: &Reading, ip: &str) -> Option<Target> {
     target_of(url, ip).filter(|target| !target.host.is_empty())
 }
 
+/// The kind of a camera that sends H.264.
+pub const VIDEO: &str = "go2rtc";
+
 #[derive(Default)]
-struct Now {
+pub(crate) struct Now {
     viewers: usize,
     left: Option<Instant>,
+    pub video: Video,
     seq: u64,
     picture: Arc<Vec<u8>>,
     kind: &'static str,
     /// It is over, and why.
-    ended: Option<String>,
+    pub ended: Option<String>,
+    /// The printer has been let go too.
+    done: bool,
 }
 
 #[derive(Default)]
-struct Feed {
-    now: Mutex<Now>,
-    changed: Condvar,
+pub(crate) struct Feed {
+    pub now: Mutex<Now>,
+    pub changed: Condvar,
+    way: Way,
+}
+
+/// How a camera is come by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Way {
+    /// Its H.264 is wanted, not single pictures.
+    pub video: bool,
+    /// Of the cameras with this only one can be had at a time (a Bambu
+    /// printer's: ULTRANET_BRIDGE.md, section 15.1).
+    pub alone: bool,
 }
 
 /// The cameras being looked at.
@@ -88,7 +118,7 @@ struct Feed {
 pub struct Cameras(Arc<Mutex<HashMap<String, Arc<Feed>>>>);
 
 /// One who looks. The camera is let go with the last of them.
-pub struct Viewer(Arc<Feed>);
+pub struct Viewer(pub(crate) Arc<Feed>);
 
 impl Drop for Viewer {
     fn drop(&mut self) {
@@ -116,14 +146,13 @@ impl Pictures {
         match self {
             Self::Family(found) => {
                 let call = |action: &str, args: Value| found.device.camera(action, &args);
-                // The apps are shown pictures; the desktop's page plays more.
-                let started = call("start", json!({ "h264": false }))?;
-                if started["kind"]
-                    .as_str()
-                    .is_some_and(|kind| !matches!(kind, "jpeg" | "mjpeg"))
-                {
+                let started = call("start", json!({ "h264": feed.way.video }))?;
+                let video = started["kind"] == "h264";
+                if video != feed.way.video {
                     let _ = call("stop", json!({}));
-                    return Err("This camera's video has to be converted for a phone, which this hub does not do.".into());
+                    return Err(
+                        "This camera sends another kind of video than its model does.".into(),
+                    );
                 }
                 let pace = started["pace"].as_u64().map_or(PACE, Duration::from_millis);
                 let ended = pump(feed, pace, |after| call("frame", json!({ "after": after })));
@@ -157,6 +186,9 @@ fn pump(
     loop {
         {
             let mut now = lock(&feed.now);
+            if now.ended.is_some() {
+                return Ok(());
+            }
             if now.viewers == 0 && now.left.is_none_or(|at| at.elapsed() >= LINGER) {
                 // Said under the lock: who comes now begins anew.
                 now.ended = Some(String::new());
@@ -173,6 +205,17 @@ fn pump(
             now.kind = kind;
             feed.changed.notify_all();
         }
+        let units = answer["units"].as_array().map_or(&[][..], Vec::as_slice);
+        if feed.way.video && !units.is_empty() {
+            let mut now = lock(&feed.now);
+            for unit in units {
+                after = unit["seq"].as_u64().or(after);
+                if now.video.take(unit) {
+                    now.seq += 1;
+                }
+            }
+            feed.changed.notify_all();
+        }
         std::thread::sleep(pace.saturating_sub(since.elapsed()));
     }
 }
@@ -183,6 +226,7 @@ impl Cameras {
     pub fn watch(
         &self,
         id: &str,
+        way: Way,
         told: impl Fn(&str) -> String + Send + 'static,
         pictures: impl FnOnce() -> Result<Pictures, String>,
     ) -> Result<Viewer, String> {
@@ -198,13 +242,36 @@ impl Cameras {
         if let Some(feed) = feeds.get(id) {
             let mut now = lock(&feed.now);
             if now.ended.is_none() {
+                if feed.way != way {
+                    return Err("This camera is not shown that way.".into());
+                }
                 now.viewers += 1;
                 drop(now);
                 return Ok(Viewer(feed.clone()));
             }
         }
+        // The one before it is let go first, or its end would be this
+        // one's: the same camera's, or the last of those only one of which
+        // can be had.
+        let mut before = Vec::new();
+        for (other, feed) in feeds.iter() {
+            if other == id || (way.alone && feed.way.alone) {
+                let now = lock(&feed.now);
+                if now.viewers > 0 && now.ended.is_none() {
+                    return Err(ONE_AT_A_TIME.into());
+                }
+                drop(now);
+                before.push(feed.clone());
+            }
+        }
         let pictures = pictures()?;
-        let feed = Arc::new(Feed::default());
+        for feed in &before {
+            lock(&feed.now).ended.get_or_insert_default();
+        }
+        let feed = Arc::new(Feed {
+            way,
+            ..Feed::default()
+        });
         lock(&feed.now).viewers = 1;
         feeds.insert(id.to_owned(), feed.clone());
         let (all, of, runs) = (self.0.clone(), id.to_owned(), feed.clone());
@@ -212,10 +279,15 @@ impl Cameras {
             .name("hub camera".into())
             .stack_size(512 * 1024)
             .spawn(move || {
+                for feed in before {
+                    feed.let_go();
+                }
                 let ended = pictures.run(&runs);
                 let mut now = lock(&runs.now);
+                now.done = true;
                 now.ended = Some(ended.err().map_or_else(String::new, |why| told(&why)));
                 now.picture = Arc::default();
+                now.video = Video::default();
                 runs.changed.notify_all();
                 drop(now);
                 // Only itself: another may have begun meanwhile.
@@ -239,6 +311,17 @@ impl Cameras {
             Some((false, None)) => "connecting",
         };
         json!({ "state": state, "message": "" })
+    }
+}
+
+impl Feed {
+    /// Waits until its printer has been let go, or takes too long over it.
+    fn let_go(&self) {
+        let now = lock(&self.now);
+        drop(
+            self.changed
+                .wait_timeout_while(now, LET_GO, |now| !now.done),
+        );
     }
 }
 
@@ -309,6 +392,10 @@ impl Viewer {
 }
 
 #[cfg(test)]
+#[path = "cameras_tests.rs"]
+mod more_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -321,7 +408,8 @@ mod tests {
         let target = target_of(&url, "127.0.0.1").unwrap();
         let cameras = Cameras::default();
         let told = |why: &str| format!("masked, {} bytes", why.len());
-        let viewer = (cameras.watch("1", told, || Ok(Pictures::Stream(target)))).unwrap();
+        let viewer =
+            (cameras.watch("1", Way::default(), told, || Ok(Pictures::Stream(target)))).unwrap();
         let ended = viewer.next(0, FIRST).unwrap_err();
         assert!(ended.starts_with("masked, "), "{ended}");
     }

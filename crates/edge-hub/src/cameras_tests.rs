@@ -22,7 +22,9 @@ fn at(stream: &Stream) -> Pictures {
 fn pair() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    phone.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    phone
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     (phone, listener.accept().unwrap().0)
 }
 
@@ -57,7 +59,9 @@ fn however_many_look_the_printer_is_asked_once_and_let_go_after_the_last() {
     assert_eq!(cameras.state("a")["state"], "idle");
     let mut phones = Vec::new();
     for _ in 0..4 {
-        let viewer = cameras.watch("a", || Ok(at(&printer))).unwrap();
+        let viewer = cameras
+            .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+            .unwrap();
         let (phone, hub) = pair();
         std::thread::spawn(move || viewer.play(hub, 0));
         phones.push(phone);
@@ -68,12 +72,18 @@ fn however_many_look_the_printer_is_asked_once_and_let_go_after_the_last() {
         assert!(head.contains("multipart/x-mixed-replace; boundary=frame"));
     }
     assert_eq!(cameras.state("a")["state"], "live");
-    assert_eq!(printer.taken.load(Ordering::SeqCst), 1, "one connection for all");
+    assert_eq!(
+        printer.taken.load(Ordering::SeqCst),
+        1,
+        "one connection for all"
+    );
     phones.truncate(1);
     pictures(&mut phones[0], 3);
     assert_eq!(printer.open.load(Ordering::SeqCst), 1);
     phones.clear();
-    wait_for("the printer is let go", || printer.open.load(Ordering::SeqCst) == 0);
+    wait_for("the printer is let go", || {
+        printer.open.load(Ordering::SeqCst) == 0
+    });
     wait_for("nothing is kept", || lock(&cameras.0).is_empty());
     assert_eq!(cameras.state("a")["state"], "idle");
 }
@@ -84,7 +94,9 @@ fn a_phone_that_takes_nothing_holds_up_no_other() {
     let cameras = Cameras::default();
     let mut all = Vec::new();
     for _ in 0..2 {
-        let viewer = cameras.watch("a", || Ok(at(&printer))).unwrap();
+        let viewer = cameras
+            .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+            .unwrap();
         let (phone, hub) = pair();
         std::thread::spawn(move || viewer.play(hub, 0));
         all.push(phone);
@@ -97,15 +109,26 @@ fn a_phone_that_takes_nothing_holds_up_no_other() {
 fn a_camera_that_does_not_play_says_so() {
     let printer = Stream::start(Video::Full);
     let cameras = Cameras::default();
-    let viewer = cameras.watch("a", || Ok(at(&printer))).unwrap();
+    let viewer = cameras
+        .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+        .unwrap();
     let (mut phone, hub) = pair();
     std::thread::spawn(move || viewer.play(hub, 0));
     let mut said = String::new();
     phone.read_to_string(&mut said).unwrap();
-    assert!(said.starts_with("HTTP/1.1 503 ") && said.contains("X-Elegoo-Camera: failed"), "{said}");
+    assert!(
+        said.starts_with("HTTP/1.1 503 ") && said.contains("X-Elegoo-Camera: failed"),
+        "{said}"
+    );
     assert!(said.contains("\"state\":\"failed\""));
     // Not a second connection for one that cannot be had at all.
-    assert!(cameras.watch("b", || Err("no such printer".into())).is_err());
+    assert!(
+        cameras
+            .watch("b", Way::default(), str::to_owned, || Err(
+                "no such printer".into()
+            ))
+            .is_err()
+    );
     assert!(!lock(&cameras.0).contains_key("b"));
 }
 
@@ -113,12 +136,18 @@ fn a_camera_that_does_not_play_says_so() {
 fn a_wall_of_phones_can_ask_for_fewer_pictures() {
     let printer = Stream::start(Video::Plays);
     let cameras = Cameras::default();
-    let viewer = cameras.watch("a", || Ok(at(&printer))).unwrap();
+    let viewer = cameras
+        .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+        .unwrap();
     let (mut phone, hub) = pair();
     std::thread::spawn(move || viewer.play(hub, 5));
     let since = Instant::now();
     pictures(&mut phone, 3);
-    assert!(since.elapsed() >= Duration::from_millis(550), "{:?}", since.elapsed());
+    assert!(
+        since.elapsed() >= Duration::from_millis(550),
+        "{:?}",
+        since.elapsed()
+    );
 }
 
 #[test]
@@ -132,7 +161,7 @@ fn only_a_stream_of_the_printers_own_is_opened() {
             camera: Some(url.into()),
             ..Reading::default()
         };
-        kind(&caps, &reading, "192.0.2.7")
+        kind(&caps, &reading, "192.0.2.7", "")
     };
     assert_eq!(of("http://192.0.2.7:8080/?action=stream"), Some("p1"));
     assert_eq!(of("http://192.0.2.8/webcam"), None);
@@ -143,7 +172,10 @@ fn only_a_stream_of_the_printers_own_is_opened() {
         family,
         ..Caps::default()
     };
-    assert_eq!(kind(&frames("elegoo"), &Reading::default(), ""), Some("elegoo"));
-    assert_eq!(kind(&frames("u1"), &Reading::default(), ""), Some("p1"));
-    assert_eq!(kind(&Caps::default(), &Reading::default(), ""), None);
+    assert_eq!(
+        kind(&frames("elegoo"), &Reading::default(), "", ""),
+        Some("elegoo")
+    );
+    assert_eq!(kind(&frames("u1"), &Reading::default(), "", ""), Some("p1"));
+    assert_eq!(kind(&Caps::default(), &Reading::default(), "", ""), None);
 }

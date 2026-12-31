@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<title>Camera</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+video{display:block;width:100%;height:100%;object-fit:contain}
+p{position:absolute;inset:auto 0 0;margin:0;padding:10px 14px;color:#d6dbe3;font:14px/1.4 system-ui,sans-serif;text-align:center;background:#0009}
+p:empty{display:none}
+</style>
+</head>
+<body>
+<video autoplay muted playsinline></video>
+<p role="status"></p>
+<script>
+'use strict';
+// One camera's H.264, as this hub sends it over /api/ws: an MP4's start,
+// then one fragment a picture. Safari on a phone has ManagedMediaSource
+// alone.
+const Source = window.ManagedMediaSource || window.MediaSource;
+const video = document.querySelector('video');
+const note = document.querySelector('p');
+const name = new URLSearchParams(location.search).get('src') || '';
+const CODECS = ['avc1.640029', 'avc1.64002A', 'avc1.640033', 'avc1.4D401F', 'avc1.42E01E'];
+// Behind the newest picture by more than this (s), it jumps to it.
+const BEHIND = 2;
+let socket = null;
+let failures = 0;
+let timer = 0;
+let address = '';
+
+function stop() {
+  clearTimeout(timer);
+  if (socket) { socket.onclose = null; socket.onmessage = null; socket.close(); }
+  socket = null;
+}
+
+function again(why) {
+  stop();
+  if (why) note.textContent = why;
+  failures += 1;
+  if (!document.hidden) timer = setTimeout(start, Math.min(1000 * failures, 10000));
+}
+
+function start() {
+  stop();
+  if (!Source) { note.textContent = 'This browser cannot play a camera\'s video.'; return; }
+  const source = new Source();
+  const mine = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?src=${encodeURIComponent(name)}`);
+  socket = mine;
+  mine.binaryType = 'arraybuffer';
+  let buffer = null;
+  const waiting = [];
+  const opened = new Promise((done) => source.addEventListener('sourceopen', done, { once: true }));
+  const feed = () => {
+    if (mine !== socket || !buffer || buffer.updating) return;
+    try {
+      const { buffered } = buffer;
+      if (buffered.length) {
+        const from = buffered.start(0);
+        const end = buffered.end(buffered.length - 1);
+        if (video.currentTime < from || end - video.currentTime > BEHIND) video.currentTime = Math.max(from, end - 0.2);
+        if (end - from > 30) { buffer.remove(from, end - 15); return; }
+      }
+      if (waiting.length) buffer.appendBuffer(waiting.shift());
+    } catch (error) {
+      again('The camera\'s video could not be played.');
+    }
+  };
+  mine.onopen = () => mine.send(JSON.stringify({ type: 'mse', value: CODECS.filter((codec) => Source.isTypeSupported(`video/mp4; codecs="${codec}"`)).join(',') || 'none' }));
+  mine.onmessage = async ({ data }) => {
+    if (typeof data !== 'string') { waiting.push(data); if (waiting.length > 600) again(); else feed(); return; }
+    const said = JSON.parse(data);
+    if (said.type === 'error') { again(said.value); return; }
+    if (said.type !== 'mse') return;
+    await opened;
+    if (mine !== socket) return;
+    try {
+      buffer = source.addSourceBuffer(said.value);
+    } catch (error) {
+      again('This browser cannot play this camera\'s video.');
+      return;
+    }
+    buffer.mode = 'segments';
+    buffer.addEventListener('updateend', feed);
+    feed();
+  };
+  mine.onclose = () => again();
+  video.disableRemotePlayback = true;
+  if (address) URL.revokeObjectURL(address);
+  address = URL.createObjectURL(source);
+  video.src = address;
+  video.play().catch(() => {});
+}
+
+video.addEventListener('playing', () => { failures = 0; note.textContent = ''; });
+// Nobody looks: the printer's camera is let go.
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else { failures = 0; start(); } });
+start();
+</script>
+</body>
+</html>

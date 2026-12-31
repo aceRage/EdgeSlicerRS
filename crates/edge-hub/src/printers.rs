@@ -26,7 +26,7 @@ use ring::hmac;
 use serde_json::{Value, json};
 
 use crate::{
-    cameras::{self, Cameras, Pictures, Viewer},
+    cameras::{self, Cameras, Pictures, VIDEO, Viewer, Way},
     events::{Seen, Watch, clip},
     http::{decoded, percent_encode},
     hub::now,
@@ -196,7 +196,8 @@ struct Known {
 
 impl Known {
     fn camera(&self) -> Option<&'static str> {
-        cameras::kind(self.caps.as_ref()?, self.reading.as_ref()?, &self.listed.ip)
+        let (caps, reading) = (self.caps.as_ref()?, self.reading.as_ref()?);
+        cameras::kind(caps, reading, &self.listed.ip, &self.listed.model)
     }
 }
 
@@ -347,17 +348,25 @@ impl Board {
             .collect()
     }
 
-    /// One more phone looks at the camera of a printer.
-    pub fn watch(&self, id: &str) -> Result<Viewer, String> {
+    /// One more phone looks at the camera of a printer: at its `video`, or
+    /// at pictures one after another.
+    pub fn watch(&self, id: &str, video: bool) -> Result<Viewer, String> {
         let inner = &self.0;
-        let listed = (lock(&inner.state).known.iter())
+        let (listed, kind) = (lock(&inner.state).known.iter())
             .find(|known| known.listed.id == id)
-            .map(|known| known.listed.clone())
+            .map(|known| (known.listed.clone(), known.camera()))
             .ok_or("no such printer")?;
+        if kind.is_some_and(|kind| (kind == VIDEO) != video) {
+            return Err("this camera is not shown that way".into());
+        }
+        let way = Way {
+            video,
+            alone: listed.kind == "bambu",
+        };
         // What it ends with later is told as well.
         let of = listed.clone();
         let told = move |why: &str| of.told(why, SAID);
-        let watched = inner.cameras.watch(id, told, || {
+        let watched = inner.cameras.watch(id, way, told, || {
             let (caps, reading) = {
                 let state = lock(&inner.state);
                 let known = state.known.iter().find(|k| k.listed.id == id);

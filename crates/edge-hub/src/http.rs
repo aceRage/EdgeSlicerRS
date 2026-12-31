@@ -275,6 +275,15 @@ impl Answer {
             )
     }
 
+    /// The page that plays one camera, in the frame the apps or this hub's
+    /// own page give it. Its script is its own and it reaches this hub
+    /// alone.
+    pub fn player(html: &str) -> Self {
+        Self::new(200, "text/html; charset=utf-8", html).with(
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' ws: wss:; media-src blob:; base-uri 'none'; form-action 'none'",
+        )
+    }
+
     pub fn new(status: u16, kind: &'static str, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,
@@ -355,6 +364,27 @@ pub fn decoded(url: &str) -> Option<(Vec<u8>, &'static str)> {
     let kind = ["image/png", "image/jpeg", "image/webp"]
         .into_iter()
         .find(|k| *k == kind)?;
+    Some((base64(data)?, kind))
+}
+
+/// What a request to open a WebSocket is answered with; None when it is no
+/// such request (RFC 6455, 4.2.1).
+pub fn socket_accept(request: &Request) -> Option<String> {
+    let says = |name: &str, what: &str| {
+        (request.header(name).unwrap_or_default().split(','))
+            .any(|one| one.trim().eq_ignore_ascii_case(what))
+    };
+    let key = request.header("sec-websocket-key")?;
+    let is_one = request.method == "GET"
+        && says("upgrade", "websocket")
+        && says("connection", "upgrade")
+        && request.header("sec-websocket-version") == Some("13")
+        && base64(key).is_some_and(|key| key.len() == 16);
+    is_one.then(|| tungstenite::handshake::derive_accept_key(key.as_bytes()))
+}
+
+/// What base64 stands for.
+pub fn base64(data: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len() / 4 * 3);
     let (mut held, mut bits) = (0u32, 0);
     for byte in data.bytes().filter(|byte| *byte != b'=') {
@@ -373,7 +403,7 @@ pub fn decoded(url: &str) -> Option<(Vec<u8>, &'static str)> {
             out.push((held >> bits) as u8);
         }
     }
-    Some((out, kind))
+    Some(out)
 }
 
 /// A request as if it came from `from`, for a test.

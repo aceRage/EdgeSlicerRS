@@ -9,12 +9,14 @@ use std::{
 };
 
 use edge_devices::test_mode;
+use ring::hmac;
 use serde_json::{Value, json};
 
 use crate::{
     announce::{Announcer, Place, Told},
+    cameras::VIDEO,
     events::Events,
-    http::{Answer, Request, form, percent_decode, percent_encode},
+    http::{self, Answer, Request, form, percent_decode, percent_encode},
     known::{CHALLENGE_MS, Challenges},
     net, pairing,
     pairing::{Created, Requests, State},
@@ -316,6 +318,9 @@ impl Inner {
 
     /// Whether a request has the link.
     fn knows(&self, request: &Request) -> bool {
+        if request.path == SOCKET {
+            return self.streamed(request).is_some();
+        }
         let link = request.path.strip_prefix("/r/").unwrap_or_default();
         let token = link.split('/').next().unwrap_or_default();
         pairing::same(&lock(&self.settings).token, token)
@@ -418,10 +423,15 @@ impl Inner {
     fn wall(&self) -> Value {
         let link = self.links().into_iter().next().unwrap_or_default();
         let cameras = self.printers().map(|board| board.cameras());
+        let token = lock(&self.settings).token.clone();
         let hosts: Vec<Value> = (cameras.into_iter().flatten())
             .map(|(id, alias, kind)| {
+                let stream = match kind == VIDEO {
+                    true => stream_name(&token, &id),
+                    false => String::new(),
+                };
                 json!({
-                    "id": id, "alias": alias, "rkind": kind, "rname": "", "rurl": "",
+                    "id": id, "alias": alias, "rkind": kind, "rname": stream, "rurl": "",
                     "relay": false, "qnames": {},
                 })
             })
@@ -500,7 +510,7 @@ impl Inner {
     fn camera(&self, request: &Request) -> Reply {
         let id = request.asked("id").unwrap_or_default();
         let watched = match self.printers() {
-            Some(board) => board.watch(&id),
+            Some(board) => board.watch(&id, false),
             None => Err("the hub is closing".into()),
         };
         // As the C++ relay: a number of no use is every picture.
@@ -513,6 +523,50 @@ impl Inner {
                 .with("X-Elegoo-Camera: failed")
                 .into(),
         }
+    }
+
+    /// The printer whose camera's video a request names. The name stands for
+    /// the link here: only who has the link is told it (`/state`), it opens
+    /// that one camera, and it ends with the link. So neither the apps'
+    /// cookie is needed nor one of this hub's, which a browser would send
+    /// to every other port of this computer too.
+    fn streamed(&self, request: &Request) -> Option<(Arc<Board>, String)> {
+        let name = request.asked("src")?;
+        let token = lock(&self.settings).token.clone();
+        let board = self.printers()?;
+        let found = (board.cameras().into_iter())
+            .filter(|(_, _, kind)| *kind == VIDEO)
+            .map(|(id, _, _)| id)
+            .fold(None, |found, id| {
+                match pairing::same(&stream_name(&token, &id), &name) {
+                    true => Some(id),
+                    false => found,
+                }
+            })?;
+        Some((board, found))
+    }
+
+    /// `/api/ws?src=`: go2rtc's way of the C++ hub, for the video of one
+    /// camera (`video.rs`).
+    fn video(&self, request: &Request) -> Reply {
+        let Some((board, id)) = self.streamed(request) else {
+            return self.wrong(request);
+        };
+        if foreign(request) {
+            return Answer::error(403, "cross-site request refused").into();
+        }
+        let Some(accept) = http::socket_accept(request) else {
+            return Answer::text(400, "a WebSocket is wanted here").into();
+        };
+        Reply::Stream(Box::new(move |mut stream| {
+            let head = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if std::io::Write::write_all(&mut stream, head.as_bytes()).is_ok() {
+                crate::video::play(stream, move || board.watch(&id, true));
+            }
+        }))
     }
 
     /// `/hub/...`: for the commands of `apps/hub` on this computer.
@@ -801,6 +855,15 @@ impl Inner {
         if let Some(what) = request.path.strip_prefix("/hub/") {
             return self.control(request, what, body).into();
         }
+        let get = matches!(request.method.as_str(), "GET" | "HEAD");
+        if get && request.path == SOCKET {
+            return self.video(request);
+        }
+        if get && request.path == "/stream.html" {
+            // The same for everyone: what it plays is named in its address
+            // and asked for by `/api/ws`.
+            return Answer::player(PLAYER).into();
+        }
         let Some(link) = request.path.strip_prefix("/r/") else {
             return Answer::text(404, "not found").into();
         };
@@ -827,6 +890,11 @@ impl Inner {
         if old {
             return Answer::page(404, &replaced()).into();
         }
+        self.wrong(request)
+    }
+
+    /// What a request without the link, or without a name it gave, gets.
+    fn wrong(&self, request: &Request) -> Reply {
         // Only a wrong one is counted and refused: whoever shares a phone's
         // address, or a page open on it, must not shut the phone out.
         let ip = request.from.ip().to_canonical();
@@ -867,6 +935,19 @@ impl Inner {
                 || !name.contains('.')
                 || ends.iter().any(|end| name.ends_with(end)))
     }
+}
+
+/// Where the apps open a camera's video, and the page an iPhone's printer
+/// screen plays it with.
+const SOCKET: &str = "/api/ws";
+const PLAYER: &str = include_str!("stream.html");
+
+/// What a camera's video is called for one link: nothing to be guessed, and
+/// nothing that tells the printer or the link.
+fn stream_name(token: &str, id: &str) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+    let tag = hmac::sign(&key, format!("camera {id}").as_bytes());
+    format!("cam_{}", crate::settings::hex(&tag.as_ref()[..16]))
 }
 
 /// A `Host` that can be put in a link as it is.
@@ -949,4 +1030,4 @@ impl Serve for Route {
 
 #[cfg(test)]
 #[path = "hub_tests.rs"]
-mod tests;
+pub(crate) mod tests;
