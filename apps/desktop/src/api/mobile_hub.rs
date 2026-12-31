@@ -24,6 +24,7 @@ pub(super) const JSON: [&str; 8] = [
     "hub_decide",
     "hub_forget",
     "hub_set",
+    "hub_notify",
     "hub_remote",
 ];
 
@@ -73,6 +74,7 @@ impl Printers for Shown {
                 model: text("model_name"),
                 kind: "bambu",
                 ip: text("ip"),
+                at: text("ip"),
                 serial: text("dev_id"),
             });
         }
@@ -149,6 +151,8 @@ impl MobileHub {
                 }),
                 control: None,
                 tailscale: None,
+                // A test tells nobody.
+                push: (!cfg!(test)).then(|| edge_hub::PUSH_SERVICE.to_owned()),
             })?);
         }
         Ok(hub)
@@ -215,6 +219,7 @@ impl Session {
             // None looks once more at how it stands.
             "hub_remote" => hub.remote(flag("on"))?,
             "hub_set" => hub.set(flag("lan_pairing"), flag("reconnect_known"), text("name"))?,
+            "hub_notify" => hub.notify(flag("on").ok_or("on was not given")?)?,
             other => return Err(format!("there is no call {other}")),
         }
         let mut state = hub.state();

@@ -38,6 +38,9 @@ fn the_mobile_hub_is_off_until_the_person_turns_it_on() {
 
     let state = ask(&first, "hub_new_link", json!({})).unwrap();
     assert_ne!(state["link"], json!(link));
+    assert_eq!(state["push"]["available"], false, "a test notifies nobody");
+    let state = ask(&first, "hub_notify", json!({ "on": false })).unwrap();
+    assert_eq!(state["push"]["on"], false);
     let gone = ask(&first, "hub_decide", json!({ "id": "x", "allow": true }));
     assert!(gone.unwrap_err().contains("not waiting any more"));
     drop(first);

@@ -26,6 +26,8 @@ The EdgeSlicer Mobile Hub: phones on your network see and control your printers.
       Another link: the one before stops working at once, but a phone paired
       before may fetch the new one by itself. --forget: none can; for a phone
       that was lost or given away.
+  edge-hub notify on|off   Whether the phones are notified of what happens on
+      the printers: through EdgeSlicer's push service, which cannot read it.
   edge-hub status          What it is doing, and who asks to be paired
   edge-hub allow CODE      Lets the phone in that shows CODE
   edge-hub deny            Turns the phone away that asks
@@ -100,6 +102,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "new_link",
             &json!({ "forget": options.has("--forget") }),
         )?),
+        "notify" => {
+            let on = match rest.first().map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("notify on, or notify off?".into()),
+            };
+            notified(&ask(&folder, "notify", &json!({ "on": on }))?);
+            Ok(())
+        }
         "status" => match ask(&folder, "state", &json!({})) {
             Ok(state) => status(&state),
             Err(why) => Err(match edge_hub::left_behind(&folder) {
@@ -173,6 +184,8 @@ pub fn open(folder: &Path, ports: Ports, reach: Reach, announce: bool) -> Result
         printers: std::sync::Arc::new(Own::new(folder)),
         control: Some(secret.clone()),
         tailscale: None,
+        // A test tells nobody.
+        push: (!cfg!(test)).then(|| edge_hub::PUSH_SERVICE.to_owned()),
     })?;
     // To run it is to turn it on, and to stop it ends remote access as well:
     // that comes back with the next run.
@@ -303,6 +316,21 @@ fn link(state: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn notified(state: &Value) {
+    let push = &state["push"];
+    println!(
+        "Notifications: {}, {} phones registered",
+        if push["on"] == true { "on" } else { "off" },
+        push["phones"].as_array().map_or(0, Vec::len)
+    );
+    if let Some(trouble) = push["trouble"].as_str().filter(|t| !t.is_empty()) {
+        println!("They do not get through: {trouble}");
+    }
+    if push["other_hub"] == true {
+        println!("Another hub on this computer notifies of some of these printers already.");
+    }
+}
+
 fn status(state: &Value) -> Result<(), String> {
     let text = |key: &str| state[key].as_str().unwrap_or_default().to_owned();
     println!("{}: port {}", text("name"), state["port"]);
@@ -318,6 +346,7 @@ fn status(state: &Value) -> Result<(), String> {
         "Phones paired before: {}",
         state["known"].as_array().map_or(0, Vec::len)
     );
+    notified(state);
     println!("Connections now: {}", state["connections"]);
     let remote = &state["remote"];
     let word = |key: &str| remote[key].as_str().unwrap_or_default();

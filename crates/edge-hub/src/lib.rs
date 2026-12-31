@@ -18,6 +18,7 @@ mod mp4;
 mod net;
 mod pairing;
 pub mod printers;
+mod push;
 pub mod qr;
 mod remote;
 mod server;
@@ -25,5 +26,6 @@ mod settings;
 mod video;
 
 pub use hub::{Config, Hub, secret};
+pub use push::ADDRESS as PUSH_SERVICE;
 pub use remote::left_behind;
 pub use server::{Ports, Reach};

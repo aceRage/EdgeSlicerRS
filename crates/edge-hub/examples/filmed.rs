@@ -118,6 +118,7 @@ impl Printers for Shown {
                 // Not "bambu": of those only one camera at a time is shown.
                 kind: "printhost",
                 ip: String::new(),
+                at: String::new(),
                 serial: String::new(),
             })
             .collect()
@@ -152,6 +153,7 @@ fn main() {
         }),
         control: None,
         tailscale: None,
+        push: None,
     })
     .expect("a hub");
     hub.turn(true).expect("its door");

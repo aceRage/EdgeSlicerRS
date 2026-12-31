@@ -45,6 +45,9 @@ pub struct Listed {
     pub kind: &'static str,
     /// Its address on the network, without a login; empty when not known.
     pub ip: String,
+    /// The same with its port, to tell it from another one there; never
+    /// told a phone.
+    pub at: String,
     /// Its serial number, so that no text of it tells a phone; empty when
     /// not known.
     pub serial: String,
@@ -121,7 +124,18 @@ impl Listed {
                 "printhost"
             },
             ip: ip.to_owned(),
+            at: host.to_owned(),
             serial: String::new(),
+        }
+    }
+
+    /// The machine's name between the hubs of this computer
+    /// (`crate::push`): a Bambu printer's is the C++ hub's too.
+    pub(crate) fn claim(&self) -> String {
+        match (self.kind, self.serial.as_str(), self.at.as_str()) {
+            ("bambu", serial, _) if !serial.is_empty() => crate::push::shared(serial),
+            (_, _, "") => String::new(),
+            (_, _, at) => crate::push::by_address(at),
         }
     }
 
@@ -229,6 +243,8 @@ struct Known {
     seen: Option<(Instant, i64)>,
     asked: Option<Instant>,
     next: Instant,
+    /// The question under way, and since when.
+    question: Option<(u64, Instant)>,
 }
 
 impl Known {
@@ -256,6 +272,8 @@ struct State {
     next_job: u64,
     lists: skip::Lists,
     skips: skip::Told,
+    /// Questions asked so far.
+    questions: u64,
 }
 
 struct Inner {
@@ -266,8 +284,19 @@ struct Inner {
     changed: Condvar,
     stop: AtomicBool,
     watch: Mutex<Watch>,
-    told: Box<dyn Fn(Value) + Send + Sync>,
+    told: Box<dyn Fn(News) + Send + Sync>,
     cameras: Cameras,
+}
+
+/// What the board tells while it watches.
+pub enum News {
+    /// Something happened (`crate::events`).
+    Event(Value),
+    /// A printer was asked: its row of `/summary`, and its name between the
+    /// hubs of this computer.
+    Row(Value, String),
+    /// The printers there are, when they are others than before.
+    List(Vec<String>),
 }
 
 /// The printers, watched while this is held.
@@ -296,10 +325,10 @@ fn rest(online: bool, on_job: bool, looked: bool) -> Duration {
 pub type Refused = (u16, String);
 
 impl Board {
-    /// `told` is given each event (`crate::events`) as it happens.
+    /// `told` is given each thing as it happens.
     pub fn start(
         source: Arc<dyn Printers>,
-        told: impl Fn(Value) + Send + Sync + 'static,
+        told: impl Fn(News) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let inner = Arc::new(Inner {
             source,
@@ -577,7 +606,13 @@ fn run(held: &Weak<Inner>) {
         let list = inner.source.list();
         let mut state = lock(&inner.state);
         let now = Instant::now();
+        let ids = |state: &State| -> Vec<String> {
+            state.known.iter().map(|k| k.listed.id.clone()).collect()
+        };
+        let before = ids(&state);
         merge(&mut state, list, now);
+        let after = ids(&state);
+        let others = !state.listed || before != after;
         state.listed = true;
         lock(&inner.watch).keep(|id| state.known.iter().any(|k| k.listed.id == id));
         let State {
@@ -603,6 +638,9 @@ fn run(held: &Weak<Inner>) {
             }
         }
         drop(state);
+        if others {
+            (inner.told)(News::List(after));
+        }
         for (_, id) in due {
             let asked = inner.clone();
             let name = id.clone();
@@ -655,13 +693,64 @@ fn merge(state: &mut State, list: Vec<Listed>, now: Instant) {
                 seen: None,
                 asked: None,
                 next: now,
+                question: None,
             },
         })
         .collect();
 }
 
+/// One question to a printer, which no other overtakes: with two under way
+/// the older answer could come last and be taken for news.
+struct Question<'a> {
+    inner: &'a Inner,
+    number: u64,
+}
+
+impl<'a> Question<'a> {
+    /// Waits for the one before. None when there is no such printer.
+    fn of(inner: &'a Inner, id: &str) -> Option<Self> {
+        let mut state = lock(&inner.state);
+        loop {
+            let known = state.known.iter().find(|k| k.listed.id == id)?;
+            let since = known.question.map(|(_, since)| since.elapsed());
+            match since.and_then(|since| LOST.checked_sub(since)) {
+                Some(left) if !left.is_zero() => {
+                    (state, _) = (inner.changed)
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                _ => break,
+            }
+        }
+        state.questions += 1;
+        let number = state.questions;
+        let known = state.known.iter_mut().find(|k| k.listed.id == id)?;
+        known.question = Some((number, Instant::now()));
+        Some(Self { inner, number })
+    }
+
+    fn is_it(&self, known: &Known) -> bool {
+        known
+            .question
+            .is_some_and(|(number, _)| number == self.number)
+    }
+}
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.inner.state);
+        if let Some(known) = state.known.iter_mut().find(|k| self.is_it(k)) {
+            known.question = None;
+        }
+        self.inner.changed.notify_all();
+    }
+}
+
 /// Asks one printer, here and now, and keeps what it says.
 fn ask(inner: &Inner, id: &str) {
+    let Some(question) = Question::of(inner, id) else {
+        return;
+    };
     let refresh = !lock(&inner.state)
         .known
         .iter()
@@ -677,7 +766,8 @@ fn ask(inner: &Inner, id: &str) {
     let mut state = lock(&inner.state);
     let at = Instant::now();
     let looked = state.looked.is_some_and(|since| at - since < LOOKED);
-    let Some(known) = state.known.iter_mut().find(|k| k.listed.id == id) else {
+    // Given up meanwhile, or the printer is another by now: no news.
+    let Some(known) = state.known.iter_mut().find(|k| question.is_it(k)) else {
         return;
     };
     known.asked = None;
@@ -693,6 +783,7 @@ fn ask(inner: &Inner, id: &str) {
                 state: reading.state.clone(),
                 job: reading.file.clone(),
                 message: reading.message.clone(),
+                ran_out: reading.ran_out(),
             });
             has_ended = matches!(
                 reading.state.as_str(),
@@ -711,14 +802,16 @@ fn ask(inner: &Inner, id: &str) {
     }
     let on_job = (known.reading.as_ref()).is_some_and(|reading| is_on_job(&reading.state));
     known.next = at + rest(known.online, on_job, looked);
+    let (row, claim) = (row(known, ""), known.listed.claim());
     if has_ended {
         state.skips.ended(id);
     }
     inner.changed.notify_all();
     drop(state);
     if let Some(event) = seen.and_then(|seen| lock(&inner.watch).look(seen)) {
-        (inner.told)(event);
+        (inner.told)(News::Event(event));
     }
+    (inner.told)(News::Row(row, claim));
 }
 
 /// The state in the words the apps know (Klipper's, as the C++ hub passes

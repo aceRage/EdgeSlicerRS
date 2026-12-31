@@ -966,6 +966,7 @@ dependencies = [
  "socket2",
  "tempfile",
  "tungstenite",
+ "ureq",
 ]
 
 [[package]]

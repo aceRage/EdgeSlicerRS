@@ -15,6 +15,8 @@ const MobileHub = (() => {
     link: $('hub-link'),
     lan: $('hub-lan'),
     known: $('hub-known'),
+    push: $('hub-push'),
+    pushSaid: $('hub-push-said'),
     phones: $('hub-phones'),
     remote: $('hub-remote'),
     remoteSaid: $('hub-remote-said'),
@@ -43,10 +45,23 @@ const MobileHub = (() => {
     parts.known.checked = state.reconnect_known;
     parts.known.disabled = !state.lan_pairing;
     drawRemote(state.open, state.remote);
+    const push = state.push;
+    parts.push.checked = push.on;
+    parts.push.disabled = !push.available;
+    parts.pushSaid.textContent = push.trouble
+      ? fmt(t('Notifications do not get through: %s'), push.trouble)
+      : push.other_hub ? t('Another hub on this computer notifies of some of these printers already.') : '';
+    parts.pushSaid.hidden = !parts.pushSaid.textContent;
+    // What is said of one phone: whether it registered, and how the last went.
+    const told = (key) => {
+      const phone = push.on && push.phones.find((one) => one.key === key);
+      if (!phone) return '';
+      return phone.error ? fmt(t('Last notification: %s'), phone.error) : t('Gets notifications');
+    };
     parts.phones.replaceChildren(...(state.known.length ? state.known.map((phone) => {
       const forget = el('button', { type: 'button', textContent: t('Forget') });
       forget.addEventListener('click', () => act('hub_forget', { key: phone.key }));
-      return el('li', {}, el('span', { textContent: phone.label || t('A phone') }), forget);
+      return el('li', {}, el('span', { textContent: phone.label || t('A phone') }), el('span', { className: 'quiet', textContent: told(phone.key) }), forget);
     }) : [el('li', { className: 'quiet', textContent: t('None yet.') })]));
   }
 
@@ -118,6 +133,7 @@ const MobileHub = (() => {
   parts.remote.addEventListener('change', () => act('hub_remote', { on: parts.remote.checked }));
   parts.lan.addEventListener('change', () => act('hub_set', { lan_pairing: parts.lan.checked }));
   parts.known.addEventListener('change', () => act('hub_set', { reconnect_known: parts.known.checked }));
+  parts.push.addEventListener('change', () => act('hub_notify', { on: parts.push.checked }));
   $('hub-copy').addEventListener('click', () => attempt(() => navigator.clipboard.writeText(parts.link.value)));
   $('hub-new-link').addEventListener('click', async () => {
     if (!(await modal($('hub-renew')))) return;
