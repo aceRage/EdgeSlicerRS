@@ -367,9 +367,9 @@ fn what_is_kept_of_a_camera_is_bounded() {
     let taken = (1..3000).filter(|n| video.take(&unit(n * 5 + 2))).count();
     assert!(taken <= MOST_SHOTS && video.seq - before == taken as u64);
     assert!(video.next(0).is_none());
-    // One picture larger than all that is kept.
+    // One picture larger than any is let to be.
     let sets = [SPS, PPS].map(|set| [vec![0, 0, 1], bytes(set)].concat());
-    let slice = [vec![0, 0, 1, 0x65], vec![7; MOST_BYTES]].concat();
+    let slice = [vec![0, 0, 1, 0x65], vec![7; MOST_SHOT]].concat();
     let data = [sets.concat(), slice].concat();
     let large = json!({ "seq": 1, "key": true, "time": 0, "h264": encoded(&data) });
     assert!(!video.take(&large));
@@ -382,6 +382,11 @@ fn the_player_page_holds_nothing_and_needs_no_link() {
     let (status, head, body) = up.ask("GET", "/stream.html?src=cam_1&mode=mse", "", "");
     assert_eq!(status, 200);
     assert!(head.contains("Content-Security-Policy: default-src 'none'"));
+    // Sockets to this hub alone, by the name it was asked for by.
+    assert!(head.contains("connect-src 'self' ws://127.0.0.1"), "{head}");
+    assert!(!head.contains(" ws: ") && !head.contains(" wss:;"));
+    let odd = crate::http::Answer::player("", "a; script-src *");
+    assert!(odd.headers[0].contains("connect-src 'self'; "));
     assert!(!head.to_lowercase().contains("set-cookie"));
     assert!(
         !body.contains("http://") && !body.contains("https://"),
@@ -417,4 +422,127 @@ fn the_page_with_the_cameras_is_the_apps_stream_tab() {
     assert!(!body.contains("http://") && !body.contains("https://"));
     // A name from outside is text, never markup.
     assert!(!body.contains("innerHTML"));
+}
+
+/// A masked frame without anything in it: `first` says of which kind.
+fn empty(first: u8) -> [u8; 6] {
+    [first, 0x80, 1, 2, 3, 4]
+}
+
+#[test]
+fn a_message_that_never_ends_is_not_waited_for() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let wire = |left, time| Wire {
+        stream: listener.accept().unwrap().0,
+        left,
+        until: Some(Instant::now() + time),
+    };
+    // A little of it now and then.
+    let slow = wire(HEARD, Duration::from_millis(500));
+    let sends = std::thread::spawn(move || {
+        phone.write_all(&empty(0x01)).unwrap();
+        while phone.write_all(&empty(0x00)).is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let since = Instant::now();
+    let mut player = Player(WebSocket::from_raw_socket(slow, Role::Server, None));
+    assert!(player.hello().is_err());
+    assert!(since.elapsed() < Duration::from_secs(5));
+    drop(player);
+    sends.join().unwrap();
+}
+
+#[test]
+fn a_player_that_says_too_much_is_let_go() {
+    let asked = Arc::new(Asked::default());
+    let (up, hosts) = up(&[("b", "X1", asked.clone())]);
+    let name = hosts[0]["rname"].as_str().unwrap();
+    let flood: Vec<u8> = (0..5000).flat_map(|_| empty(0x00)).collect();
+    // Before it said its codecs: no camera is begun for it.
+    let phone = dial(&up, name, &[]).unwrap();
+    let mut wire = phone.get_ref().try_clone().unwrap();
+    wire.write_all(&empty(0x01)).unwrap();
+    let _ = wire.write_all(&flood);
+    let since = Instant::now();
+    while matches!(wire.read(&mut [0; 64]), Ok(1..)) {}
+    assert!(since.elapsed() < Duration::from_secs(5));
+    assert_eq!(asked.starts.load(Ordering::SeqCst), 0);
+    // And while it is played to.
+    let mut phone = open(&up, name);
+    assert_eq!(told(&mut phone)["type"], "mse");
+    let mut wire = phone.get_ref().try_clone().unwrap();
+    wire.write_all(&empty(0x01)).unwrap();
+    let _ = wire.write_all(&flood);
+    let mut taken = vec![0; 65536];
+    while matches!(wire.read(&mut taken), Ok(1..)) {}
+    wait_for("the camera is let go", || {
+        asked.stops.load(Ordering::SeqCst) == 1
+    });
+}
+
+/// Printers whose cameras begin, and break over the first picture.
+struct Breaks(Arc<Asked>);
+
+impl Device for Breaks {
+    fn caps(&self) -> Result<Caps, String> {
+        Filming(self.0.clone()).caps()
+    }
+    fn read(&self, caps: &Caps) -> Result<Reading, String> {
+        Filming(self.0.clone()).read(caps)
+    }
+    fn command(&self, _: &Caps, _: &Command) -> Result<(), String> {
+        Err("no".into())
+    }
+    fn camera(&self, action: &str, args: &Value) -> Result<Value, String> {
+        match action {
+            "frame" => panic!("a test's camera breaks"),
+            _ => Filming(self.0.clone()).camera(action, args),
+        }
+    }
+}
+
+struct Broken(Arc<Asked>);
+
+impl Printers for Broken {
+    fn list(&self) -> Vec<Listed> {
+        Printing(vec![
+            ("b", "X1", self.0.clone()),
+            ("c", "X1", self.0.clone()),
+        ])
+        .list()
+    }
+    fn found(&self, _: &Desk, id: &str) -> Result<Option<Found>, String> {
+        Ok(Some(Found {
+            device: Box::new(Breaks(self.0.clone())),
+            key: id.into(),
+            name: id.into(),
+        }))
+    }
+}
+
+#[test]
+fn a_camera_that_breaks_keeps_no_other_from_being_shown() {
+    let asked = Arc::new(Asked::default());
+    let up = Up::with(Broken(asked.clone()), None);
+    let names = || -> Vec<String> {
+        let state = up.get("/state").1;
+        let hosts = state["hosts"].as_array().unwrap().iter();
+        hosts
+            .filter_map(|host| host["rname"].as_str().map(str::to_owned))
+            .collect()
+    };
+    wait_for("both are known", || names().len() == 2);
+    let names = names();
+    for (round, name) in [&names[0], &names[0], &names[1]].into_iter().enumerate() {
+        let said = told(&mut open(&up, name));
+        assert_eq!(
+            said,
+            json!({ "type": "error", "value": "The camera broke off." })
+        );
+        assert_eq!(asked.starts.load(Ordering::SeqCst), round + 1);
+        // The printer is told that nobody looks any more.
+        assert_eq!(asked.stops.load(Ordering::SeqCst), round + 1);
+    }
 }

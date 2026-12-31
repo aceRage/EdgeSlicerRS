@@ -10,6 +10,8 @@ use edge_devices::hosts::mock::{Stream, Video};
 
 use super::*;
 
+const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
 fn at(stream: &Stream) -> Pictures {
     Pictures::Stream(Target {
         host: "127.0.0.1".into(),
@@ -60,7 +62,9 @@ fn however_many_look_the_printer_is_asked_once_and_let_go_after_the_last() {
     let mut phones = Vec::new();
     for _ in 0..4 {
         let viewer = cameras
-            .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+            .watch("a", HERE, Way::default(), str::to_owned, || {
+                Ok(at(&printer))
+            })
             .unwrap();
         let (phone, hub) = pair();
         std::thread::spawn(move || viewer.play(hub, 0));
@@ -95,7 +99,9 @@ fn a_phone_that_takes_nothing_holds_up_no_other() {
     let mut all = Vec::new();
     for _ in 0..2 {
         let viewer = cameras
-            .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+            .watch("a", HERE, Way::default(), str::to_owned, || {
+                Ok(at(&printer))
+            })
             .unwrap();
         let (phone, hub) = pair();
         std::thread::spawn(move || viewer.play(hub, 0));
@@ -110,7 +116,9 @@ fn a_camera_that_does_not_play_says_so() {
     let printer = Stream::start(Video::Full);
     let cameras = Cameras::default();
     let viewer = cameras
-        .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+        .watch("a", HERE, Way::default(), str::to_owned, || {
+            Ok(at(&printer))
+        })
         .unwrap();
     let (mut phone, hub) = pair();
     std::thread::spawn(move || viewer.play(hub, 0));
@@ -124,7 +132,7 @@ fn a_camera_that_does_not_play_says_so() {
     // Not a second connection for one that cannot be had at all.
     assert!(
         cameras
-            .watch("b", Way::default(), str::to_owned, || Err(
+            .watch("b", HERE, Way::default(), str::to_owned, || Err(
                 "no such printer".into()
             ))
             .is_err()
@@ -137,7 +145,9 @@ fn a_wall_of_phones_can_ask_for_fewer_pictures() {
     let printer = Stream::start(Video::Plays);
     let cameras = Cameras::default();
     let viewer = cameras
-        .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
+        .watch("a", HERE, Way::default(), str::to_owned, || {
+            Ok(at(&printer))
+        })
         .unwrap();
     let (mut phone, hub) = pair();
     std::thread::spawn(move || viewer.play(hub, 5));
@@ -178,4 +188,23 @@ fn only_a_stream_of_the_printers_own_is_opened() {
     );
     assert_eq!(kind(&frames("u1"), &Reading::default(), "", ""), Some("p1"));
     assert_eq!(kind(&Caps::default(), &Reading::default(), "", ""), None);
+}
+
+#[test]
+fn one_address_does_not_take_all_the_places() {
+    let printer = Stream::start(Video::Plays);
+    let cameras = Cameras::default();
+    let watch = |from: IpAddr| {
+        cameras.watch("a", from, Way::default(), str::to_owned, || {
+            Ok(at(&printer))
+        })
+    };
+    let mut phone: Vec<Viewer> = (0..FROM_ONE).map(|_| watch(HERE).unwrap()).collect();
+    assert!(watch(HERE).is_err());
+    let other = watch(IpAddr::from([10, 0, 0, 2])).unwrap();
+    // One that leaves makes room for its own address alone.
+    drop(other);
+    assert!(watch(HERE).is_err());
+    phone.pop();
+    assert!(watch(HERE).is_ok());
 }

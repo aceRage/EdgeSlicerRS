@@ -406,3 +406,26 @@ fn the_id_of_a_hidden_printer_needs_the_hubs_key() {
     assert_ne!(id, hide.id("bambu", "00M00A000000002"));
     assert_ne!(id, other.id("bambu", "00M00A000000001"));
 }
+
+#[test]
+fn an_error_names_no_address_to_a_phone() {
+    for (said, told) in [
+        (
+            "connect to 192.168.1.20:8883 failed",
+            "connect to ******** failed",
+        ),
+        ("no answer from 10.0.0.7.", "no answer from ********."),
+        (
+            "rtsps://bblp@10.0.0.7:322/live",
+            "rtsps://bblp@********/live",
+        ),
+        ("[fe80::1]:990: refused", "[********]:990: refused"),
+        (
+            "error -5 at 12:30, firmware 01.07.00.00",
+            "error -5 at 12:30, firmware 01.07.00.00",
+        ),
+        ("Die Kamera läuft nicht: abc", "Die Kamera läuft nicht: abc"),
+    ] {
+        assert_eq!(without_addresses(said), told);
+    }
+}

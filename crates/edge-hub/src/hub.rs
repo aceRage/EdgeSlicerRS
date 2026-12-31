@@ -510,7 +510,7 @@ impl Inner {
     fn camera(&self, request: &Request) -> Reply {
         let id = request.asked("id").unwrap_or_default();
         let watched = match self.printers() {
-            Some(board) => board.watch(&id, false),
+            Some(board) => board.watch(&id, request.from.ip().to_canonical(), false),
             None => Err("the hub is closing".into()),
         };
         // As the C++ relay: a number of no use is every picture.
@@ -558,13 +558,14 @@ impl Inner {
         let Some(accept) = http::socket_accept(request) else {
             return Answer::text(400, "a WebSocket is wanted here").into();
         };
+        let from = request.from.ip().to_canonical();
         Reply::Stream(Box::new(move |mut stream| {
             let head = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
                  Sec-WebSocket-Accept: {accept}\r\n\r\n"
             );
             if std::io::Write::write_all(&mut stream, head.as_bytes()).is_ok() {
-                crate::video::play(stream, move || board.watch(&id, true));
+                crate::video::play(stream, move || board.watch(&id, from, true));
             }
         }))
     }
@@ -855,7 +856,7 @@ impl Inner {
         if get && request.path == "/stream.html" {
             // The same for everyone: what it plays is named in its address
             // and asked for by `/api/ws`.
-            return Answer::player(PLAYER).into();
+            return Answer::player(PLAYER, request.header("host").unwrap_or_default()).into();
         }
         let Some(link) = request.path.strip_prefix("/r/") else {
             return Answer::text(404, "not found").into();

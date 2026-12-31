@@ -286,12 +286,18 @@ impl Answer {
     }
 
     /// The page that plays one camera, in the frame the apps or this hub's
-    /// own page give it. Its script is its own and it reaches this hub
-    /// alone.
-    pub fn player(html: &str) -> Self {
-        Self::new(200, "text/html; charset=utf-8", html).with(
-            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' ws: wss:; media-src blob:; base-uri 'none'; form-action 'none'",
-        )
+    /// own page give it: so nothing is said of who may frame it. Its
+    /// script is its own and it reaches this hub alone, at the `host` it was
+    /// asked for by; older web views do not count a WebSocket to 'self'.
+    pub fn player(html: &str, host: &str) -> Self {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':');
+        let sockets = match !host.is_empty() && host.len() <= 255 && host.chars().all(plain) {
+            true => format!(" ws://{host} wss://{host}"),
+            false => String::new(),
+        };
+        Self::new(200, "text/html; charset=utf-8", html).with(format!(
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'{sockets}; media-src blob:; base-uri 'none'; form-action 'none'",
+        ))
     }
 
     pub fn new(status: u16, kind: &'static str, body: impl Into<Vec<u8>>) -> Self {

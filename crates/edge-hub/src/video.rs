@@ -6,6 +6,7 @@
 
 use std::{
     collections::VecDeque,
+    io::{self, ErrorKind, Read, Write},
     net::TcpStream,
     sync::{Arc, PoisonError},
     time::{Duration, Instant},
@@ -28,9 +29,14 @@ use crate::{
 /// behind.
 const MOST_BYTES: usize = 8 << 20;
 const MOST_SHOTS: usize = 600;
+/// The largest picture: each viewer that is slow holds one of its own.
+const MOST_SHOT: usize = 2 << 20;
 /// The largest message a player may send: it only says its codecs.
 const HELLO: usize = 4096;
 const HELLO_TIME: Duration = Duration::from_secs(10);
+/// All that is read of a player until it has said them, and each time it is
+/// listened to afterwards. A message in pieces without end is none.
+const HEARD: usize = 4096;
 /// How long a player waits for the first picture, and for another one.
 const FIRST: Duration = Duration::from_secs(20);
 const NEXT: Duration = Duration::from_secs(20);
@@ -86,11 +92,13 @@ impl Video {
             return false;
         };
         let sample = mp4::sample(&units);
-        if self.shots.len() >= MOST_SHOTS || self.bytes + sample.len() > MOST_BYTES {
+        // Without one of them those after it are of no use either.
+        let large = sample.len() > MOST_SHOT;
+        if large || self.shots.len() >= MOST_SHOTS || self.bytes + sample.len() > MOST_BYTES {
             self.shots.clear();
             self.bytes = 0;
         }
-        if sample.is_empty() || (self.shots.is_empty() && !key) || sample.len() > MOST_BYTES {
+        if large || sample.is_empty() || (self.shots.is_empty() && !key) {
             return false;
         }
         self.seq += 1;
@@ -147,7 +155,44 @@ impl Viewer {
     }
 }
 
-struct Player(WebSocket<TcpStream>);
+/// The connection, of which no more is read than there is `left`, nor after
+/// `until`: the WebSocket's own reading ends only with a whole message.
+struct Wire {
+    stream: TcpStream,
+    left: usize,
+    until: Option<Instant>,
+}
+
+impl Read for Wire {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            return Err(io::Error::other("the player says too much"));
+        }
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        let most = into.len().min(self.left);
+        let read = self.stream.read(&mut into[..most])?;
+        self.left -= read;
+        Ok(read)
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, from: &[u8]) -> io::Result<usize> {
+        self.stream.write(from)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+struct Player(WebSocket<Wire>);
 
 impl Player {
     fn say(&mut self, kind: &str, value: &str) -> Result<(), Error> {
@@ -157,8 +202,7 @@ impl Player {
 
     /// The codecs the player has, once it has said so.
     fn hello(&mut self) -> Result<Option<String>, Error> {
-        let until = Instant::now() + HELLO_TIME;
-        while Instant::now() < until {
+        loop {
             match self.0.read()? {
                 Message::Text(text) => {
                     let said: Value = serde_json::from_str(&text).unwrap_or_default();
@@ -169,25 +213,26 @@ impl Player {
                 _ => return Ok(None),
             }
         }
-        Ok(None)
     }
 
     /// Answers what the player sent meanwhile, without waiting for it.
     fn listen(&mut self) -> Result<(), Error> {
-        self.0.get_ref().set_nonblocking(true)?;
+        let wire = self.0.get_mut();
+        (wire.left, wire.until) = (HEARD, None);
+        wire.stream.set_nonblocking(true)?;
         let mut said = Ok(());
         // One that talks without end is not listened to for longer.
         for _ in 0..8 {
             match self.0.read() {
                 Ok(_) => {}
-                Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(Error::Io(error)) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) => {
                     said = Err(error);
                     break;
                 }
             }
         }
-        self.0.get_ref().set_nonblocking(false)?;
+        self.0.get_ref().stream.set_nonblocking(false)?;
         said
     }
 
@@ -225,15 +270,15 @@ impl Player {
 /// `watch` is asked for the camera once the player has said what it takes.
 pub fn play(stream: TcpStream, watch: impl FnOnce() -> Result<Viewer, String>) {
     let _ = stream.set_write_timeout(Some(TAKES));
-    let _ = stream.set_read_timeout(Some(HELLO_TIME));
     let limits = WebSocketConfig::default()
         .max_message_size(Some(HELLO))
         .max_frame_size(Some(HELLO));
-    let mut player = Player(WebSocket::from_raw_socket(
+    let wire = Wire {
         stream,
-        Role::Server,
-        Some(limits),
-    ));
+        left: HEARD,
+        until: Some(Instant::now() + HELLO_TIME),
+    };
+    let mut player = Player(WebSocket::from_raw_socket(wire, Role::Server, Some(limits)));
     let played = match player.hello() {
         Ok(Some(codecs)) if plays(&codecs) => match watch() {
             Ok(viewer) => player.play(&viewer),
