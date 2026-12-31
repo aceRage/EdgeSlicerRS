@@ -25,4 +25,5 @@ mod settings;
 mod video;
 
 pub use hub::{Config, Hub, secret};
+pub use remote::left_behind;
 pub use server::{Ports, Reach};

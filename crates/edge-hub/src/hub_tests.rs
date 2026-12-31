@@ -598,7 +598,7 @@ fn the_commands_of_the_same_person_need_the_secret() {
         ask(&format!("{own}Origin: http://127.0.0.1:{}\r\n", up.port)),
         404
     );
-    assert_eq!(ask(&format!("{own}X-Forwarded-For: 1.1.1.1\r\n")), 404);
+    assert_eq!(ask(&format!("{own}X-Forwarded-For: 1.1.1.1\r\n")), 403);
     let head = format!("POST /hub/state HTTP/1.1\r\nHost: h\r\nX-Hub-Secret: {secret}");
     let Reply::Answer(answer) = up.hub.0.answer(&http::request(&head, PHONE), b"{}") else {
         panic!("no answer");

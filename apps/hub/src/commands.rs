@@ -100,7 +100,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "new_link",
             &json!({ "forget": options.has("--forget") }),
         )?),
-        "status" => status(&ask(&folder, "state", &json!({}))?),
+        "status" => match ask(&folder, "state", &json!({})) {
+            Ok(state) => status(&state),
+            Err(why) => Err(match edge_hub::left_behind(&folder) {
+                Some(left) => format!("{why}\n{left}"),
+                None => why,
+            }),
+        },
         "allow" => {
             let code = rest.first().filter(|code| !code.starts_with("--"));
             decide(
@@ -168,7 +174,8 @@ pub fn open(folder: &Path, ports: Ports, reach: Reach, announce: bool) -> Result
         control: Some(secret.clone()),
         tailscale: None,
     })?;
-    // To run it is to turn it on.
+    // To run it is to turn it on, and to stop it ends remote access as well:
+    // that comes back with the next run.
     hub.turn(true)?;
     let control = json!({ "port": hub.port(), "secret": secret });
     kept::write_whole(&folder.join(CONTROL), control.to_string().as_bytes(), true)
@@ -194,10 +201,13 @@ fn serve(folder: &Path, options: &Options) -> Result<(), String> {
         hub.port().unwrap_or(0)
     );
     stopped.wait();
-    drop(hub);
+    let left = hub.close();
     // What it says is no longer true.
     let _ = std::fs::remove_file(folder.join(CONTROL));
     println!("The Mobile Hub is closed.");
+    if let Some(left) = left {
+        eprintln!("{left}");
+    }
     Ok(())
 }
 
@@ -309,6 +319,19 @@ fn status(state: &Value) -> Result<(), String> {
         state["known"].as_array().map_or(0, Vec::len)
     );
     println!("Connections now: {}", state["connections"]);
+    let remote = &state["remote"];
+    let word = |key: &str| remote[key].as_str().unwrap_or_default();
+    println!(
+        "Remote access: {}",
+        match (word("state"), word("message")) {
+            ("looking", _) => "Tailscale is being asked",
+            ("off", _) if remote["on"] == false => "off",
+            (_, message) => message,
+        }
+    );
+    if let Some(left) = remote["left"].as_str() {
+        println!("{left}");
+    }
     if let Some(asking) = state["asking"].as_object() {
         println!(
             "\"{}\" ({}) asks to be paired and shows {}.\nIf that is your phone: edge-hub allow {}",
@@ -335,6 +358,9 @@ fn remote(folder: &Path, on: Option<bool>) -> Result<(), String> {
     }
     let state = &state["remote"];
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    if let Some(left) = state["left"].as_str() {
+        eprintln!("{left}");
+    }
     match state["state"].as_str() {
         Some("off") => println!("Remote access is off. {}", text(&state["message"])),
         Some("serving") => {

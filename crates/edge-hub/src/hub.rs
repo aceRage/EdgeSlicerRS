@@ -21,7 +21,7 @@ use crate::{
     net, pairing,
     pairing::{Created, Requests, State},
     printers::{Board, Hide, Printers, skip},
-    remote::{Entry, Remote},
+    remote::{self, Entry, Remote},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
 };
@@ -67,6 +67,13 @@ pub struct Config {
 pub fn secret() -> Result<String, String> {
     Ok(crate::settings::hex(&crate::settings::random::<32>()?))
 }
+
+/// Before Tailscale is asked again for what did not work; then longer.
+const PAUSE: Duration = if edge_devices::MOCKED {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(60)
+};
 
 #[derive(Default)]
 struct Door {
@@ -116,7 +123,7 @@ impl Hub {
         let on = settings.phone;
         let hub = Self(Arc::new(Inner {
             host: net::host_name(),
-            remote: Remote::open(&config.folder, config.tailscale.take()),
+            remote: Remote::open(&config.folder, config.tailscale.take(), &settings.hubid),
             config,
             settings: Mutex::new(settings),
             requests: Mutex::default(),
@@ -125,8 +132,9 @@ impl Hub {
             events: Arc::new(Mutex::new(events)),
             door: Mutex::default(),
         }));
-        if on {
-            let _ = hub.open_door();
+        if !on || hub.open_door().is_err() {
+            // What a hub before this one left published is taken away.
+            hub.0.settle(None);
         }
         Ok(hub)
     }
@@ -152,7 +160,7 @@ impl Hub {
                 door.trouble.clear();
                 inner.announce(&mut door);
                 drop(door);
-                inner.settle();
+                inner.settle(None);
                 Ok(())
             }
             Err(error) => {
@@ -176,7 +184,7 @@ impl Hub {
         }
         *lock(&self.0.door) = Door::default();
         lock(&self.0.requests).drop_all();
-        self.0.settle();
+        self.0.settle(None);
         Ok(())
     }
 
@@ -257,40 +265,71 @@ impl Hub {
     pub fn state(&self) -> Value {
         self.0.state()
     }
+
+    /// Closes it, as dropping it does: what has to be said of the address
+    /// it had in the person's Tailscale, when that could not be taken away.
+    pub fn close(self) -> Option<&'static str> {
+        self.0.close()
+    }
 }
 
 impl Drop for Hub {
     fn drop(&mut self) {
-        *lock(&self.0.door) = Door::default();
+        self.0.close();
+    }
+}
+
+impl remote::Door for Inner {
+    fn port(&self) -> Option<u16> {
+        Self::port(self)
+    }
+
+    fn cut(&self) {
+        if let Some(listening) = &lock(&self.door).listening {
+            listening.cut_sent_on();
+        }
     }
 }
 
 impl Inner {
-    /// What is published follows what is open, on a thread of its own.
-    fn settle(self: &Arc<Self>) {
-        if !self.remote.is_on() {
+    fn close(&self) -> Option<&'static str> {
+        *lock(&self.door) = Door::default();
+        self.remote.close()
+    }
+
+    /// What is published follows what is open and what is wanted (`on`; none
+    /// for as before), on a thread of its own: Tailscale takes its time.
+    fn settle(self: &Arc<Self>, on: Option<bool>) {
+        let Some(mut wish) = self.remote.wish(on) else {
             return;
-        }
-        self.remote.looks();
-        let inner = self.clone();
-        std::thread::spawn(move || inner.remote.settle(|| inner.port()));
+        };
+        let inner = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let mut pause = PAUSE;
+            // Tailscale may start after the hub, or not answer for a while.
+            while let Some(it) = inner.upgrade()
+                && !it.remote.settle(wish, &*it)
+            {
+                drop(it);
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(16 * PAUSE);
+                match inner.upgrade().and_then(|it| it.remote.again(wish)) {
+                    Some(next) => wish = next,
+                    None => return,
+                }
+            }
+        });
     }
 
     fn turn_remote(self: &Arc<Self>, on: Option<bool>) -> Result<(), String> {
-        let Some(on) = on else {
-            self.settle();
-            return Ok(());
-        };
-        if on && self.port().is_none() {
+        if on == Some(true) && self.port().is_none() {
             return Err("Let phones connect first.".into());
         }
-        self.remote.looks();
-        let inner = self.clone();
-        std::thread::spawn(move || {
-            if let Err(why) = inner.remote.turn(on, inner.port()) {
-                inner.remote.failed(why);
-            }
-        });
+        self.settle(on);
+        if on == Some(false) {
+            // Nobody new is let in from here on; now those who were.
+            remote::Door::cut(&**self);
+        }
         Ok(())
     }
 
@@ -305,6 +344,7 @@ impl Inner {
             "on": self.remote.is_on(),
             "state": standing.state.word(),
             "message": standing.message,
+            "left": self.remote.left(),
             "action": action,
             "link": Some(link).filter(|link| !link.is_empty()),
         })
@@ -911,6 +951,18 @@ impl Inner {
     }
 
     fn answer(self: &Arc<Self>, request: &Request, body: &[u8]) -> Reply {
+        // What was sent on to this computer is let in as the person's own
+        // Tailscale lets it, and is then the phone's, not this computer's.
+        let theirs = match self.remote.enter(request) {
+            Entry::Own => None,
+            Entry::Theirs(from) => Some(request.of(from)),
+            Entry::Refused(why) => return Answer::text(403, why).into(),
+        };
+        // Neither who the hub is nor its commands are for outside.
+        let is_inner = |part: &str| request.path.starts_with(part);
+        if theirs.is_some() && (is_inner("/discover/") || is_inner("/hub/")) {
+            return Answer::text(403, "only at home").into();
+        }
         if let Some(rest) = request.path.strip_prefix("/discover/v1/") {
             // No link is asked for here, so a page elsewhere must not get
             // here under a name of its own (DNS rebinding).
@@ -925,13 +977,6 @@ impl Inner {
         if let Some(what) = request.path.strip_prefix("/hub/") {
             return self.control(request, what, body).into();
         }
-        // What was sent on to this computer is let in as the person's own
-        // Tailscale lets it, and is then the phone's, not this computer's.
-        let theirs = match self.remote.enter(request) {
-            Entry::Own => None,
-            Entry::Theirs(from) => Some(request.of(from)),
-            Entry::Refused(why) => return Answer::text(403, why).into(),
-        };
         let request = theirs.as_ref().unwrap_or(request);
         let get = matches!(request.method.as_str(), "GET" | "HEAD");
         if get && request.path == SOCKET {
@@ -1100,6 +1145,10 @@ impl Serve for Route {
 
     fn knows(&self, request: &Request) -> bool {
         (self.0.upgrade()).is_some_and(|inner| inner.knows(request))
+    }
+
+    fn is_sent_on(&self, request: &Request) -> bool {
+        Remote::is_sent_on(request)
     }
 
     fn answer(&self, request: &Request, body: &[u8]) -> Reply {

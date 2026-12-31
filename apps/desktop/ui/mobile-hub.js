@@ -55,7 +55,8 @@ const MobileHub = (() => {
     clearTimeout(looking);
     const waits = remote.state === 'looking';
     parts.remote.checked = remote.on || (waits && parts.remote.checked);
-    parts.remote.disabled = waits || !(open || remote.on);
+    // Off may be said while it is still being turned on.
+    parts.remote.disabled = waits ? !parts.remote.checked : !(open || remote.on);
     const said = waits
       ? t('Asking Tailscale...')
       : remote.message || t('Off: phones reach the hub on your network alone. Turned on, your phone needs Tailscale too, signed in to the same account. It is never open to the internet.');
@@ -69,8 +70,13 @@ const MobileHub = (() => {
       });
       parts.remoteSaid.append(' ', link);
     }
-    if (waits && dialog.open) {
-      looking = setTimeout(() => act('hub_state'), 1000);
+    if (remote.left && !waits) {
+      parts.remoteSaid.append(' ', el('span', { className: 'error', textContent: remote.left }));
+    }
+    // What did not work is tried again by the hub itself.
+    const rests = !remote.left && ['off', 'serving'].includes(remote.state);
+    if (!rests && dialog.open) {
+      looking = setTimeout(() => act('hub_state'), waits ? 1000 : 5000);
     }
   }
 
@@ -122,7 +128,7 @@ const MobileHub = (() => {
     const state = await call('hub_state');
     const closed = modal(dialog);
     // Looked at again, and Tailscale asked, only where it is turned on.
-    draw(state.remote.on ? await call('hub_remote') : state);
+    draw(state.remote.on || state.remote.left ? await call('hub_remote') : state);
     await closed;
   }
 

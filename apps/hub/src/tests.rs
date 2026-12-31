@@ -38,7 +38,16 @@ fn the_commands_reach_the_hub_that_runs() {
     assert!(remote("maybe").is_err());
     let state = ask(folder, "state", &json!({})).unwrap();
     assert_eq!(state["remote"]["on"], false);
-    drop(hub);
+    assert_eq!(hub.close(), None);
+    // One that ended without a word may have left its address behind.
+    let status = || {
+        let folder = folder.display().to_string();
+        crate::commands::run(&["status", "--folder", &folder].map(str::to_owned)).unwrap_err()
+    };
+    assert!(!status().contains("tailnet"));
+    let kept = json!({ "on": true, "login": "a", "name": "a.b", "port": 4100 });
+    std::fs::write(folder.join("remote.json"), kept.to_string()).unwrap();
+    assert!(status().contains("tailscale serve --https=443 off"));
     assert!(
         ask(folder, "state", &json!({}))
             .unwrap_err()
