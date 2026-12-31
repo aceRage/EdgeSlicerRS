@@ -172,47 +172,29 @@ const usualFlow = (tile) => (tile.flow === 'Hybrid' ? 'Standard' : tile.flow);
 // "0.4:High Flow", one for 2.85 mm filament "0.4:TPU285".
 const placesOf = (tile) => tile.rack.sizes.map((size, at) => (tile.rack.kinds[at] === usualFlow(tile) ? size : `${size}:${tile.rack.kinds[at]}`));
 
-// What a nozzle's rack holds, "5 x 0.4, 1 x 0.6 mm" (Plater.cpp
-// `update_nozzle_settings`, ToolSlots.cpp `rack_summary`).
-function rackRow(fitted, tile, index, open) {
-  const counts = new Map();
-  for (const place of placesOf(tile)) {
-    const [size, kind] = place.split(':');
-    const kept = kind ? `${size} ${flowName(kind)}` : size;
-    counts.set(kept, (counts.get(kept) || 0) + 1);
-  }
-  const held = [...counts].map(([size, count]) => `${count} x ${size}`).join(', ');
-  const brief = held.replaceAll(flowName('High Flow'), flowShort('High Flow')).replaceAll(flowName('Standard'), flowShort('Standard'));
-  const several = fitted.tiles.filter((other) => other.rack).length > 1;
-  const name = several ? `${t('Rack')} ${tile.label}` : t('Rack');
-  const button = el('button', { type: 'button', textContent: held ? t('Edit') : t('Add'),
-    title: t('The nozzle in each rack slot (Printer settings > Extruder: Rack nozzles in this project).') });
-  button.dataset.nozzle = index + 1;
-  button.setAttribute('aria-label', `${button.textContent}: ${name}`);
-  button.addEventListener('click', open);
-  return el('div', { className: 'card-row nozzle-rack' },
-    el('span', { textContent: name }),
-    el('span', { className: 'held', title: held ? `${held} mm` : '', textContent: held ? `${brief} mm` : t('not set up') }),
-    button);
-}
-
-// Puts the nozzles `filled` in a rack, once it is agreed that the filaments
-// set to one that goes are let go (ExtruderSettingsDialog.cpp
-// `apply_nozzle_strip_edit`). Answers whether it was. `slot` had the focus.
-async function putRack(fitted, tile, index, filled, slot = 0) {
-  const usual = usualFlow(tile);
-  const gone = fitted.pins.map((pin, at) => at + 1).filter((filament) => {
+// The filaments set to a place of a rack that `filled` has not got.
+function letGo(fitted, index, filled) {
+  return fitted.pins.map((pin, at) => at + 1).filter((filament) => {
     const pin = fitted.pins[filament - 1];
     return (fitted.alone || fitted.by_hand[filament - 1] === index + 1)
       && ((pin.slot && pin.slot > filled.length) || ((pin.size || pin.kind)
         && !filled.some((place) => (!pin.size || place.size === pin.size) && (!pin.kind || place.kind === pin.kind))));
   });
-  if (gone.length && !(await confirmBox(t('Extruder settings'),
-    fitted.alone
-      ? `Filament ${gone.join(', ')} is pinned to a rack nozzle size or slot that is no longer there. It will be put on a nozzle automatically instead.`
-      : fmt(t("Filament %s is pinned to a rack nozzle size or slot that is no longer there. It will print on its side's own nozzle instead."), gone.join(', ')),
-    t('Apply'), t('Keep editing')))) return false;
-  await setNozzle({ nozzle: index + 1, rack: filled.map(({ size, kind }) => (kind === usual ? size : `${size}:${kind}`)) });
+}
+const agreed = async (fitted, gone) => !gone.length || confirmBox(t('Extruder settings'),
+  fitted.alone
+    ? `Filament ${gone.join(', ')} is pinned to a rack nozzle size or slot that is no longer there. It will be put on a nozzle automatically instead.`
+    : fmt(t("Filament %s is pinned to a rack nozzle size or slot that is no longer there. It will print on its side's own nozzle instead."), gone.join(', ')),
+  t('Apply'), t('Keep editing'));
+const rackArgs = (tile, filled) => filled.map(({ size, kind }) => (kind === usualFlow(tile) ? size : `${size}:${kind}`));
+
+// Puts the nozzles `filled` in a rack, once it is agreed that the filaments
+// set to one that goes are let go (ExtruderSettingsDialog.cpp
+// `apply_nozzle_strip_edit`). Answers whether it was. `slot` had the focus.
+async function putRack(fitted, tile, index, filled, slot = 0) {
+  const gone = letGo(fitted, index, filled);
+  if (!(await agreed(fitted, gone))) return false;
+  await setNozzle({ nozzle: index + 1, rack: rackArgs(tile, filled) });
   // Last, as the sidebar is drawn again after each without a wait.
   for (const filament of gone) await Filaments.edit({ op: 'nozzle', filament, nozzle: index + 1 });
   focusTile(index, slot);
@@ -225,62 +207,6 @@ function focusTile(index, slot = 0) {
   if (all.length) all[Math.min(slot, all.length - 1)].focus();
 }
 
-// The nozzle in each slot of a rack, its size and its flow
-// (ExtruderSettingsDialog.cpp, Widgets/NozzleStrip.cpp). The slots are
-// filled in order: one left empty closes up.
-async function editRack(fitted, tile, index) {
-  const slots = [];
-  const usual = usualFlow(tile);
-  const { sizes: held, kinds } = tile.rack;
-  const takes = [...new Set([...(tile.rack.takes || []), ...kinds, usual, ...(fitted.thick ? ['TPU285'] : [])])];
-  const rows = Array.from({ length: Math.max(tile.rack.holds, tile.rack.sizes.length) }, (_, slot) => {
-    const list = el('select', { id: `rack-slot-${slot + 1}` },
-      new Option(t('Empty'), ''), ...fitted.sizes.map((size) => new Option(`${size} mm`, size)));
-    list.value = held[slot] || '';
-    const label = el('label', { htmlFor: list.id, textContent: fmt(t('Nozzle %d'), slot + 1) });
-    const flow = el('select', { id: `rack-flow-${slot + 1}` }, ...takes.map((kind) => new Option(flowName(kind), kind)));
-    flow.setAttribute('aria-label', `${label.textContent}: ${t('Flow')}`);
-    flow.value = kinds[slot] || usual;
-    flow.disabled = !list.value;
-    list.addEventListener('change', () => { flow.disabled = !list.value; });
-    slots.push({ list, flow });
-    return el('div', { className: 'card-row' }, label, list, ...(takes.length > 1 ? [flow] : []));
-  });
-  const dialog = el('dialog', { id: 'rack-dialog', className: 'rack-dialog' },
-    el('form', { method: 'dialog' },
-      el('h2', { textContent: t('Extruder settings') }),
-      el('h3', { textContent: `${extruderName(fitted, index)} (${t('nozzle rack')})` }),
-      ...rows,
-      el('p', { className: 'np-note', textContent: fitted.thick
-        ? 'A TPU285 nozzle takes 2.85 mm filament only. A filament prints with the values of the flow of its nozzle.'
-        : 'A filament prints with the values of the flow of its nozzle.' }),
-      el('div', { className: 'row end' },
-        el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') }),
-        el('button', { type: 'submit', value: 'cancel', textContent: t('Cancel') }))));
-  document.body.append(dialog);
-  for (const { list, flow } of slots) {
-    listbox(list);
-    if (takes.length > 1) listbox(flow);
-  }
-  try {
-    for (;;) {
-      dialog.returnValue = 'cancel';
-      const answered = new Promise((resolve) => { dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true }); });
-      dialog.showModal();
-      if (!(await answered)) return;
-      const filled = slots.filter(({ list }) => list.value).map(({ list, flow }) => ({ size: list.value, kind: flow.value }));
-      if (!filled.length) {
-        await confirmBox(t('Extruder settings'), `${tile.name}: an extruder needs a nozzle`, t('OK'), '');
-        continue;
-      }
-      if (!(await putRack(fitted, tile, index, filled))) continue;
-      return;
-    }
-  } finally {
-    dialog.remove();
-  }
-}
-
 // What an extruder is called in the window of its nozzles.
 function extruderName(fitted, index) {
   if (fitted.alone) return t('Extruder');
@@ -288,49 +214,100 @@ function extruderName(fitted, index) {
   return fmt(t('Toolhead T%d'), index + 1);
 }
 
-// The nozzle of every extruder in this project, its size and its flow, set
-// at once (ExtruderSettingsDialog.cpp). One with a rack says what it holds
-// and opens that rack's own window.
+// A size and a flow side by side; `empty` for a place that may be so.
+function nozzleRow(fitted, { id, word, name, size, flow, flows, empty }) {
+  const sizes = fitted.sizes.map((each) => new Option(`${each} mm`, each));
+  const list = el('select', { id: `${id}-size` }, ...(empty ? [new Option(t('Empty'), '')] : []), ...sizes);
+  list.value = size || '';
+  const kind = el('select', { id: `${id}-flow` }, ...flows.map((each) => new Option(flowName(each), each)));
+  kind.value = flow;
+  kind.setAttribute('aria-label', `${name}: ${t('Flow')}`);
+  const off = () => { kind.disabled = flows.length < 2 || !list.value; };
+  off();
+  list.addEventListener('change', off);
+  const label = el('label', { htmlFor: list.id, textContent: word });
+  return { list, kind, row: el('div', { className: 'card-row' }, label, list, kind) };
+}
+
+// The nozzles of every extruder in this project, those of a rack by its
+// slots, each a size and a flow, set at once (ExtruderSettingsDialog.cpp).
+// A rack's slots are filled in order: one left empty closes up.
 async function extruderSettings() {
   const fitted = state.settled.nozzles;
   if (!fitted) return;
-  if (fitted.alone) { await editRack(fitted, fitted.tiles[0], 0); return; }
-  const lists = [];
-  let racked = null;
-  const rows = fitted.tiles.map((tile, index) => {
+  const heads = fitted.tiles.map((tile, index) => {
     const name = extruderName(fitted, index);
-    const size = el('select', { id: `extruder-size-${index + 1}` }, ...fitted.sizes.map((each) => new Option(`${each} mm`, each)));
-    size.value = tile.size;
-    const flow = el('select', { id: `extruder-flow-${index + 1}` }, ...fitted.flows.map((each) => new Option(flowName(each), each)));
-    if (!fitted.flows.includes(tile.flow)) flow.append(new Option(flowName(tile.flow), tile.flow));
-    flow.value = tile.flow;
-    flow.disabled = flow.options.length < 2;
-    flow.setAttribute('aria-label', `${name}: ${t('Flow')}`);
-    lists.push({ size, flow });
-    const row = el('div', { className: 'card-row' }, el('label', { htmlFor: size.id, textContent: name }), size, flow);
-    if (!tile.rack) return [row];
-    const rack = rackRow(fitted, tile, index, () => { racked = index; dialog.close('cancel'); });
-    return [row, rack];
+    if (!tile.rack) {
+      const flows = [...new Set([...fitted.flows, tile.flow])];
+      const own = nozzleRow(fitted, { id: `extruder-${index + 1}`, word: name, name, size: tile.size, flow: tile.flow, flows });
+      return { rows: [own], nodes: [own.row] };
+    }
+    const { sizes, kinds, holds, takes } = tile.rack;
+    const usual = usualFlow(tile);
+    const flows = [...new Set([...(takes || []), ...kinds, usual, ...(fitted.thick ? ['TPU285'] : [])])];
+    const rows = Array.from({ length: Math.max(holds, sizes.length) }, (_, slot) => {
+      const word = fmt(t('Nozzle %d'), slot + 1);
+      return nozzleRow(fitted, { id: `rack-${index + 1}-${slot + 1}`, word, name: `${name}, ${word}`, size: sizes[slot], flow: kinds[slot] || usual, flows, empty: true });
+    });
+    return { rows, nodes: [el('h3', { textContent: `${name} (${t('nozzle rack')})` }), ...rows.map(({ row }) => row)] };
   });
+  let sync = false;
+  const synced = el('button', { type: 'button', textContent: t('Sync from printer'), hidden: $('nozzle-sync').hidden,
+    title: t("Read the nozzles from the connected printer (the Device page's state; nothing is sent).") });
+  synced.addEventListener('click', () => { sync = true; dialog.close('cancel'); });
+  const racks = fitted.tiles.some((tile) => tile.rack);
   const dialog = el('dialog', { id: 'extruder-dialog', className: 'rack-dialog' },
     el('form', { method: 'dialog' },
       el('h2', { textContent: t('Extruder settings') }),
-      el('p', { className: 'np-note', textContent: t('The nozzles in this project. The printer preset is not changed.') }),
-      ...rows.flat(),
+      el('div', { className: 'rack-head' },
+        el('p', { className: 'np-note', textContent: t('The nozzles in this project. The printer preset is not changed.') }), synced),
+      el('div', { className: 'rack-rows' }, ...heads.flatMap(({ nodes }) => nodes)),
+      ...(racks ? [el('p', { className: 'np-note', textContent: fitted.thick
+        ? 'A TPU285 nozzle takes 2.85 mm filament only. A filament prints with the values of the flow of its nozzle.'
+        : 'A filament prints with the values of the flow of its nozzle.' })] : []),
       el('div', { className: 'row end' },
         el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') }),
         el('button', { type: 'submit', value: 'cancel', textContent: t('Cancel') }))));
   document.body.append(dialog);
-  for (const { size, flow } of lists) { listbox(size); listbox(flow); }
+  for (const { rows } of heads) for (const { list, kind } of rows) { listbox(list); listbox(kind); }
   try {
-    dialog.returnValue = 'cancel';
-    const answered = new Promise((resolve) => { dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true }); });
-    dialog.showModal();
-    const taken = await answered;
-    if (racked !== null) { await editRack(fitted, fitted.tiles[racked], racked); return; }
-    const nozzles = lists.map(({ size, flow }) => ({ size: size.value, flow: flow.value }));
-    if (!taken || nozzles.every(({ size, flow }, index) => size === fitted.tiles[index].size && flow === fitted.tiles[index].flow)) return;
-    await nozzlesChanged(call('nozzle_set', { project: activeId(), nozzles }));
+    for (;;) {
+      dialog.returnValue = 'cancel';
+      const answered = new Promise((resolve) => { dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true }); });
+      dialog.showModal();
+      const taken = await answered;
+      if (sync) { await syncNozzles(); return; }
+      if (!taken) return;
+      let bare = null;
+      let changed = false;
+      const gone = [];
+      const nozzles = heads.map(({ rows }, index) => {
+        const tile = fitted.tiles[index];
+        const filled = rows.filter(({ list }) => list.value).map(({ list, kind }) => ({ size: list.value, kind: kind.value }));
+        if (!tile.rack) {
+          const [{ size, kind: flow }] = filled;
+          changed ||= size !== tile.size || flow !== tile.flow;
+          return { size, flow };
+        }
+        if (!filled.length) bare ||= tile;
+        const next = rackArgs(tile, filled);
+        if (next.join() === placesOf(tile).join()) return {};
+        changed = true;
+        gone.push(...letGo(fitted, index, filled).map((filament) => ({ filament, nozzle: index + 1 })));
+        return { rack: next };
+      });
+      if (bare) {
+        await confirmBox(t('Extruder settings'), `${bare.name}: an extruder needs a nozzle`, t('OK'), '');
+        continue;
+      }
+      if (!changed) return;
+      if (!(await agreed(fitted, gone.map(({ filament }) => filament)))) continue;
+      const args = nozzles.length > 1 ? { nozzles } : { nozzle: 1, ...nozzles[0] };
+      await nozzlesChanged(call('nozzle_set', { project: activeId(), ...args }));
+      // Last, as the sidebar is drawn again after each without a wait.
+      for (const { filament, nozzle } of gone) await Filaments.edit({ op: 'nozzle', filament, nozzle });
+      return;
+    }
   } finally {
     dialog.remove();
   }

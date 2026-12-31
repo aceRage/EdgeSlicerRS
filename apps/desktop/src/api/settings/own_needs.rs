@@ -101,13 +101,23 @@ impl Pass<'_> {
     }
 
     fn ask(&mut self, title: &str, text: String, yes: String) -> Result<bool, Question> {
+        self.ask_or(title, text, yes, tr("Cancel"))
+    }
+
+    fn ask_or(
+        &mut self,
+        title: &str,
+        text: String,
+        yes: String,
+        no: String,
+    ) -> Result<bool, Question> {
         match self.answers.next() {
             Some(answer) => Ok(*answer),
             None => Err(Question {
                 title: title.to_owned(),
                 text,
                 yes,
-                no: Some(tr("Cancel")),
+                no: Some(no),
             }),
         }
     }
@@ -291,6 +301,7 @@ pub(super) fn printer(edit: Edit<'_>, answers: &[bool]) -> Result<Changes, Quest
         changes: Changes::new(),
     };
     match key {
+        "nozzle_diameter" => other_diameters(&mut pass)?,
         // Both need the filaments to come through one nozzle.
         "single_extruder_multi_material" if !on(pass.text(key)) => {
             pass.set("manual_filament_change", "0".to_owned());
@@ -337,6 +348,57 @@ pub(super) fn printer(edit: Edit<'_>, answers: &[bool]) -> Result<Changes, Quest
         _ => {}
     }
     Ok(pass.changes)
+}
+
+/// Another size for one extruder of several, whose others have none of it:
+/// an offer to give it to them all, which a printer whose filaments share
+/// one nozzle must take (Tab.cpp `build_unregular_pages`). The buttons'
+/// parts are the other way round from the reference's: its Escape is
+/// "Cancel", here it is the harmless "Only Extruder %d".
+fn other_diameters(pass: &mut Pass<'_>) -> Result<(), Question> {
+    let sizes = pass
+        .edit
+        .settled
+        .texts("nozzle_diameter")
+        .unwrap_or_default();
+    let own = pass.edit.index;
+    let Some(size) = sizes.get(own).map(|size| size.trim().to_owned()) else {
+        return Ok(());
+    };
+    let number = |text: &str| text.trim().parse::<f64>().unwrap_or(0.0);
+    let others: Vec<(usize, String)> = (sizes.iter().enumerate())
+        .filter(|(at, other)| *at != own && (number(other) - number(&size)).abs() > 1e-4)
+        .map(|(at, other)| (at, other.clone()))
+        .collect();
+    let Some((_, other)) = others.first() else {
+        return Ok(());
+    };
+    let title = tr("Nozzle diameter");
+    let named = |at: usize| format!("nozzle_diameter#{at}");
+    if on(pass.printer("single_extruder_multi_material")) {
+        let text = tr(
+            "This is a single extruder multi-material printer, diameters of all extruders will be set to the new value. Do you want to proceed?",
+        );
+        if !pass.ask_or(&title, text, tr("Yes"), tr("No"))? {
+            pass.changes.insert(named(own), other.clone());
+            return Ok(());
+        }
+    } else {
+        let extruder = (own + 1).to_string();
+        let text = tr(
+            "This printer's extruders can carry nozzles of different diameters, so this change applies to Extruder %d only.\n\nApply %s mm to every extruder instead?",
+        );
+        let all = tr("Apply %s mm to all extruders").replace("%s", &size);
+        let only = tr("Only Extruder %d").replace("%d", &extruder);
+        let text = text.replace("%d", &extruder).replace("%s", &size);
+        if !pass.ask_or(&title, text, all, only)? {
+            return Ok(());
+        }
+    }
+    for (at, _) in others {
+        pass.changes.insert(named(at), size.clone());
+    }
+    Ok(())
 }
 
 /// The start G-code that levels the bed with the tool chosen, when the
