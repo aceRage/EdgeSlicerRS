@@ -12,7 +12,7 @@
 
 use edge_config::{Kind, Settings, Value};
 
-use super::super::settings::{kept, overrides};
+use super::super::settings::{flows::switches_of, kept, overrides};
 use super::super::{Choices, File, Session, flushing, lock, presets::inside_of};
 
 /// What says where settings come from, not how anything is printed.
@@ -199,9 +199,18 @@ impl Session {
             printer_over: Default::default(),
             ..choices.clone()
         };
-        let basis = self.basis(&to, Some(file)).ok()?;
+        // Values of its own for each nozzle or size, or none over a preset
+        // that has them.
+        let mut basis = self.basis(&to, Some(file)).ok()?;
+        let (has, own) = (switches_of(basis.flows().0), switches_of(&was));
+        if has != own {
+            let off = |(name, _): &(String, String)| (name.clone(), "0".to_owned());
+            to.over.extend(has.iter().map(off));
+            to.over.extend(own);
+            basis = self.basis(&to, Some(file)).ok()?;
+        }
         let changes = kept::set_over_presets(&was, &settle(&to, &basis)?, to.filaments.len());
-        to.over = changes.process;
+        to.over.extend(changes.process);
         to.filament_over = changes.filaments;
         to.printer_over = changes.printer;
         // With as many extruders as the project has.

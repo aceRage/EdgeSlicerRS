@@ -226,7 +226,7 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| same_text(a, b))
 }
 
-fn same_text(a: &str, b: &str) -> bool {
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim(), b.trim());
     if a == b {
         return true;
@@ -1925,9 +1925,7 @@ pub(crate) fn fill(
         settings.remove("nozzle_filament_process_slot");
         settings.remove(OWN_LAYER_HEIGHT);
     }
-    let mut first_notes: Vec<String> = (crate::nozzle_values::racks_by_size(settings))
-        .into_iter()
-        .collect();
+    let mut first_notes: Vec<String> = Vec::new();
     first_notes.extend(width_table(settings).and_then(|table| {
         let problems = crate::nozzle_values::width_problems(table, &WIDTH_KEYS);
         let first = problems.into_iter().next()?;
@@ -2007,6 +2005,10 @@ pub(crate) fn fill(
             ));
         }
     };
+    // What a process with values for each nozzle size gives a rack's sizes:
+    // laid out by extruder it has no place for them.
+    let sized = edge_config::variants::place_sizes(settings);
+    let by_size = (!tools.size_tools.is_empty() && sized.is_some()).then(|| settings.clone());
     crate::nozzle_values::by_size(settings)?;
     let mut notes = first_notes;
     let edits = NozzleEdits::of(settings);
@@ -2203,6 +2205,10 @@ pub(crate) fn fill(
                 settings.insert(array, Value::Many(values));
             }
         }
+        if by_size.is_some() {
+            let by_size = by_size.as_ref();
+            fill_slots(settings, &sources, by_size, &filament_tools, &tools);
+        }
         return Ok(notes);
     }
     // Supports in the filament at hand are no one nozzle's (NozzleProcess.cpp
@@ -2224,7 +2230,8 @@ pub(crate) fn fill(
             }
         }
     }
-    fill_slots(settings, &sources, &filament_tools, &tools);
+    let by_size = by_size.as_ref();
+    fill_slots(settings, &sources, by_size, &filament_tools, &tools);
     for (array, values) in width_arrays(settings, &sources, &filament_tools, &tools) {
         settings.insert(array, Value::Many(values));
     }
@@ -2341,7 +2348,17 @@ fn region_values(settings: &Settings, sources: &Sources, filament_tools: &[usize
 /// A process without extruder slots (the U1's, a value for each flow) gets
 /// one for each extruder and flow it declares (`process_flow_support`):
 /// 1, 1, 2, 2, 3, 3, 4, 4.
-fn fill_slots(settings: &mut Settings, sources: &Sources, filament_tools: &[usize], tools: &Tools) {
+///
+/// `by_size` is the plate's process as it was where it has values for each
+/// nozzle size: a rack size without a process of its own prints with those
+/// of its size there (`process_diameter_slot`).
+fn fill_slots(
+    settings: &mut Settings,
+    sources: &Sources,
+    by_size: Option<&Settings>,
+    filament_tools: &[usize],
+    tools: &Tools,
+) {
     let plate = Layout::of(settings);
     let keep = plate.extruder_count() == tools.extruder_sizes.len();
     let (ids, variants) = if keep {
@@ -2368,12 +2385,13 @@ fn fill_slots(settings: &mut Settings, sources: &Sources, filament_tools: &[usiz
         })
         .collect();
     // The groups, in filament order: a size tool whose process differs
-    // from its extruder's (both the plate's is no group).
+    // from its extruder's (both the plate's is no group, unless that has
+    // values for each size).
     let mut groups: Vec<usize> = Vec::new();
     for (filament, tool) in filament_tools.iter().enumerate() {
         let extruder = tools.extruders[filament];
         if *tool < extruder_tools
-            || (sources[*tool].is_none() && sources[extruder].is_none())
+            || (sources[*tool].is_none() && sources[extruder].is_none() && by_size.is_none())
             || groups.contains(tool)
         {
             continue;
@@ -2411,7 +2429,17 @@ fn fill_slots(settings: &mut Settings, sources: &Sources, filament_tools: &[usiz
         .map(|source| source.as_ref().map(Layout::of))
         .collect();
     for key in per_nozzle_keys() {
-        let Some(plate_values) = settings.texts(key).map(<[String]>::to_vec) else {
+        // One the project leaves to the default still differs by nozzle where
+        // a nozzle's process sets it.
+        let missing = || {
+            let default = edge_config::reference_defaults().get(key)?;
+            let set = |source: &Settings| source.get(key).is_some_and(|own| !same(own, default));
+            (sources.iter().flatten().any(set))
+                .then(|| edge_config::reference_defaults().texts(key))
+                .flatten()
+        };
+        let Some(plate_values) = settings.texts(key).or_else(missing).map(<[String]>::to_vec)
+        else {
             continue;
         };
         if plate_values.is_empty() {
@@ -2427,6 +2455,17 @@ fn fill_slots(settings: &mut Settings, sources: &Sources, filament_tools: &[usiz
                 && let Some(own) = source.texts(key).filter(|own| !own.is_empty())
             {
                 values.push(own[own_layout.index(own.len(), extruder, mode)].clone());
+                continue;
+            }
+            if let (Some(process), Some(size)) = (by_size, slot.tool.checked_sub(extruder_tools))
+                && let Some(own) = process.texts(key)
+                && process.texts("print_extruder_id").map(<[_]>::len) == Some(own.len())
+                && let (extruder, size) = tools.size_tools[size]
+                && let Some(place) =
+                    edge_config::variants::place_for(process, extruder, size, mode.name())
+                && let Some(value) = own.get(place)
+            {
+                values.push(value.clone());
                 continue;
             }
             let index = match slot.orig {
@@ -4080,6 +4119,71 @@ mod tests {
         let mut plain = settings.clone();
         plain.insert("filament_rack_nozzle_diameter", many(&["0"]));
         assert!(mixed(&plain).unwrap().is_none());
+    }
+
+    /// A process made for no size in particular, with values for each: a
+    /// filament on a rack nozzle prints with those of that nozzle's size,
+    /// not of its extruder's (NozzleProcess.cpp `process_diameter_slot`).
+    #[test]
+    fn a_rack_size_prints_with_the_values_for_its_size() {
+        let vendor = Vendor::open(&profiles(), "BBL").unwrap();
+        let mut settings = vendor
+            .resolve(Kind::Machine, "Bambu Lab H2C 0.4 nozzle")
+            .unwrap();
+        let process = vendor.resolve(Kind::Process, "0.20mm Standard @BBL H2C");
+        settings.overlay(&process.unwrap());
+        for (key, value) in [
+            ("filament_diameter", many(&["1.75", "1.75", "1.75"])),
+            ("filament_map", many(&["2", "1", "2"])),
+            ("filament_volume_type", many(&["high_flow"])),
+            ("filament_rack_nozzle_diameter", many(&["0.6", "0", "0.4"])),
+            ("extruder_rack_nozzle_override", many(&["", "0.4,0.6"])),
+            ("process_flow_support", many(&["standard", "high_flow"])),
+            ("print_extruder_id", many(&["0", "0", "0", "0"])),
+            (
+                "print_extruder_variant",
+                many(&["Direct Drive Standard", "Direct Drive High Flow"].repeat(2)),
+            ),
+            (
+                "print_extruder_nozzle_diameter",
+                many(&["0.4", "0.4", "0.6", "0.6"]),
+            ),
+            ("outer_wall_speed", many(&["61", "62", "81", "82"])),
+        ] {
+            settings.insert(key, value);
+        }
+        settings.insert("print_settings_id", Value::One("Mine".into()));
+        settings.insert("filament_map_mode", Value::One("Manual".into()));
+        settings.remove("compatible_printers");
+        let notes = fill(&mut settings, Some(&profiles()), &[]).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let texts = |key: &str| settings.texts(key).unwrap().to_vec();
+        assert_eq!(texts("print_extruder_id"), ["1", "1", "2", "2", "2", "2"]);
+        assert_eq!(
+            texts("outer_wall_speed"),
+            ["61", "62", "61", "62", "81", "82"]
+        );
+        assert_eq!(texts("nozzle_filament_process_slot"), ["5", "-1", "-1"]);
+        let read = |filament| {
+            let own = edge_config::variants::process_for(&settings, filament);
+            own.text("outer_wall_speed").unwrap().to_owned()
+        };
+        assert_eq!([0, 1, 2].map(read), ["82", "61", "61"]);
+    }
+
+    /// A setting the project leaves to its default is still the nozzle's
+    /// where the nozzle's own process sets it: the U1's process for 0.6 mm
+    /// says how fast bridges inside are laid, the one for 0.4 mm does not.
+    #[test]
+    fn a_nozzles_process_sets_what_the_plates_leaves_to_the_default() {
+        let mut settings = u1(["0", "0.6", "0", "0"]);
+        settings.remove("internal_bridge_speed");
+        fill(&mut settings, Some(&profiles()), &[]).unwrap();
+        let read = |filament| {
+            let own = edge_config::variants::process_for(&settings, filament);
+            own.text("internal_bridge_speed").unwrap().to_owned()
+        };
+        assert_eq!([0, 1, 2].map(read), ["150%", "100%", "150%"]);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     Kind, Settings, Value, preset_options, reference_defaults, user,
-    variants::{PER_NOZZLE_PROCESS_KEYS, PRINT_WIDE_PROCESS_KEYS},
+    variants::{PER_NOZZLE_PROCESS_KEYS, PRINT_WIDE_PROCESS_KEYS, place_sizes},
 };
 
 /// `s_print_carry_printer_coupled_keys`; those that start with `wipe_tower_`
@@ -412,8 +412,20 @@ pub fn carry(
         if chosen_on && !theirs.iter().any(|own| above_none(own)) {
             continue;
         }
-        let ((from_names, from_guessed), (to_names, to_guessed)) =
+        let ((mut from_names, from_guessed), (mut to_names, to_guessed)) =
             (labels(from, key, theirs.len()), labels(to, key, ours.len()));
+        // Not as the reference, which has no size in its labels: between
+        // two processes by nozzle size, each size's own.
+        if let (Some(old), Some(new)) = (place_sizes(from), place_sizes(to))
+            && old.len() == from_names.len()
+            && new.len() == to_names.len()
+        {
+            for (names, sizes) in [(&mut from_names, old), (&mut to_names, new)] {
+                for (name, size) in names.iter_mut().zip(sizes) {
+                    name.push_str(&format!(" {size}"));
+                }
+            }
+        }
         // One value of a setting that is no list has no place to be told by.
         let single = !by_flow(key) && theirs.len() == 1 && ours.len() == 1;
         let as_it_is = single

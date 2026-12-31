@@ -220,3 +220,61 @@ fn a_filaments_text_is_edited_by_nozzle() {
     assert!(goes_by_nozzle(key) && goes_by_nozzle("filament_flow_ratio"));
     assert!(!goes_by_nozzle("hot_plate_temp") && !goes_by_nozzle("filament_density"));
 }
+
+/// The table of a filament's values: a line for each value, and the text
+/// those lines make (FilamentNozzleValuesDialog.cpp `text`).
+#[test]
+fn a_filaments_text_is_a_table_and_back() {
+    let text = "T2: filament_flow_ratio=0.95 | 0.6 high_flow: nozzle_temperature=245 | x: a=1";
+    let (mut lines, problems) = filament_nozzle_values(text);
+    assert_eq!(problems.len(), 1);
+    let of = |tool, size, high_flow, key: &str, value: &str| NozzleValue {
+        tool,
+        size,
+        high_flow,
+        key: key.into(),
+        value: value.into(),
+    };
+    assert_eq!(
+        lines,
+        [
+            of(Some(2), None, None, "filament_flow_ratio", "0.95"),
+            of(None, Some(0.6), Some(true), "nozzle_temperature", "245"),
+        ]
+    );
+    // One for the same nozzles joins them; one for none, or with no value,
+    // is left out.
+    lines.push(of(Some(2), None, None, "nozzle_temperature", "221"));
+    lines.push(of(None, None, None, "nozzle_temperature", "222"));
+    lines.push(of(Some(1), None, None, "nozzle_temperature", ""));
+    assert_eq!(
+        filament_nozzle_text(&lines),
+        "T2: filament_flow_ratio=0.95, nozzle_temperature=221 | \
+         0.6 high_flow: nozzle_temperature=245"
+    );
+}
+
+#[test]
+fn a_value_for_a_nozzle_is_one_of_its_setting() {
+    for (key, value, fits) in [
+        ("nozzle_temperature", "230", true),
+        ("nozzle_temperature", "230.5", false),
+        ("filament_flow_ratio", "0.98", true),
+        ("filament_flow_ratio", "0,98", false),
+        ("filament_z_hop_types", "Spiral Lift", true),
+        ("filament_z_hop_types", "Spiral", false),
+        ("filament_z_hop", "nil", true),
+        ("filament_wipe", "0", true),
+        ("filament_wipe", "2", false),
+        ("filament_flow_ratio", "nil", false),
+        ("enable_pressure_advance", "1", true),
+        ("enable_pressure_advance", "yes", false),
+        ("filament_type", "PLA", false),
+        ("wall_loops", "2", false),
+    ] {
+        assert_eq!(is_filament_nozzle_value(key, value), fits, "{key}={value}");
+    }
+    // Texts are one for every nozzle.
+    assert!(!goes_by_nozzle("filament_start_gcode"));
+    assert!(!goes_by_nozzle("filament_adaptive_flow_table"));
+}

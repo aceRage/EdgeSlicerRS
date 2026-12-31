@@ -43,6 +43,11 @@ const FLOW_WORDS = {
   separateTip: t('Give each nozzle its own speeds, accelerations and jerk in this process. Every nozzle starts from the values it prints with now.'),
   link: t('Link nozzles'),
   linkTip: t('Edit all nozzles together again: every nozzle takes the values of the nozzle shown.'),
+  bySize: t('Edit by nozzle size'),
+  bySizeTip: t('Give each nozzle size its own speeds, accelerations and jerk in this process. Every filament printing on a nozzle of that size, on any tool, uses them.'),
+  linkSizes: t('Link nozzle sizes'),
+  linkSizesTip: t('Edit all nozzle sizes together again: every size takes the values of the size shown.'),
+  processSizeTip: 'The nozzle size whose speed settings this page shows',
   label: 'Nozzle flow whose speeds are shown',
   readers: 'Printing with these values now: filament',
   noReaders: 'No filament prints with these values now.',
@@ -423,7 +428,7 @@ function settingsRow(book, name, option, label = null) {
   });
   reset.addEventListener('click', () => commit(null));
   const gcode = GcodeBox.is(baseKey(name), option);
-  const control = FlowCurves.control(book, option, name, id, commit) || settingsControl(book, option, id, commit, gcode);
+  const control = FlowCurves.control(book, option, name, id, commit) || NozzleTable.control(book, option, name, id, commit) || settingsControl(book, option, id, commit, gcode);
   const head = el('span', { className: 'opt-head' });
   // A filament's override: its tick box turns the filament's own value
   // on (starting from the value in force) and off ("nil").
@@ -960,9 +965,12 @@ async function copyToHigh(book) {
 
 // "Edit nozzles separately" and "Link nozzles" (Tab.cpp
 // `on_apply_nozzle_to_all`): linked, all take the values of the one shown.
-async function nozzlesApart(book, separate) {
+// The same by nozzle size (`on_split_by_nozzle_size`); each starts at the
+// first.
+async function nozzlesApart(book, change) {
   await book.setting;
-  await setSettings(book, { separate });
+  await setSettings(book, change);
+  if (Object.values(change)[0]) await pickFlow(book, { nozzle: 1 });
 }
 
 const COPY_ICON = 'M5.5,5.5h8v8h-8ZM10.5,5.5v-3h-8v8h3';
@@ -1010,10 +1018,10 @@ function showNozzles(book) {
 function showFlows(book) {
   if (book.prefix !== 'process') { showNozzles(book); return; }
   const box = $('process-flows');
-  const { separate = null } = book.answer || {};
+  const { separate = null, by_size: bySize = null } = book.answer || {};
   // A process with one value of each setting has nothing to pick from, but
   // its nozzles may be told apart.
-  const flows = (book.answer && book.answer.flows) || (separate && { flows: [], nozzles: [] });
+  const flows = (book.answer && book.answer.flows) || ((separate || bySize) && { flows: [], nozzles: [] });
   const searching = $('process-search').value.trim() !== '';
   box.hidden = !flows || book.page !== FLOW_PAGE || searching;
   if (box.hidden) { box.replaceChildren(); return; }
@@ -1043,8 +1051,8 @@ function showFlows(book) {
   };
   const parts = [];
   if (flows.nozzles.length) {
-    parts.push(group(FLOW_WORDS.nozzle, flows.nozzles.map((nozzle, index) => button(`n${index + 1}`, nozzle.label, {
-      on: flows.nozzle === index + 1, set: nozzle.changed, title: FLOW_WORDS.nozzleTip, act: () => pickFlow(book, { nozzle: index + 1 }),
+    parts.push(group(flows.by_size ? FLOW_WORDS.size : FLOW_WORDS.nozzle, flows.nozzles.map((nozzle, index) => button(`n${index + 1}`, nozzle.label, {
+      on: flows.nozzle === index + 1, set: nozzle.changed, title: flows.by_size ? FLOW_WORDS.processSizeTip : FLOW_WORDS.nozzleTip, act: () => pickFlow(book, { nozzle: index + 1 }),
     }))));
   }
   if (flows.flows.length > 1) {
@@ -1065,14 +1073,22 @@ function showFlows(book) {
       parts.push(copy);
     }
   }
-  if (separate) {
-    const { on, refused, note } = separate;
-    const apart = el('button', { type: 'button', className: 'quiet', title: refused || (on ? FLOW_WORDS.linkTip : FLOW_WORDS.separateTip), disabled: Boolean(refused) }, on ? FLOW_WORDS.link : FLOW_WORDS.separate);
-    apart.dataset.pick = 'separate';
-    apart.addEventListener('click', () => attempt(() => nozzlesApart(book, !on)));
+  // One or the other: the button for the other says why it is off.
+  const notes = [];
+  for (const [pick, said, words] of [
+    ['separate', separate, [FLOW_WORDS.separate, FLOW_WORDS.separateTip, FLOW_WORDS.link, FLOW_WORDS.linkTip]],
+    ['by_size', bySize, [FLOW_WORDS.bySize, FLOW_WORDS.bySizeTip, FLOW_WORDS.linkSizes, FLOW_WORDS.linkSizesTip]],
+  ]) {
+    if (!said) continue;
+    const { on, refused } = said;
+    const [word, title] = on ? words.slice(2) : words;
+    const apart = el('button', { type: 'button', className: 'quiet', title: refused || title, disabled: Boolean(refused) }, word);
+    apart.dataset.pick = pick;
+    apart.addEventListener('click', () => attempt(() => nozzlesApart(book, { [pick]: !on })));
     parts.push(apart);
-    if (refused || note) parts.push(el('p', { className: 'np-note' }, refused || note));
+    notes.push(...(said.notes || [said.note]).filter(Boolean));
   }
+  parts.push(...notes.map((note) => el('p', { className: 'np-note' }, note)));
   box.replaceChildren(...parts);
   if (focused) {
     const again = box.querySelector(`[data-pick="${focused}"]`) || box.querySelector('[aria-pressed="true"]');

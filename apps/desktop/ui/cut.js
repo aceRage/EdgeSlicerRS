@@ -1445,7 +1445,10 @@
       pick.classList.toggle('cut-armed', o.picking);
       pick.addEventListener('click', () => this.setPicking(!o.picking));
       const picking = o.picking ? [el('span', { className: 'edit-hint', textContent: t('Click a face of the model.') })] : [];
-      rows.push(el('div', { className: 'cut-foot cut-start' }, add, resetCut, pick, ...picking));
+      // The whole object at once, by the printer's size (split-to-fit.js).
+      const fit = el('button', { type: 'button', textContent: t('Split to fit...'), title: t('Cut the whole object into parts that each fit the printer'), disabled: busy });
+      fit.addEventListener('click', () => this.editor.setTool('fit'));
+      rows.push(el('div', { className: 'cut-foot cut-start' }, add, resetCut, pick, fit, ...picking));
       }
       rows.push(el('hr', { className: 'arrange-rule' }));
       // "After cut".

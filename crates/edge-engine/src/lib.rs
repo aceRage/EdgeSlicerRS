@@ -177,6 +177,7 @@ pub use edge_mesh::covering::Covering;
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify, touching};
 pub use edge_slice::layering::EditAction;
+pub use edge_split as split;
 pub use edge_support::Hanging;
 /// Making what stands beside an object geometry of the model
 /// ([`Model::bake`]): how, and what comes of it.
@@ -217,9 +218,10 @@ pub use model::{
     ImageObject, ImageObjectPart, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look,
     MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS,
     Neighbours, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings,
-    PlateStamp, Prepared, Reach, Reloaded, Remade, Saved, Saving, Shape, Side, SnapHeld, Sprayed,
-    Standing, Stands, SurfaceUnder, connector_mesh, mix_step, open_edges, own_settings,
-    primitive_size, project_settings,
+    PlateStamp, Prepared, Reach, Reloaded, Remade, Saved, Saving, Shape, Side, SnapHeld,
+    SplitArranged, SplitDone, SplitPart, SplitWatch, Sprayed, Standing, Stands, SurfaceUnder,
+    connector_mesh, mix_step, open_edges, own_settings, primitive_size, printer_volume,
+    project_settings, split_plan,
 };
 pub use model::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,
@@ -232,10 +234,14 @@ pub use nozzle_process::{
     plate_replacement, rack_size_id,
 };
 pub use nozzle_set::flows_shared_out;
-pub use nozzle_split::{link_nozzles, nozzles_differ, nozzles_split, split_by_size, split_nozzles};
+pub use nozzle_split::{
+    link_nozzles, link_sizes, nozzle_sizes, nozzles_differ, nozzles_split, sizes_differ,
+    split_by_size, split_nozzles, split_sizes,
+};
 pub use nozzle_values::{
-    ForNozzles, filament_value_for, filament_value_sizes, filament_values_set_for, goes_by_nozzle,
-    set_filament_value_for,
+    ForNozzles, NozzleValue, filament_nozzle_text, filament_nozzle_values, filament_value_for,
+    filament_value_sizes, filament_values_set_for, goes_by_nozzle, is_filament_nozzle_key,
+    is_filament_nozzle_value, set_filament_value_for,
 };
 pub use object_towers::{OwnTower, Trouble};
 pub use older_project::{

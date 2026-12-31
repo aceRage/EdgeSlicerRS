@@ -56,6 +56,9 @@
     // GLGizmoCut.cpp: for one whole copy (`on_is_activable`:
     // `is_single_full_instance`); cut.js.
     cut: { name: t('Cut'), key: 'c', one: true, cut: true, icon: 'M3.5,2.5h9v11h-9ZM1,8h14M12.5,5.5l2.5,2.5l-2.5,2.5' },
+    // GLGizmoSplitToFit.cpp: for one whole copy; no key, as there;
+    // split-to-fit.js.
+    fit: { name: t('Split to Fit'), one: true, fit: true, icon: 'M1.5,3.5h5v4h-5ZM9.5,3.5h5v4h-5ZM1.5,10.5h5v4h-5ZM9.5,10.5h5v4h-5ZM8,1v14.5M1,9h14' },
     // GLGizmoMeshBoolean.cpp: for one whole copy of an object of several
     // volumes of any kind (`on_is_activable`); boolean.js.
     boolean: { name: t('Mesh Boolean'), key: 'b', one: true, boolean: true, icon: 'M1.5,1.5h8v8h-8ZM6.5,6.5h8v8h-8Z' },
@@ -195,6 +198,7 @@
       if (GL.sculptor) GL.sculptor.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
       if (GL.ears) GL.ears.init(host, this);
+      if (GL.splitFit) GL.splitFit.init(host, this);
       GL.faceUnder.init(this);
       if (GL.painter) {
         GL.painter.init({
@@ -244,7 +248,7 @@
       }
       const b = this.buttons;
       this.bar = el('div', { className: 'toolbar', id: 'edit-bar' },
-        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, b.shape, b.sculpt, gap(),
+        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.fit, b.boolean, b.shape, b.sculpt, gap(),
         b.supports, b.seam, b.fuzzy_skin, b.color, b.texture, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Prepare'));
@@ -806,6 +810,8 @@
       if (GL.sculptor && GL.sculptor.active() && tool !== 'sculpt') GL.sculptor.close();
       if (GL.ears && GL.ears.active() && tool !== 'ears') GL.ears.close();
       if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
+      if (GL.splitFit && GL.splitFit.active() && tool !== 'fit') GL.splitFit.close();
+      if (GL.splitFit && tool === 'fit' && tool !== this.tool) GL.splitFit.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
       this.tool = tool;
       GL.faceUnder.drop();
@@ -983,6 +989,8 @@
         // (`create_extra_object_menu`; the part menu shown,
         // `create_bbl_part_menu`, has none).
         [t('Mesh boolean'), () => this.commit({ op: 'mesh_boolean_object', object: object.id }), { disabled: !object || !object.split.objects, title: t('Mesh boolean operations including union and subtraction') }],
+        // GUI_Factories.cpp `create_object_menu`, after "Simplify Model".
+        [t('Split to fit the printer...'), () => { if (this.tool !== 'fit') this.setTool('fit'); }, { disabled: !this.usable('fit'), title: t('Cut this object into parts that each fit the printer') }],
         // GUI_Factories.cpp `create_extra_object_menu`: bake.js.
         [t('Bake stabilizers...'), () => attempt(() => window.Baking.show(object.id, 'stabilizers')), { disabled: !object, title: t('Turn this object\'s side stabilizers into real geometry, as a separate object or a part, so they print in any slicer') }],
         [t('Bake fins...'), () => attempt(() => window.Baking.show(object.id, 'fins')), { disabled: !object, title: t('Turn this object\'s support fins, fin walls and brim fins into real geometry, as a part of the object or a separate object, so they print in any slicer') }],
@@ -1481,6 +1489,7 @@
       if (GL.meshTools) GL.meshTools.follow();
       if (GL.painter) GL.painter.keep();
       if (GL.ears) GL.ears.follow();
+      if (GL.splitFit) GL.splitFit.follow();
       this.refresh();
       if (GL.objects) GL.objects.render();
     },
@@ -1502,6 +1511,7 @@
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
       if (GL.ears) GL.ears.follow();
+      if (GL.splitFit) GL.splitFit.follow();
       if (GL.meshTools) GL.meshTools.follow();
       this.fields.of = '';
       this.refresh();
@@ -1671,6 +1681,7 @@
     handleAt(x, y, chosen) {
       if (this.tool === 'flatten') return GL.faceUnder.active() ? GL.faceUnder.at(x, y, chosen) : this.faceAt(x, y, chosen);
       if (this.tool === 'cut') return GL.cutter ? GL.cutter.hover(x, y) : null;
+      if (this.tool === 'fit') return GL.splitFit.hover(x, y);
       const frame = this.stage.matrices();
       let [best, least] = [null, GRIP];
       const near = (a, b) => {
@@ -1731,6 +1742,8 @@
       if (this.tool === 'boolean') return GL.mesher && !(event.ctrlKey || event.metaKey) ? GL.mesher.grab(x, y) : null;
       // "Brim Ears" takes the press to put an ear, or an ear itself.
       if (this.tool === 'ears') return GL.ears.grab(x, y, event);
+      // "Split to Fit" takes its planes' handles.
+      if (this.tool === 'fit') return GL.splitFit.grab(x, y);
       // "Measure" and "Assemble" take clicks; a drag turns the view.
       if (this.tool && TOOLS[this.tool].measure) return null;
       // So does "Edit", but for its arrow.
@@ -1775,7 +1788,7 @@
     // Whether Shift and a drag select by a rectangle: not where a tool has
     // Shift itself (GizmoRectangleSelection.hpp).
     rectangles() {
-      return this.editing() && !(this.tool && (['cut', 'boolean', 'ears', 'shape'].includes(this.tool) || TOOLS[this.tool].measure));
+      return this.editing() && !(this.tool && (['cut', 'fit', 'boolean', 'ears', 'shape'].includes(this.tool) || TOOLS[this.tool].measure));
     },
 
     // A drag begins: where everything selected stands is noted.
@@ -1858,6 +1871,7 @@
       if (grab.cancelled) return;
       if (grab.kind === 'cut') { GL.cutter.drag(grab, x, y, event); return; }
       if (grab.kind === 'ears') { GL.ears.drag(grab, x, y); return; }
+      if (grab.kind === 'fit') { GL.splitFit.drag(grab, x, y, event); return; }
       if (grab.kind === 'tower') { GL.towers.drag(grab, x, y); return; }
       if (grab.kind === 'plateTower') { GL.plateTowers.drag(grab, x, y); return; }
       if (grab.kind === 'towerTurn') {
@@ -1980,6 +1994,7 @@
       this.held = null;
       if (grab.kind === 'cut') { GL.cutter.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
+      if (grab.kind === 'fit') { GL.splitFit.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
       if (grab.kind === 'plateTower') { await GL.plateTowers.drop(grab, done, (args) => this.commit(args)); return; }
       if (grab.kind === 'towerTurn') {
@@ -2054,6 +2069,7 @@
       if (this.tool === 'cut') { if (GL.cutter) GL.cutter.draw(frame); return; }
       if (this.tool === 'boolean') { if (GL.mesher) GL.mesher.draw(frame); return; }
       if (this.tool === 'ears') { if (GL.ears.active()) GL.ears.draw(frame); return; }
+      if (this.tool === 'fit') { if (GL.splitFit.active()) GL.splitFit.draw(frame); return; }
       if (this.tool === 'move') GL.snap.draw(frame, chosen);
       const parts = this.parts();
       const matrix = M.multiply(frame.projection, frame.view);
@@ -2183,7 +2199,7 @@
     showFields(live = false) {
       // A painting tool has its own panel (paint.js), and so has "Cut"
       // (cut.js).
-      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].measure && !TOOLS[this.tool].shape && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
+      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].fit && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].measure && !TOOLS[this.tool].shape && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
       const turning = !chosen && this.tool === 'rotate' && this.editing() ? this.towerToTurn() : null;
       this.panel.hidden = !chosen && !turning;
       if (turning) { this.towerFields(turning.tower); return; }

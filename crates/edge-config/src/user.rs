@@ -373,11 +373,17 @@ pub fn same(a: &Value, b: &Value) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| same_text(x, y))
 }
 
-/// What lays a process out by nozzle, which the reference lists in no
-/// settings block while it is not in use, and so is not among its known
-/// settings here; a preset is written with it (Preset.cpp
-/// `s_Preset_print_options`).
-const UNLISTED: [&str; 2] = ["process_extruder_values", "print_extruder_nozzle_diameter"];
+/// Whether a preset of `kind` is written with this setting (Preset.cpp
+/// `s_Preset_print_options` and the like). The reference lists some in no
+/// settings block while they are not in use, so they are not among its
+/// known settings here: what a filament sets over its printer, its values
+/// per nozzle, how a process is laid out by nozzle. The keys of a print
+/// host, which only a printer has, are kept elsewhere.
+fn is_written(kind: Kind, key: &str) -> bool {
+    crate::reference_knows(key)
+        || (kind != Kind::Machine || matches!(key, "extruder_rack_nozzle_diameter"))
+            && crate::preset_options(kind).any(|own| own == key)
+}
 
 /// What of `full` a preset laid over `parent` writes (Preset.cpp
 /// `Preset::save` with the parent's config): every setting the reference
@@ -395,17 +401,19 @@ pub fn differences(full: &Settings, parent: Option<&Settings>, kind: Kind) -> Se
     };
     let mut own = Settings::default();
     for (key, value) in full.iter() {
-        let known = crate::reference_knows(key) || UNLISTED.contains(&key);
-        if HEADER_KEYS.contains(&key) || key == id_key(kind) || !known {
+        if HEADER_KEYS.contains(&key) || key == id_key(kind) || !is_written(kind, key) {
             continue;
         }
         let differs = match parent {
             None => true,
             Some(parent) => match parent.get(key) {
                 Some(theirs) => !same(value, theirs),
-                None => defaults
-                    .get(key)
-                    .is_none_or(|default| !same(value, default)),
+                None => match defaults.get(key) {
+                    Some(default) => !same(value, default),
+                    // Said nowhere: nothing, or what is left to the printer.
+                    None => !matches!(value, Value::Many(items)
+                        if items.iter().all(|item| matches!(item.as_str(), "" | "nil"))),
+                },
             },
         };
         let flows = key == flow_support && matches!(value, Value::Many(items) if items.len() > 1);

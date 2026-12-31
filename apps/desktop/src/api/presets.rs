@@ -894,7 +894,7 @@ impl Session {
         }
         // The preset as it stands with what is set over it.
         let mut preset = self.resolve_in(&shelf, kind, &current, &choices.inside)?;
-        if book == Book::Process && choices.over.contains_key(flows::SEPARATE) {
+        if book == Book::Process && choices.over.keys().any(|name| flows::is_switch(name)) {
             let printer = self.resolve_in(&shelf, Kind::Machine, &machine, &choices.inside)?;
             let printer = extruder_count::counted(&printer, &choices.printer_over);
             let nozzles = edge_config::extruders::extruder_count(&printer);

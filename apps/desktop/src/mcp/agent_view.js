@@ -63,7 +63,7 @@
     feature_type: 'Line Type', color_print: 'Filament', speed: 'Speed', actual_speed: 'Actual Speed', acceleration: 'Acceleration', jerk: 'Jerk', height: 'Layer Height', width: 'Line Width',
     volumetric_flow_rate: 'Flow', actual_volumetric_flow_rate: 'Actual Flow', layer_time_linear: 'Layer Time', layer_time_logarithmic: 'Layer Time (log)', fan_speed: 'Fan Speed', temperature: 'Temperature', pressure_advance: 'Pressure Advance',
   };
-  const TOOLS = { lay_on_face: 'flatten', mesh_boolean: 'boolean', brim_ears: 'ears', assembly: 'assemble', edit: 'shape' };
+  const TOOLS = { lay_on_face: 'flatten', mesh_boolean: 'boolean', brim_ears: 'ears', assembly: 'assemble', edit: 'shape', split_to_fit: 'fit' };
   const round = (number, digits = 4) => (typeof number === 'number' ? Number(number.toFixed(digits)) : number);
   const drawn = () => stage3d.active && ['prepare', 'preview'].includes(state.tab);
   const mode = () => (settingsMode.develop ? 'develop' : settingsMode.advanced ? 'advanced' : 'simple');
