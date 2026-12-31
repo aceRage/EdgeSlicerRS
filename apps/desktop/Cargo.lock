@@ -1417,6 +1417,7 @@ dependencies = [
  "ring",
  "serde_json",
  "socket2",
+ "tungstenite",
 ]
 
 [[package]]
