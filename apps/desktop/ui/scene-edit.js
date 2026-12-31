@@ -1096,6 +1096,7 @@
               // `append_menu_item_invalidate_cut_info`.
               object && object.cut && [t('Invalidate cut info'), () => this.commit({ op: 'cut_forget', object: object.id }), { title: t('Its pieces become objects like any other: the cut can no longer be edited') }],
             ],
+            [this.applyRow({ copies: ids }, objects.some((each) => each.cut) && t('Not for an object that was cut'))],
             // `create_extra_object_menu`: bake.js.
             object ? [
               [t('Bake stabilizers...'), () => attempt(() => window.Baking.show(object.id, 'stabilizers')), { title: t('Turn this object\'s side stabilizers into real geometry, as a separate object or a part, so they print in any slicer') }],
@@ -1289,6 +1290,8 @@
           ]], { title: t('Split the selected object') }),
           menuSub(t('Shape'), [
             GL.meshTools ? GL.meshTools.partItems(object, ids) : [],
+            [this.applyRow({ object, parts: ids }, data.objects[items[0].object].cut ? t('Not for an object that was cut')
+              : items.every((item) => item.part.text || item.part.svg) && t('A text or a drawing is made anew from what it is of'))],
             this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
           ]),
         ],
@@ -1303,6 +1306,12 @@
         ],
         [this.deleteRow()],
       ));
+    },
+
+    // "Apply Transform..." (`append_menu_items_apply_transform`): off for
+    // the reason given.
+    applyRow(which, why) {
+      return [`${t('Apply Transform')}...`, () => window.LayingOut.applyTransform(which), { disabled: Boolean(why), why: why || undefined, title: t('Make the current rotation, scale or position the new baseline, without moving anything') }];
     },
 
     // Copies of one object made an object of their own, or, all of them,

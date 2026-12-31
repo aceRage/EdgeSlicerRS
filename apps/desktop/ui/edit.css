@@ -237,7 +237,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 
 /* ---- copies: "Clone", "Fill bed with copies" (laying-out.js) ---- */
 
-#clone-dialog { width: min(360px, calc(100vw - 32px)); }
+#clone-dialog, #apply-dialog { width: min(360px, calc(100vw - 32px)); }
 #fill-dialog, #volume-dialog { width: min(420px, calc(100vw - 32px)); }
 #volume-warning { margin: var(--space-3) 0 0; }
 #clone-dialog .aside { margin-right: auto; }

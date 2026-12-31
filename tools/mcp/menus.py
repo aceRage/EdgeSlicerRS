@@ -199,6 +199,7 @@ def main():
         held("an object is put in the middle", rows({"object": 1})["Position>Center"]["enabled"])
         picked({"object": 1}, "Position>Center")
         held("and is there then", not rows({"object": 1})["Position>Center"]["enabled"])
+        held("a turn and a size can be applied", all("Shape>Apply Transform..." in rows(place) for place in ({"object": 1}, {"object": 0, "part": 1})))
         file = Path(folder) / "twins.3mf"
         twins(file)
         call("project_import", {"path": str(file)})

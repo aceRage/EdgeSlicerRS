@@ -686,6 +686,19 @@
 </dialog>
 
 <!-- Copies: "Clone" and "Fill bed with copies" (laying-out.js). -->
+<!-- "Apply Transform..." (ApplyTransformDialog.cpp). -->
+<dialog id="apply-dialog" aria-labelledby="apply-title">
+  <form id="apply-form" method="dialog">
+    <h2 id="apply-title">Apply Transform</h2>
+    <label class="tick" title="Make the current rotation the new zero rotation"><input type="checkbox" id="apply-rotation"><span>Rotation</span></label>
+    <label class="tick" title="Make the current size the new 100% scale"><input type="checkbox" id="apply-scale"><span>Scale</span></label>
+    <label class="tick" title="Make the part's current place inside its object its new zero position"><input type="checkbox" id="apply-position"><span>Position</span></label>
+    <div class="row end">
+      <button type="submit" id="apply-ok" class="primary">Apply</button>
+      <button type="button" id="apply-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="clone-dialog" aria-labelledby="clone-title">
   <form id="clone-form" method="dialog">
     <h2 id="clone-title">Clone</h2>

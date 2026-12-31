@@ -4097,3 +4097,46 @@ fn parts_are_merged_and_a_modifier_overrides_paint() {
         json!({ "op": "cut_forget", "object": object }),
     );
 }
+
+/// "Apply Transform..." of an object and of a part of it.
+#[test]
+fn a_turn_and_a_size_are_applied() {
+    let session = Arc::new(Session::new(None));
+    open(&session, &reference("tests/data/override_paint_off.3mf"));
+    let scene = ask(&session, "scene", json!({}));
+    let object = scene["objects"][0]["id"].clone();
+    let copy = scene["placings"][0]["id"].clone();
+    let part = part_list(&scene)[1]["id"].clone();
+    let apply = |mut which: Value, [rotation, scale, position]: [bool; 3]| {
+        which["op"] = json!("apply_transform");
+        which["rotation"] = json!(rotation);
+        which["scale"] = json!(scale);
+        which["position"] = json!(position);
+        edit(&session, which)
+    };
+    let whole = json!({ "copies": [copy] });
+    let turned = json!([
+        0.0, 2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 90.0, 90.0, 0.0, 1.0
+    ]);
+    edit(
+        &session,
+        json!({ "op": "transform", "copies": [{ "id": copy, "matrix": turned }] }),
+    );
+    let answer = apply(whole.clone(), [true, true, false]);
+    assert_eq!(answer["done"], "Apply rotation and scale");
+    // Nothing is left, and that is said without a step.
+    let answer = apply(whole, [true, true, true]);
+    assert_eq!(answer["note"], "There was nothing to apply");
+    let moved = json!([
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 4.0, 5.0, 1.0
+    ]);
+    edit(
+        &session,
+        json!({ "op": "part_transform", "object": object, "parts": [{ "id": part, "matrix": moved }] }),
+    );
+    let of_part = json!({ "object": object, "parts": [part] });
+    let answer = apply(of_part, [false, false, true]);
+    assert_eq!(answer["done"], "Apply position");
+    let undone = ask(&session, "undo", json!({}));
+    assert_eq!(part_list(&undone["scene"])[1]["id"], part);
+}

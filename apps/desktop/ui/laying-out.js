@@ -45,6 +45,29 @@
     }, { select: true });
   }
 
+  // ---- "Apply Transform..." (ApplyTransformDialog.cpp) ----
+
+  const APPLIED = ['rotation', 'scale', 'position'];
+  let applied = null;
+
+  // `copies`, or `object` and `parts` of it; only a part has a position to
+  // apply, an object's is its place on the plate.
+  function applyTransform(which) {
+    bind();
+    applied = which;
+    for (const what of APPLIED) $(`apply-${what}`).checked = what !== 'position';
+    $('apply-position').closest('label').hidden = !which.parts;
+    $('apply-ok').disabled = false;
+    $('apply-dialog').showModal();
+  }
+
+  function makeApplied(event) {
+    event.preventDefault();
+    if ($('apply-ok').disabled) return;
+    $('apply-dialog').close();
+    edit().commit({ op: 'apply_transform', ...applied, ...Object.fromEntries(APPLIED.map((what) => [what, $(`apply-${what}`).checked])) });
+  }
+
   // ---- "Split" "By painted colour" ----
 
   let parted = null;
@@ -189,6 +212,9 @@
     for (const type of ['input', 'change']) $('volume-form').addEventListener(type, () => attempt(volumeWeighed));
     $('colour-split-form').addEventListener('submit', makeColourSplit);
     $('colour-split-cancel').addEventListener('click', () => $('colour-split-dialog').close());
+    $('apply-form').addEventListener('submit', makeApplied);
+    $('apply-form').addEventListener('change', () => { $('apply-ok').disabled = !APPLIED.some((what) => $(`apply-${what}`).checked); });
+    $('apply-cancel').addEventListener('click', () => $('apply-dialog').close());
     $('clone-form').addEventListener('submit', makeClones);
     $('clone-cancel').addEventListener('click', () => $('clone-dialog').close());
     $('clone-fill').addEventListener('click', () => {
@@ -205,5 +231,5 @@
     for (const type of ['input', 'change']) $('fill-form').addEventListener(type, () => attempt(estimate));
   }
 
-  window.LayingOut = { clone, splitByColour, fill, fillable, scaleToVolume };
+  window.LayingOut = { applyTransform, clone, splitByColour, fill, fillable, scaleToVolume };
 })();
