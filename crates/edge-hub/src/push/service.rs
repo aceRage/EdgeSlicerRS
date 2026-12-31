@@ -60,6 +60,18 @@ pub struct Message {
     pub level: &'static str,
     /// Wakes the app beside the alert.
     pub wake: bool,
+    pub live: Live,
+}
+
+/// Whether it tells the progress of a print, and how.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Live {
+    #[default]
+    No,
+    /// Sealed, for Android.
+    Progress,
+    /// Apple's, which the phone's system reads itself: the `aps`.
+    Activity(Value),
 }
 
 /// The very bytes that are signed and sent.
@@ -79,6 +91,19 @@ pub fn body_of(message: &Message, seconds: i64, nonce: &str) -> String {
         "priority": if message.urgent { 10 } else { 5 },
         "ttl": message.ttl.clamp(0, 86400),
     });
+    match &message.live {
+        Live::No => {}
+        Live::Progress => body["push_type"] = json!("progress"),
+        Live::Activity(aps) => {
+            body["push_type"] = json!("liveactivity");
+            body["la"] = aps.clone();
+            if let Some(body) = body.as_object_mut() {
+                for key in ["e", "collapse", "thread"] {
+                    body.remove(key);
+                }
+            }
+        }
+    }
     if apple {
         body["env"] = json!(match message.env.as_str() {
             "sandbox" => "sandbox",
@@ -338,8 +363,9 @@ struct Told {
     /// Its clock less this one's, in seconds.
     ahead: i64,
     suspended: Option<String>,
-    /// Nothing more today: until when, and in its words.
-    spent: Option<(i64, String)>,
+    /// Nothing more today: until when, and in its words. The service counts
+    /// progress for itself, so that never keeps a notification back.
+    spent: [Option<(i64, String)>; 2],
     /// Something a person should know of, until a request gets through.
     trouble: String,
 }
@@ -501,7 +527,8 @@ impl Service {
         if let Some(why) = self.closed() {
             return refused(403, why);
         }
-        if let Some((until, why)) = &self.told().spent
+        let share = usize::from(message.live != Live::No);
+        if let Some((until, why)) = &self.told().spent[share]
             && *until > now()
         {
             return refused(429, why.clone());
@@ -522,16 +549,16 @@ impl Service {
                 _ => break answer,
             }
         };
-        self.note(&answer, now());
+        self.note(&answer, share, now());
         answer
     }
 
-    fn note(&self, answer: &Answer, now: i64) {
+    fn note(&self, answer: &Answer, share: usize, now: i64) {
         let mut told = self.told();
         match answer.next() {
             Next::Done => {
                 told.trouble.clear();
-                told.spent = None;
+                told.spent[share] = None;
             }
             Next::Suspended => {
                 let why = answer.error.split_once(": ").map_or("", |(_, why)| why);
@@ -540,7 +567,7 @@ impl Service {
             Next::Quota => {
                 told.trouble.clone_from(&answer.error);
                 if let (true, Some(seconds)) = (answer.code == "daily_quota", answer.retry_after) {
-                    told.spent = Some((now + seconds * 1000, answer.error.clone()));
+                    told.spent[share] = Some((now + seconds * 1000, answer.error.clone()));
                 }
             }
             // The phone's own trouble, and it is told on its row.

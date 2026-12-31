@@ -276,8 +276,18 @@ struct Inner {
     changed: Condvar,
     stop: AtomicBool,
     watch: Mutex<Watch>,
-    told: Box<dyn Fn(Value) + Send + Sync>,
+    told: Box<dyn Fn(News) + Send + Sync>,
     cameras: Cameras,
+}
+
+/// What the board tells while it watches.
+pub enum News {
+    /// Something happened (`crate::events`).
+    Event(Value),
+    /// A printer was asked: its row of `/summary`.
+    Row(Value),
+    /// The printers there are, when they are others than before.
+    List(Vec<String>),
 }
 
 /// The printers, watched while this is held.
@@ -306,10 +316,10 @@ fn rest(online: bool, on_job: bool, looked: bool) -> Duration {
 pub type Refused = (u16, String);
 
 impl Board {
-    /// `told` is given each event (`crate::events`) as it happens.
+    /// `told` is given each thing as it happens.
     pub fn start(
         source: Arc<dyn Printers>,
-        told: impl Fn(Value) + Send + Sync + 'static,
+        told: impl Fn(News) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let inner = Arc::new(Inner {
             source,
@@ -578,7 +588,13 @@ fn run(held: &Weak<Inner>) {
         let list = inner.source.list();
         let mut state = lock(&inner.state);
         let now = Instant::now();
+        let ids = |state: &State| -> Vec<String> {
+            state.known.iter().map(|k| k.listed.id.clone()).collect()
+        };
+        let before = ids(&state);
         merge(&mut state, list, now);
+        let after = ids(&state);
+        let others = !state.listed || before != after;
         state.listed = true;
         lock(&inner.watch).keep(|id| state.known.iter().any(|k| k.listed.id == id));
         let under_way = (state.known.iter())
@@ -596,6 +612,9 @@ fn run(held: &Weak<Inner>) {
             }
         }
         drop(state);
+        if others {
+            (inner.told)(News::List(after));
+        }
         for (_, id) in due {
             let asked = inner.clone();
             let name = id.clone();
@@ -701,11 +720,13 @@ fn ask(inner: &Inner, id: &str) {
     }
     let on_job = (known.reading.as_ref()).is_some_and(|reading| is_on_job(&reading.state));
     known.next = at + rest(known.online, on_job, looked);
+    let row = row(known, "");
     inner.changed.notify_all();
     drop(state);
     if let Some(event) = seen.and_then(|seen| lock(&inner.watch).look(seen)) {
-        (inner.told)(event);
+        (inner.told)(News::Event(event));
     }
+    (inner.told)(News::Row(row));
 }
 
 /// The state in the words the apps know (Klipper's, as the C++ hub passes

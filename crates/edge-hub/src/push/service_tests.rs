@@ -41,6 +41,7 @@ fn message(platform: &str) -> Message {
         ttl: 1800,
         level: "time-sensitive",
         wake: true,
+        live: Live::No,
     }
 }
 

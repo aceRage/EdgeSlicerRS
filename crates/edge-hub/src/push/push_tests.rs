@@ -443,3 +443,148 @@ fn a_claims_name_is_the_references() {
     let hidden = by_address("192.0.2.7:7125");
     assert!(!hidden.contains("192") && hidden != by_address("192.0.2.7:7126"));
 }
+
+/// `/push/device` with Lock Screen updates on.
+fn follower(platform: &str, token: &str) -> Phone {
+    let mut phone = phone(platform, token);
+    phone.said["live_activity"] =
+        json!({ "enabled": true, "start_token": "5a".repeat(40), "frequent": false });
+    phone
+}
+
+fn printing(percent: i64) -> Value {
+    json!({
+        "id": "p1", "name": "Left", "state": "printing", "status": "printing",
+        "print_status": "printing", "online": true, "printing": true, "percent": percent,
+        "left_time_s": 3000, "job": "cube.gcode", "stale": false, "age_s": 0,
+    })
+}
+
+#[test]
+fn a_print_is_followed_on_the_phones_that_want_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (address, got) = service(taken);
+    let push = open(folder.path(), &address);
+    let google = follower("fcm", "google-token");
+    push.register(&follower("apns", "apple-token").said);
+    push.register(&google.said);
+    push.register(&phone("fcm", "another").said);
+    push.printers(vec!["p1".into()]);
+    let hex = "ab".repeat(40);
+    let asked = |printer: &str| {
+        json!({ "platform": "apns", "token": "apple-token", "printer": printer, "job": "j",
+            "activity_token": hex, "started_at": now() / 1000 })
+    };
+    // By the id that tells nothing, too.
+    let (status, said) = push.activity(&asked(&push.id("p1")));
+    assert_eq!(
+        (status, said),
+        (200, json!({ "ok": true, "printer": "p1" }))
+    );
+
+    push.progress(&printing(12));
+    let (one, two) = (
+        got.recv_timeout(SOON).unwrap(),
+        got.recv_timeout(SOON).unwrap(),
+    );
+    assert_eq!(
+        (
+            &one["push_type"],
+            &one["token"],
+            &one["priority"],
+            &one["ttl"]
+        ),
+        (&json!("liveactivity"), &json!(hex), &json!(5), &json!(60))
+    );
+    assert_eq!(one["la"]["content-state"]["percent"], 12);
+    for left_out in ["e", "collapse", "thread", "level", "wake"] {
+        assert!(one.get(left_out).is_none(), "{left_out}");
+    }
+    assert_eq!(
+        (&two["push_type"], &two["token"], &two["thread"]),
+        (&json!("progress"), &json!("google-token"), &json!(""))
+    );
+    assert!(two.get("la").is_none() && two.get("env").is_none());
+    let read = google.opens(&two);
+    assert_eq!(
+        (&read["kind"], &read["row"]["percent"]),
+        (&json!("progress"), &json!(12))
+    );
+
+    // Kept over a restart; over with the printer.
+    until(&push, |_| {
+        push.0.lock().tracks.iter().all(|t| !t.track.busy)
+    });
+    drop(push);
+    let push = open(folder.path(), &address);
+    push.printers(vec![]);
+    let end = got.recv_timeout(SOON).unwrap();
+    assert_eq!(
+        (&end["la"]["event"], &end["token"]),
+        (&json!("end"), &json!(hex))
+    );
+    until(&push, |_| push.0.lock().tracks.is_empty());
+
+    // Off again on the phone: nothing is followed for it.
+    push.activity(&asked("p1"));
+    push.register(&phone("apns", "apple-token").said);
+    assert!(push.0.lock().tracks.is_empty());
+    assert_eq!(push.activity(&asked("p1")).0, 409);
+}
+
+#[test]
+fn an_activity_its_person_took_away_does_not_come_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let gone = |_| {
+        (
+            200,
+            json!({ "ok": false, "status": 410, "source": "apns", "gone": true }),
+        )
+    };
+    let (address, got) = service(gone);
+    let push = open(folder.path(), &address);
+    push.register(&follower("apns", "apple-token").said);
+    let hex = "ab".repeat(40);
+    let said = json!({ "platform": "apns", "token": "apple-token", "printer": "p1",
+        "activity_token": hex, "job": live::job_key(&printing(0)) });
+    assert_eq!(push.activity(&said).0, 200);
+    push.progress(&printing(12));
+    got.recv_timeout(SOON).unwrap();
+    until(&push, |_| {
+        push.0.lock().tracks.iter().all(|t| !t.track.busy)
+    });
+    let state = push.0.lock();
+    // The phone stays, and so does its leave to start others.
+    assert_eq!((state.devices.len(), state.devices[0].start.len()), (1, 80));
+    let track = &state.tracks[0].track;
+    assert_eq!(
+        (track.token.as_str(), &track.dismissed),
+        ("", &live::job_key(&printing(0)))
+    );
+}
+
+#[test]
+fn an_activity_that_cannot_be_used_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let push = open(folder.path(), ADDRESS);
+    push.register(&follower("apns", "apple-token").said);
+    let good = json!({ "platform": "apns", "token": "apple-token", "printer": "p1",
+        "activity_token": "ab".repeat(40) });
+    for (key, value, status) in [
+        ("platform", json!("fcm"), 400),
+        ("printer", json!(""), 400),
+        ("activity_token", json!("../x"), 400),
+        ("job", json!("x".repeat(65)), 400),
+        ("token", json!("another"), 404),
+    ] {
+        let mut said = good.clone();
+        said[key] = value;
+        assert_eq!(push.activity(&said).0, status, "{key}");
+    }
+    for at in 0..FOLLOWED {
+        let mut said = good.clone();
+        said["printer"] = json!(format!("n{at}"));
+        assert_eq!(push.activity(&said).0, 200);
+    }
+    assert_eq!(push.activity(&good).0, 429);
+}

@@ -155,7 +155,12 @@ fn a_phone_pauses_resumes_and_stops_as_the_reference_allows() {
     let list = Mocks(vec![listed("u1", "Left", "Snapmaker U1", &printer)]);
     let events: Arc<Mutex<Vec<Value>>> = Arc::default();
     let kept = events.clone();
-    let board = Board::start(Arc::new(list), move |event| lock(&kept).push(event)).unwrap();
+    let board = Board::start(Arc::new(list), move |news| {
+        if let News::Event(event) = news {
+            lock(&kept).push(event);
+        }
+    })
+    .unwrap();
     row_of(&board, "u1");
     let refused = |form: &[(&str, &str)]| tell(&board, "u1", form).unwrap_err();
     assert_eq!(refused(&[("action", "resume")]).0, 409);

@@ -833,3 +833,69 @@ fn a_registered_phone_is_told_of_a_pause_until_the_link_is_replaced() {
     assert_eq!(up.hub.state()["push"]["phones"], json!([]));
     assert_eq!(up.hub.state()["known"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn an_iphone_has_its_live_activity_kept_up_to_date() {
+    use crate::push::tests::{SOON, phone, service, taken};
+    let (printer, _) = mock::u1(mock::U1Setup {
+        state: "printing",
+        ..mock::U1Setup::default()
+    });
+    let (address, got) = service(taken);
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(Config {
+        printers: Arc::new(Mocks(vec![listed("u1", "Left", "Snapmaker U1", &printer)])),
+        push: Some(address),
+        ..config(folder.path())
+    })
+    .unwrap();
+    hub.turn(true).unwrap();
+    let token = lock(&hub.0.settings).token.clone();
+    let up = Up {
+        port: hub.0.port().unwrap(),
+        token,
+        hub,
+        _folder: folder,
+    };
+    let features = up.get("/pair").1["features"].clone();
+    assert!(
+        features
+            .as_array()
+            .unwrap()
+            .contains(&json!("live_activity"))
+    );
+    let json = "Content-Type: application/json\r\n";
+    let mut one = phone("apns", "a-token");
+    one.said["live_activity"] = json!({ "enabled": true });
+    let device = format!("/r/{}/push/device", up.token);
+    assert_eq!(up.ask("POST", &device, json, &one.said.to_string()).0, 200);
+
+    let id = up.get("/summary").1["printers"][0]["push_id"].clone();
+    let link = format!("/r/{}/push/activity", up.token);
+    let hex = "ab".repeat(40);
+    let body = json!({ "platform": "apns", "token": "a-token", "printer": id,
+        "activity_token": hex })
+    .to_string();
+    assert_eq!(up.ask("POST", &link, "", &body).0, 415);
+    let wrong = up.ask("POST", "/r/wrongwrongwrong/push/activity", json, &body);
+    assert_eq!(wrong.0, 404);
+    assert_eq!(up.ask("POST", &link, json, "[]").0, 400);
+    let (status, _, said) = up.ask("POST", &link, json, &body);
+    assert_eq!(status, 200, "{said}");
+    assert!(said.contains("\"u1\""), "{said}");
+    // Each look at the printers asks them again.
+    let end = std::time::Instant::now() + SOON;
+    let sent = loop {
+        up.get("/summary");
+        if let Ok(sent) = got.recv_timeout(Duration::from_millis(100)) {
+            break sent;
+        }
+        assert!(std::time::Instant::now() < end);
+    };
+    assert_eq!(
+        (&sent["push_type"], &sent["token"]),
+        (&json!("liveactivity"), &json!(hex))
+    );
+    assert_eq!(sent["la"]["content-state"]["state"], "printing");
+    assert_eq!(up.ask("DELETE", &link, json, &body).0, 200);
+}

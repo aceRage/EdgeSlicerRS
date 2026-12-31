@@ -20,7 +20,7 @@ use crate::{
     known::{CHALLENGE_MS, Challenges},
     net, pairing,
     pairing::{Created, Requests, State},
-    printers::{Board, Hide, Listed, Printers},
+    printers::{Board, Hide, Listed, News, Printers},
     push::{self, Identity, Push},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
@@ -32,7 +32,7 @@ const SMALL: usize = 4 * 1024;
 /// What this hub can do, as the apps look for it (`pair_features`). What a
 /// later stage brings is left out, so that an app shows what it shows with
 /// a hub from before it.
-const FEATURES: [&str; 9] = [
+const FEATURES: [&str; 10] = [
     "events",
     "control",
     "summary",
@@ -42,6 +42,7 @@ const FEATURES: [&str; 9] = [
     "known_device",
     "apppush",
     "push_levels",
+    "live_activity",
 ];
 
 /// How long a phone waits for printers that have not been asked lately.
@@ -347,7 +348,12 @@ impl Inner {
         let (events, push) = (self.events.clone(), self.push.clone());
         let printers = self.config.printers.clone();
         let instance = lock(&self.settings).instance.clone();
-        Board::start(self.config.printers.clone(), move |event| {
+        Board::start(self.config.printers.clone(), move |news| {
+            let event = match news {
+                News::Event(event) => event,
+                News::Row(row) => return push.progress(&row),
+                News::List(ids) => return push.printers(ids),
+            };
             let mut events = lock(&events);
             if !events.add(event, &instance, now()) {
                 return;
@@ -469,7 +475,13 @@ impl Inner {
         };
         board.look(FRESH);
         let link = format!("/r/{}", lock(&self.settings).token);
-        board.rows(&link)
+        let mut rows = board.rows(&link);
+        for row in &mut rows {
+            // What a Live Activity this hub starts names the printer by.
+            let id = self.push.id(row["id"].as_str().unwrap_or_default());
+            row["push_id"] = json!(id);
+        }
+        rows
     }
 
     /// The camera wall and the ways here (`state_for_phone`).
@@ -685,6 +697,20 @@ impl Inner {
             }
             "/push/device" if matches!(request.method.as_str(), "POST" | "DELETE") => {
                 self.push_device(request, body).into()
+            }
+            "/push/activity" if matches!(request.method.as_str(), "POST" | "DELETE") => {
+                match object(body) {
+                    _ if !request.is_json() => not_json().into(),
+                    said if request.method == "DELETE" => {
+                        self.push.end_activity(&said.unwrap_or_default());
+                        Answer::json(200, &json!({ "ok": true })).into()
+                    }
+                    Some(said) => {
+                        let (status, answer) = self.push.activity(&said);
+                        Answer::json(status, &answer).into()
+                    }
+                    None => Answer::error(400, "the body must be a JSON object").into(),
+                }
             }
             "/push/test" if request.method == "POST" => match object(body) {
                 _ if !request.is_json() => not_json().into(),
