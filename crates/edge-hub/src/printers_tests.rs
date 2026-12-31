@@ -167,7 +167,21 @@ fn a_phone_pauses_resumes_and_stops_as_the_reference_allows() {
         tell(&board, "u2", &[("action", "pause")]).unwrap_err().0,
         404
     );
-    assert!(lock(&state).commands.is_empty(), "nothing refused was sent");
+    // Only asked whether it could be: every rule holds, and nothing is told.
+    let dry = |form: &[(&str, &str)]| tell(&board, "u1", &[form, &[("dry_run", "1")]].concat());
+    assert_eq!(dry(&[("action", "resume")]).unwrap_err().0, 409);
+    assert_eq!(dry(&[("action", "stop")]).unwrap_err().0, 400);
+    for form in [
+        &[("action", "pause")][..],
+        &[("action", "stop"), ("confirm", "1")],
+        &[("action", "set_temp"), ("heater", "bed"), ("target", "40")],
+        &[("action", "set_light"), ("on", "1")],
+    ] {
+        let said = dry(form).unwrap();
+        assert_eq!((&said["dry_run"], said.get("job")), (&json!(true), None));
+    }
+    let is_untold = |u1: &mock::U1State| u1.commands.is_empty() && u1.scripts.is_empty();
+    assert!(is_untold(&lock(&state)), "nothing refused was sent");
 
     let job = follow(&board, &tell(&board, "u1", &[("action", "pause")]).unwrap());
     assert_eq!(
