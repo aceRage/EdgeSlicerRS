@@ -44,7 +44,7 @@ fn pictures(file: &[u8]) -> Vec<(bool, String)> {
         .filter(|at| file[*at..at + 3] == [0, 0, 1])
         .collect();
     starts.push(file.len());
-    let (mut out, mut held, mut key) = (Vec::new(), Vec::new(), false);
+    let (mut out, mut held) = (Vec::new(), Vec::new());
     for pair in starts.windows(2) {
         let unit = &file[pair[0]..pair[1]];
         held.push(0);
@@ -52,10 +52,7 @@ fn pictures(file: &[u8]) -> Vec<(bool, String)> {
         match unit[3] & 0x1f {
             // One slice a picture, its first number 0.
             1 => out.push((false, base64(&held))),
-            5 => {
-                key = true;
-                out.push((key, base64(&held)));
-            }
+            5 => out.push((true, base64(&held))),
             _ => continue,
         }
         held.clear();

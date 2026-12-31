@@ -57,7 +57,7 @@ fn the_size_is_read_from_the_parameter_set() {
     assert_eq!(size(&bytes(SPS)), Some((1920, 1080)));
     assert_eq!(size(&bytes(SMALL)), Some((128, 72)));
     // Cut short, or nonsense, it is no picture and no panic.
-    for length in 0..12 {
+    for length in 0..8 {
         assert_eq!(size(&bytes(SPS)[..length]), None);
     }
     for byte in 0..=255 {

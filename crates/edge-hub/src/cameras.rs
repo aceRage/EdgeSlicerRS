@@ -303,13 +303,15 @@ impl Cameras {
     /// How a camera is just now (`/elegoo/status`).
     pub fn state(&self, id: &str) -> Value {
         let feed = lock(&self.0).get(id).cloned();
-        let state = match feed.map(|feed| (lock(&feed.now).seq > 0, lock(&feed.now).ended.clone()))
-        {
-            None => "idle",
-            Some((_, Some(_))) => "failed",
-            Some((true, None)) => "live",
-            Some((false, None)) => "connecting",
-        };
+        let state = feed.map_or("idle", |feed| {
+            // Locked once: a second time in one expression waits for itself.
+            let now = lock(&feed.now);
+            match (&now.ended, now.seq) {
+                (Some(_), _) => "failed",
+                (None, 0) => "connecting",
+                (None, _) => "live",
+            }
+        });
         json!({ "state": state, "message": "" })
     }
 }
