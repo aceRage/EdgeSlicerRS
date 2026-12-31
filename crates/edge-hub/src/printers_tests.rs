@@ -155,7 +155,12 @@ fn a_phone_pauses_resumes_and_stops_as_the_reference_allows() {
     let list = Mocks(vec![listed("u1", "Left", "Snapmaker U1", &printer)]);
     let events: Arc<Mutex<Vec<Value>>> = Arc::default();
     let kept = events.clone();
-    let board = Board::start(Arc::new(list), move |event| lock(&kept).push(event)).unwrap();
+    let board = Board::start(Arc::new(list), move |news| {
+        if let News::Event(event) = news {
+            lock(&kept).push(event);
+        }
+    })
+    .unwrap();
     row_of(&board, "u1");
     let refused = |form: &[(&str, &str)]| tell(&board, "u1", form).unwrap_err();
     assert_eq!(refused(&[("action", "resume")]).0, 409);
@@ -397,6 +402,7 @@ fn an_endless_text_of_a_printer_is_cut() {
         seen: None,
         asked: None,
         next: Instant::now(),
+        question: None,
     };
     assert!(row(&known, "/r/t").to_string().len() < 8000);
 }
@@ -431,4 +437,87 @@ fn an_error_names_no_address_to_a_phone() {
     ] {
         assert_eq!(without_addresses(said), told);
     }
+}
+
+/// A printer whose first answer takes until the test lets it go.
+#[derive(Clone)]
+struct Slow {
+    questions: Arc<AtomicUsize>,
+    go: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl device::Device for Slow {
+    fn caps(&self) -> Result<Caps, String> {
+        Ok(Caps::default())
+    }
+
+    fn read(&self, _: &Caps) -> Result<Reading, String> {
+        let state = match self.questions.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                let _ = lock(&self.go).recv_timeout(Duration::from_secs(20));
+                "printing"
+            }
+            _ => "paused",
+        };
+        Ok(Reading {
+            state: state.into(),
+            ..Reading::default()
+        })
+    }
+
+    fn command(&self, _: &Caps, _: &Command) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Printers for Slow {
+    fn list(&self) -> Vec<Listed> {
+        vec![Listed {
+            id: "p1".into(),
+            name: "Left".into(),
+            model: String::new(),
+            kind: "printhost",
+            ip: String::new(),
+            at: String::new(),
+            serial: String::new(),
+        }]
+    }
+
+    fn found(&self, _: &Desk, id: &str) -> Result<Option<Found>, String> {
+        Ok(Some(Found {
+            device: Box::new(self.clone()),
+            key: id.into(),
+            name: id.into(),
+        }))
+    }
+}
+
+#[test]
+fn no_question_overtakes_another() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let slow = Slow {
+        questions: Arc::default(),
+        go: Arc::new(Mutex::new(wait)),
+    };
+    let count = slow.questions.clone();
+    let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let kept = events.clone();
+    let board = Board::start(Arc::new(slow), move |news| {
+        if let News::Event(event) = news {
+            lock(&kept).push(event["kind"].clone());
+        }
+    })
+    .unwrap();
+    while count.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // What a command asks, while the board's own question is under way.
+    let inner = board.0.clone();
+    let second = std::thread::spawn(move || ask(&inner, "p1"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(count.load(Ordering::SeqCst), 1, "it waits");
+    go.send(()).unwrap();
+    second.join().unwrap();
+    assert_eq!(board.rows("")[0]["state"], "paused");
+    assert_eq!(*lock(&events), ["paused"]);
 }

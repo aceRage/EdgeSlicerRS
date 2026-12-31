@@ -8,6 +8,7 @@
 //! ends when it is told. What is kept is written when a phone registers or
 //! goes, not when something is sent.
 
+mod live;
 mod owner;
 mod seal;
 mod service;
@@ -22,11 +23,12 @@ use std::{
 use edge_devices::hosts::kept::write_whole;
 use serde_json::{Value, json};
 
+use live::{Do, Phase, Step, Track};
 use owner::Owner;
 pub use owner::{by_address, shared};
 use seal::Ids;
 pub use service::{ADDRESS, Identity};
-use service::{Answer, Message, Next, Queue, Service, Waiting};
+use service::{Answer, Live, Message, Next, Queue, Service, Waiting};
 
 use crate::{
     events::clip,
@@ -43,6 +45,13 @@ pub const BODY: usize = 16 * 1024;
 /// Between two tests, and how long a phone may ask one to wait.
 const TEST_GAP_MS: i64 = 3000;
 const TEST_WAIT: u64 = 30;
+/// Prints one phone follows.
+const FOLLOWED: usize = 32;
+/// After progress that did not get through, or never will like this.
+const HELD_MS: i64 = 30_000;
+const REFUSED_MS: i64 = 5 * 60 * 1000;
+/// Seconds progress is worth telling: an urgent one is still news later.
+const LIVE_TTL: [i64; 2] = [60, 600];
 /// A clock that is set must be noticed.
 const NAP: Duration = Duration::from_secs(30);
 
@@ -58,12 +67,13 @@ const KINDS: [&str; 8] = [
     "error",
 ];
 /// What this hub does of what a registration may ask (`features`).
-const FEATURES: [&str; 5] = [
+const FEATURES: [&str; 6] = [
     "priority_kinds",
     "all_events",
     "level_hint",
     "push_test",
     "wake",
+    "live_activity",
 ];
 
 /// A phone that wants to be told.
@@ -86,6 +96,28 @@ struct Device {
     /// own, so it is sent everything either way.
     all_events: bool,
     level_hint: bool,
+    /// It wants the progress of prints while its app is closed.
+    live: bool,
+    /// What an iPhone lets a Live Activity be started with, if it does.
+    start: String,
+}
+
+/// The progress of one print on one phone.
+struct Tracked {
+    device: String,
+    printer: String,
+    track: Track,
+}
+
+/// Progress to tell.
+struct Telling {
+    device: Device,
+    printer: String,
+    /// The activity it is for, on an iPhone.
+    token: String,
+    step: Step,
+    row: Option<Value>,
+    at: i64,
 }
 
 /// How the last one went, for the person at this computer.
@@ -129,7 +161,16 @@ impl Device {
                 .collect(),
             all_events: said["all_events"] == true,
             level_hint: said["level_hint"] == true,
+            live: said["live_activity"]["enabled"] == true,
             ..Self::default()
+        };
+        let start = said["live_activity"]["start_token"].as_str().map(str::trim);
+        let device = Self {
+            start: start
+                .filter(|token| device.is_apple() && device.live && live::is_token(token))
+                .unwrap_or_default()
+                .to_owned(),
+            ..device
         };
         if !matches!(device.platform.as_str(), "apns" | "fcm") {
             return Err("platform must be apns or fcm");
@@ -154,7 +195,12 @@ impl Device {
             "bundle": self.bundle, "p256dh": self.p256dh, "auth": self.auth, "label": self.label,
             "app": self.app, "os": self.os, "added": self.added, "priority_kinds": self.urgent,
             "all_events": self.all_events, "level_hint": self.level_hint,
+            "live_activity": { "enabled": self.live, "start_token": self.start },
         })
+    }
+
+    fn is_apple(&self) -> bool {
+        self.platform == "apns"
     }
 
     fn read(kept: &Value) -> Option<Self> {
@@ -179,7 +225,7 @@ impl Device {
     fn message(&self, event: &Value, text: &str, ids: &Ids) -> Result<Message, String> {
         let kind = event["kind"].as_str().unwrap_or_default();
         let printer = event["printer"]["id"].as_str().unwrap_or_default();
-        let apple = self.platform == "apns";
+        let apple = self.is_apple();
         let grave = matches!(event["severity"].as_str(), Some("warning" | "error"));
         Ok(Message {
             platform: self.platform.clone(),
@@ -197,6 +243,44 @@ impl Device {
             },
             // Each of them changes what the app shows of the print.
             wake: apple && KINDS.contains(&kind),
+            live: Live::No,
+        })
+    }
+
+    /// Progress, for the activity or the start `token` stands for.
+    fn activity(&self, token: &str, aps: Value, urgent: bool) -> Message {
+        Message {
+            platform: self.platform.clone(),
+            token: token.to_owned(),
+            env: self.env.clone(),
+            bundle: self.bundle.clone(),
+            urgent,
+            ttl: LIVE_TTL[usize::from(urgent)],
+            live: Live::Activity(aps),
+            ..Message::default()
+        }
+    }
+
+    /// The same for Android, sealed.
+    fn progress(&self, of: &Telling, ids: &Ids) -> Result<Message, String> {
+        // Of a printer that is gone, or was out of reach for long, nobody
+        // knows how it ended.
+        let on = |row: &Value| Phase::of(row["state"].as_str().unwrap_or_default()).is_on();
+        let known = (of.row.clone()).filter(|row| of.step.what != Do::End || !on(row));
+        let row = known.unwrap_or_else(|| {
+            json!({ "id": of.printer, "state": "standby", "status": "standby",
+                "print_status": "standby", "online": false, "printing": false })
+        });
+        Ok(Message {
+            platform: self.platform.clone(),
+            token: self.token.clone(),
+            bundle: self.bundle.clone(),
+            sealed: seal::seal(&self.p256dh, &self.auth, &live::sealed_text(&row, of.at))?,
+            collapse: ids.collapse(&of.printer, "progress"),
+            urgent: of.step.urgent,
+            ttl: LIVE_TTL[usize::from(of.step.urgent)],
+            live: Live::Progress,
+            ..Message::default()
         })
     }
 }
@@ -264,6 +348,10 @@ struct State {
     last: Vec<(String, Last)>,
     news: VecDeque<Value>,
     waiting: Queue,
+    tracks: Vec<Tracked>,
+    telling: VecDeque<Telling>,
+    /// The printers there are.
+    printers: Vec<String>,
     owner: Owner,
     /// Another hub on this computer tells of a printer.
     other: bool,
@@ -330,17 +418,20 @@ impl Push {
             _ => Err("This hub has no way to a push service.".into()),
         };
         let key = read["ids"].as_str().and_then(unhex);
-        let devices = read["devices"].as_array().into_iter().flatten();
-        let state = State {
+        let kept = || read["devices"].as_array().into_iter().flatten().take(MOST);
+        let mut state = State {
             on: read["on"].as_bool().unwrap_or(true),
             key: match key.and_then(|key| key.try_into().ok()) {
                 Some(key) => key,
                 None => random()?,
             },
-            devices: devices.filter_map(Device::read).take(MOST).collect(),
+            devices: kept().filter_map(Device::read).collect(),
             last: Vec::new(),
             news: VecDeque::new(),
             waiting: Queue::default(),
+            tracks: kept().flat_map(Tracked::read).collect(),
+            telling: VecDeque::new(),
+            printers: Vec::new(),
             owner: Owner::new(claims),
             other: false,
             working: false,
@@ -350,6 +441,7 @@ impl Push {
             asleep: false,
             unwritten: false,
         };
+        state.prune();
         Ok(Self(Arc::new(Inner {
             file,
             service,
@@ -392,7 +484,7 @@ impl Push {
 
     /// Whether a phone that registers now will be told.
     pub fn works(&self) -> bool {
-        let open = (self.0.service.as_ref()).is_ok_and(|service| service.closed().is_none());
+        let open = (self.0.service.as_ref()).is_ok_and(|service| service.closed(now()).is_none());
         open && self.0.lock().on
     }
 
@@ -465,6 +557,7 @@ impl Push {
             // The token and the key may have been two rows.
             state.devices.retain(|d| !d.is_same(&device));
             state.devices.push(device);
+            state.prune();
             if self.0.save(&state).is_err() {
                 state.devices = kept;
                 return refused(500, "the hub could not write its settings");
@@ -508,6 +601,7 @@ impl Push {
             state.waiting.forget(&device.id);
             state.last.retain(|(id, _)| *id != device.id);
         }
+        state.prune();
         if state.devices.is_empty() {
             state.quiet();
         }
@@ -541,6 +635,106 @@ impl Push {
         }
         state.news.push_back(event.clone());
         self.0.work(&mut state);
+    }
+
+    /// The id a printer goes by where others can read it ("push_id").
+    pub fn id(&self, printer: &str) -> String {
+        Ids::new(&self.0.lock().key).thread(printer)
+    }
+
+    /// `POST /push/activity`: an activity the phone has, which this hub is
+    /// to keep up to date (`register_activity`).
+    pub fn activity(&self, said: &Value) -> (u16, Value) {
+        let refused = |status, why: &str| (status, json!({ "error": why }));
+        let text = |key: &str| said[key].as_str().unwrap_or_default().trim();
+        let (token, printer) = (text("token"), text("printer"));
+        let (activity, job) = (text("activity_token"), text("job"));
+        if text("platform") != "apns" {
+            return refused(
+                400,
+                "Live Activities are an iOS thing: platform must be apns",
+            );
+        }
+        if token.is_empty() || printer.is_empty() || printer.len() > 200 {
+            return refused(400, "name this phone's push token and the printer");
+        }
+        if !live::is_token(activity) {
+            return refused(400, "activity_token must be the activity's hex push token");
+        }
+        if job.len() > 64 {
+            return refused(400, "job must be the app's job key");
+        }
+        let now = now();
+        let began = said["started_at"].as_f64().map_or(0, |s| s as i64);
+        let began = Some(began.saturating_mul(1000)).filter(|ms| (1..=now).contains(ms));
+        let mut state = self.0.lock();
+        let Some(device) = (state.devices.iter()).find(|d| d.is_apple() && d.token == token) else {
+            return refused(
+                404,
+                "this phone is not registered with the hub; it registers on its next launch",
+            );
+        };
+        if !device.live {
+            return refused(409, "Lock Screen updates are off for this phone");
+        }
+        let id = device.id.clone();
+        let Some(printer) = state.named(printer) else {
+            return refused(404, "this hub has no such printer");
+        };
+        let Some(track) = state.track(&id, &printer) else {
+            return refused(429, "too many printers for one phone");
+        };
+        let before = track.kept(&printer);
+        track.register(activity.to_owned(), job.to_owned(), began, now);
+        // Every start of the app says it again.
+        if before != track.kept(&printer) && self.0.save(&state).is_err() {
+            return refused(500, "the hub could not write its settings");
+        }
+        (200, json!({ "ok": true, "printer": printer }))
+    }
+
+    /// `DELETE /push/activity`: it ended, or its person took it away.
+    /// Whether there was one is not told.
+    pub fn end_activity(&self, said: &Value) {
+        let text = |key: &str| said[key].as_str().unwrap_or_default().trim();
+        let mut state = self.0.lock();
+        let is_it = |d: &&Device| d.is_apple() && d.token == text("token");
+        let Some(id) = state.devices.iter().find(is_it).map(|d| d.id.clone()) else {
+            return;
+        };
+        let printer = state.named(text("printer"));
+        let is_it = |t: &&mut Tracked| t.device == id && Some(&t.printer) == printer.as_ref();
+        if let Some(tracked) = state.tracks.iter_mut().find(is_it) {
+            tracked.track.end(said["dismissed"] == true);
+            // It is over on the phone either way.
+            let _ = self.0.save(&state);
+        }
+    }
+
+    /// The printers there are now: what was followed of others ends.
+    pub fn printers(&self, ids: Vec<String>) {
+        let mut state = self.0.lock();
+        state.printers = ids;
+        let mut gone: Vec<String> = (state.tracks.iter())
+            .map(|tracked| tracked.printer.clone())
+            .filter(|id| !state.printers.contains(id))
+            .collect();
+        gone.sort();
+        gone.dedup();
+        for id in gone {
+            self.0.follow(&mut state, &id, None, "");
+        }
+    }
+
+    /// A printer was asked; `row` is its row of `/summary`, and `claim` its
+    /// name between the hubs of this computer.
+    pub fn progress(&self, row: &Value, claim: &str) {
+        let Some(id) = row["id"].as_str() else { return };
+        let mut state = self.0.lock();
+        if !state.devices.iter().any(|d| d.live) {
+            return;
+        }
+        self.0.follow(&mut state, id, Some(row), claim);
     }
 
     /// `POST /push/test`: one to the phone that asks, now or a little
@@ -605,7 +799,12 @@ impl Drop for Working<'_> {
         // Ended as it should, it has said so itself, with the lock held in
         // which it saw that nothing waits.
         if std::thread::panicking() {
-            self.0.lock().working = false;
+            let mut state = self.0.lock();
+            state.working = false;
+            state.telling.clear();
+            for tracked in &mut state.tracks {
+                tracked.track.busy = false;
+            }
         }
     }
 }
@@ -629,8 +828,65 @@ impl State {
     fn quiet(&mut self) {
         self.news.clear();
         self.waiting.clear();
+        self.telling.clear();
+        for tracked in &mut self.tracks {
+            tracked.track.busy = false;
+        }
         self.owner.release();
         self.other = false;
+    }
+
+    /// Nothing is followed for a phone that went or wants it no more.
+    fn prune(&mut self) {
+        let devices = &self.devices;
+        let wanted = |id: &str| devices.iter().any(|d| d.live && d.id == id);
+        self.tracks.retain(|t| wanted(&t.device));
+        self.telling.retain(|t| wanted(&t.device.id));
+    }
+
+    /// Whether the phone still wants to be told this, as it is now.
+    fn wants(&self, of: &Telling) -> bool {
+        let Telling { device, .. } = of;
+        let is_it = |d: &Device| {
+            d.id == device.id && d.token == device.token && d.live && d.start == device.start
+        };
+        let track = |t: &Tracked| {
+            t.device == device.id && t.printer == of.printer && t.track.token == of.token
+        };
+        self.tells() && self.devices.iter().any(is_it) && self.tracks.iter().any(track)
+    }
+
+    /// The printer a phone means, by its id or by the one it was sent.
+    fn named(&self, given: &str) -> Option<String> {
+        let ids = Ids::new(&self.key);
+        let mut all = self.printers.iter();
+        all.find(|id| *id == given || ids.thread(id) == given)
+            .cloned()
+    }
+
+    /// What is followed there of what is told.
+    fn known(&mut self, of: &Telling) -> Option<&mut Track> {
+        let is_it = |t: &&mut Tracked| t.device == of.device.id && t.printer == of.printer;
+        (self.tracks.iter_mut().find(is_it)).map(|tracked| &mut tracked.track)
+    }
+
+    fn track(&mut self, device: &str, printer: &str) -> Option<&mut Track> {
+        let is_it = |t: &Tracked| t.device == device && t.printer == printer;
+        let at = match self.tracks.iter().position(is_it) {
+            Some(at) => at,
+            None if self.tracks.iter().filter(|t| t.device == device).count() >= FOLLOWED => {
+                return None;
+            }
+            None => {
+                self.tracks.push(Tracked {
+                    device: device.to_owned(),
+                    printer: printer.to_owned(),
+                    track: Track::default(),
+                });
+                self.tracks.len() - 1
+            }
+        };
+        Some(&mut self.tracks[at].track)
     }
 
     fn told(&mut self, id: &str, error: &str) {
@@ -640,6 +896,20 @@ impl State {
             error: error.to_owned(),
         };
         self.last.push((id.to_owned(), last));
+    }
+}
+
+impl Tracked {
+    fn read(device: &Value) -> Vec<Self> {
+        let all = device["activities"].as_array().into_iter().flatten();
+        all.filter_map(Track::read)
+            .take(FOLLOWED)
+            .map(|(printer, track)| Self {
+                device: device["id"].as_str().unwrap_or_default().to_owned(),
+                printer,
+                track,
+            })
+            .collect()
     }
 }
 
@@ -653,10 +923,19 @@ impl Inner {
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder).map_err(said)?;
         }
+        let devices = state.devices.iter().map(|device| {
+            let mut kept = device.kept();
+            let of = state.tracks.iter().filter(|t| t.device == device.id);
+            let of: Vec<Value> = of.filter_map(|t| t.track.kept(&t.printer)).collect();
+            if !of.is_empty() {
+                kept["activities"] = json!(of);
+            }
+            kept
+        });
         let whole = json!({
             "on": state.on,
             "ids": hex(&state.key),
-            "devices": state.devices.iter().map(Device::kept).collect::<Vec<_>>(),
+            "devices": devices.collect::<Vec<_>>(),
         });
         write_whole(&self.file, whole.to_string().as_bytes(), true).map_err(said)
     }
@@ -671,6 +950,165 @@ impl Inner {
         self.changed.notify_all();
     }
 
+    /// What each phone that follows prints is to be told of this one now
+    /// (`live_activity_tick`).
+    fn follow(
+        self: &Arc<Self>,
+        state: &mut State,
+        printer: &str,
+        row: Option<&Value>,
+        claim: &str,
+    ) {
+        if self.service.is_err() || !state.tells() {
+            return;
+        }
+        let at = now();
+        for device in state.devices.clone().into_iter().filter(|d| d.live) {
+            let Some(track) = state.track(&device.id, printer) else {
+                continue;
+            };
+            let can_start = !device.start.is_empty();
+            if let Some(step) = track.next(row, !device.is_apple(), can_start, at) {
+                // An activity the phone has was given to this hub. Whatever
+                // else another hub of this computer may be telling already.
+                let own = !track.token.is_empty();
+                if !own && !state.owner.claim(claim) {
+                    state.other = true;
+                    continue;
+                }
+                let Some(track) = state.track(&device.id, printer) else {
+                    continue;
+                };
+                track.busy = true;
+                let token = track.token.clone();
+                state.telling.push_back(Telling {
+                    device,
+                    printer: printer.to_owned(),
+                    token,
+                    step,
+                    row: row.cloned(),
+                    at,
+                });
+            }
+        }
+        (state.tracks).retain(|t| t.printer != printer || !t.track.is_empty());
+        if !state.telling.is_empty() {
+            self.work(state);
+        }
+    }
+
+    /// Tells it, once: by the time of another try there is newer.
+    fn show(&self, of: &Telling, ids: &Ids) {
+        let (step, device) = (&of.step, &of.device);
+        let mut ended = false;
+        // The phone may have gone, or the switch been turned, meanwhile.
+        let wanted = || {
+            let mut state = self.lock();
+            let wanted = state.wants(of);
+            if !wanted && let Some(track) = state.known(of) {
+                track.busy = false;
+            }
+            wanted
+        };
+        if !wanted() {
+            return;
+        }
+        let answer = if device.is_apple() {
+            let start = matches!(step.what, Do::Start | Do::Restart);
+            let end = match step.what {
+                Do::Update | Do::Repeat => Some(step.content.update(of.at)),
+                Do::End | Do::Restart => Some(step.content.end(of.at, step.gone)),
+                Do::Start => None,
+            };
+            let first = end.map(|aps| self.send(&device.activity(&of.token, aps, step.urgent)));
+            match first {
+                Some(answer) if !start || !answer.ok => answer,
+                first => {
+                    ended = first.is_some();
+                    if ended && !wanted() {
+                        let mut state = self.lock();
+                        if let Some(track) = state.known(of).filter(|t| t.token == of.token) {
+                            track.end(false);
+                            let _ = self.save(&state);
+                        }
+                        return;
+                    }
+                    let aps = step.content.start(&ids.thread(&of.printer), of.at);
+                    self.send(&device.activity(&device.start, aps, true))
+                }
+            }
+        } else {
+            match device.progress(of, ids) {
+                Ok(message) => self.send(&message),
+                Err(error) => Answer {
+                    status: 400,
+                    error,
+                    ..Answer::default()
+                },
+            }
+        };
+        self.shown(of, &answer, ended);
+    }
+
+    /// What the answer means for the print on that phone (`la_record`).
+    /// `ended`: the old activity is over, and `answer` is of the new one.
+    fn shown(&self, of: &Telling, answer: &Answer, ended: bool) {
+        let mut state = self.lock();
+        let Some(track) = state.known(of) else {
+            return;
+        };
+        track.busy = false;
+        let (before, android) = (track.kept(&of.printer), !of.device.is_apple());
+        let starting = ended || of.step.what == Do::Start;
+        // The phone may have another by now.
+        if track.token != of.token {
+            if starting {
+                track.answered_late(of.row.as_ref());
+            }
+            return;
+        }
+        let mut start_gone = false;
+        if answer.ok {
+            track.done(&of.step, of.row.as_ref(), android, of.at);
+        } else {
+            if ended {
+                track.end(false);
+            }
+            // No answer, or one of something on the way there: it may have
+            // got through.
+            if starting && !answer.upstream && (answer.status == 0 || answer.status >= 500) {
+                track.unclear(of.row.as_ref(), of.at);
+            }
+            let wait = match answer.next() {
+                Next::Gone if starting => {
+                    start_gone = true;
+                    0
+                }
+                // Its person took it away, or the phone ended it.
+                Next::Gone if !android => {
+                    track.end(of.step.what != Do::End);
+                    0
+                }
+                Next::Later => answer.retry_after.unwrap_or(0).max(0) * 1000,
+                _ => REFUSED_MS,
+            };
+            track.held = of.at + wait.max(HELD_MS);
+        }
+        let changed = before != track.kept(&of.printer);
+        // Of a printer that is gone nobody asks again.
+        state.tracks.retain(|t| !t.track.is_empty());
+        if start_gone {
+            let devices = state.devices.iter_mut();
+            for device in devices.filter(|d| d.start == of.device.start) {
+                device.start.clear();
+            }
+        }
+        if changed || start_gone {
+            // Lost with the hub, it is found out again.
+            let _ = self.save(&state);
+        }
+    }
+
     fn run(&self) {
         let _working = Working(self);
         let mut state = self.lock();
@@ -683,6 +1121,13 @@ impl Inner {
                 let ids = Ids::new(&state.key);
                 drop(state);
                 self.tell(&event, &devices, &ids);
+                state = self.lock();
+                continue;
+            }
+            if let Some(one) = state.telling.pop_front() {
+                let ids = Ids::new(&state.key);
+                drop(state);
+                self.show(&one, &ids);
                 state = self.lock();
                 continue;
             }
@@ -764,6 +1209,7 @@ impl Inner {
                 state.devices.retain(|d| d.id != id);
                 state.waiting.forget(id);
                 state.last.retain(|(of, _)| of != id);
+                state.prune();
                 let _ = self.save(&state);
             }
             Next::Later => {

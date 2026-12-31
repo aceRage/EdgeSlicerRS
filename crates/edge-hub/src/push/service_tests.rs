@@ -41,6 +41,7 @@ fn message(platform: &str) -> Message {
         ttl: 1800,
         level: "time-sensitive",
         wake: true,
+        live: Live::No,
     }
 }
 
@@ -231,7 +232,17 @@ fn a_hub_that_may_not_send_does_not_ask_again_and_again() {
     assert_eq!(service.send(&message("fcm"), now).next(), Next::Suspended);
     assert_eq!(service.send(&message("fcm"), now).next(), Next::Drop);
     assert_eq!(calls.lock().unwrap().len(), 1);
-    assert!(service.closed().unwrap().ends_with(": too much"));
+    let at = now();
+    assert!(service.closed(at).unwrap().ends_with(": too much"));
+    // A day later it is asked again, and is told of until it takes one.
+    assert_eq!(service.closed(at + SUSPENDED_MS), None);
+    assert!(service.trouble().ends_with(": too much"));
+    clock.store(at + SUSPENDED_MS, Ordering::Relaxed);
+    assert!(service.send(&message("fcm"), now).ok);
+    assert_eq!(
+        (service.closed(at), service.trouble()),
+        (None, String::new())
+    );
 }
 
 #[test]
