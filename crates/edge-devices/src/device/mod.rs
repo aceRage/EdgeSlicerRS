@@ -353,8 +353,8 @@ pub trait Device: Send + Sync {
     /// Skips these of them, by the names `parts` gave. It cannot be undone:
     /// called only once the person confirmed it, for the print `parts` was
     /// just read of, and never for all that are left.
-    fn skip(&self, _ids: &[String]) -> Result<(), String> {
-        Err(tr(NOT_HERE))
+    fn skip(&self, _ids: &[String]) -> Result<(), parts::Unskipped> {
+        Err(parts::Unskipped::Not(tr(NOT_HERE)))
     }
 }
 

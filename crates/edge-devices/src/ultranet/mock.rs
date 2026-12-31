@@ -176,6 +176,7 @@ pub struct Seen {
     pub job_id: u64,
     pub percent: i64,
     pub layer: i64,
+    pub total_layers: i64,
     pub subtask: String,
     /// The objects it left out of the running print.
     pub skipped: Vec<i64>,
@@ -220,6 +221,7 @@ impl Mock {
     pub fn new(setup: Setup) -> Self {
         let seen = Seen {
             state: setup.state.clone(),
+            total_layers: 120,
             nozzle_target: 220.0,
             bed_target: 55.0,
             speed: 2,
@@ -345,7 +347,7 @@ impl Mock {
             "mc_percent": seen.percent,
             "mc_remaining_time": if seen.state == "RUNNING" { 42 } else { 0 },
             "layer_num": seen.layer,
-            "total_layer_num": 120,
+            "total_layer_num": seen.total_layers,
             "subtask_name": seen.subtask,
             "gcode_file": "",
             "job_id": seen.job_id.to_string(),

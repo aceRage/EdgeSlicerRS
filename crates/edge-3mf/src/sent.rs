@@ -27,6 +27,8 @@ pub struct SentPlate {
     pub plate: u32,
     /// Its G-code says where each object starts and stops.
     pub labelled: bool,
+    /// How many layers its G-code says it has, as the printer will.
+    pub layers: Option<u32>,
     pub objects: Vec<SentObject>,
 }
 
@@ -53,7 +55,7 @@ pub fn sent_file(path: &Path) -> Result<SentFile, Error> {
     let mut plates = plates(&info)?;
     for plate in plates.iter_mut().filter(|plate| plate.labelled) {
         let part = format!("Metadata/plate_{}.gcode", plate.plate);
-        let mut outlines = outlines(&mut package, &part)?;
+        let mut outlines = outlines(&mut package, &part, &mut plate.layers)?;
         for object in &mut plate.objects {
             object.outline = outlines.remove(&object.number).unwrap_or_default();
         }
@@ -127,6 +129,7 @@ fn bed(settings: &str) -> Option<[[f64; 2]; 2]> {
 fn outlines<R: Read + Seek>(
     package: &mut Package<R>,
     part: &str,
+    layers: &mut Option<u32>,
 ) -> Result<BTreeMap<u32, Vec<[f64; 2]>>, Error> {
     let mut reading = Outlines::default();
     let mut line = Vec::new();
@@ -140,6 +143,7 @@ fn outlines<R: Read + Seek>(
             reading.line(&String::from_utf8_lossy(&line));
         }
     })?;
+    *layers = reading.layers;
     Ok(reading.done())
 }
 
@@ -156,6 +160,7 @@ struct Outlines {
     at: [f64; 2],
     e: f64,
     object: Option<u32>,
+    layers: Option<u32>,
     points: BTreeMap<u32, Vec<Point2>>,
 }
 
@@ -167,6 +172,7 @@ impl Default for Outlines {
             at: [0.0; 2],
             e: 0.0,
             object: None,
+            layers: None,
             points: BTreeMap::new(),
         }
     }
@@ -189,6 +195,8 @@ impl Outlines {
                 self.object = number.trim().parse().ok();
             } else if comment.starts_with("stop printing object, unique label id:") {
                 self.object = None;
+            } else if let Some(count) = comment.strip_prefix("total layer number:") {
+                self.layers = self.layers.or_else(|| count.trim().parse().ok());
             }
             return;
         }
@@ -307,7 +315,7 @@ mod tests {
   </plate>
 </config>"#;
 
-    const GCODE: &str = "M83\nG1 X500 Y500 E5\n\
+    const GCODE: &str = "; total layer number: 12\nM83\nG1 X500 Y500 E5\n\
         ; start printing object, unique label id: 41\nM624 AQ==\n\
         G1 X10 Y10 F6000\nG1 X30 Y10 E1 ; wall\nG1 X30 Y25 E1\nG1 X10 Y25 E.5\nG1 X200 Y200\nG1 E-1\n\
         ; stop printing object, unique label id: 41\nM625\nG1 X90 Y90 E1\n\
@@ -339,7 +347,10 @@ mod tests {
         let [plate] = &sent.plates[..] else {
             panic!("{sent:?}")
         };
-        assert_eq!((plate.plate, plate.labelled), (2, true));
+        assert_eq!(
+            (plate.plate, plate.labelled, plate.layers),
+            (2, true, Some(12))
+        );
         let [cube, ring] = &plate.objects[..] else {
             panic!("{plate:?}")
         };

@@ -26,7 +26,7 @@ use super::{
     link::Link,
     live::{Job, Live, Plates},
     machine::Machine,
-    sent_parts::{Search, SentJob, SentJobs},
+    sent_parts::{Heard, Search, SentJob, SentJobs},
 };
 
 /// The protocol this app speaks (ULTRANET_BRIDGE.md section 4).
@@ -148,6 +148,11 @@ pub enum Session {
     Lost,
 }
 
+/// `command_pushing("pushall")`.
+fn push_all() -> Value {
+    json!({ "pushing": { "sequence_id": sequence(), "command": "pushall", "version": 1, "push_target": 1 } })
+}
+
 /// A printer as the bridge reports it.
 #[derive(Clone, Debug)]
 pub struct Remote {
@@ -157,6 +162,9 @@ pub struct Remote {
     /// (`lan_access_code_refused`).
     pub refused: bool,
     pub since: Instant,
+    /// The print of which everything was asked for once more
+    /// ([`Client::ask_all`]).
+    asked: u64,
 }
 
 impl Default for Remote {
@@ -166,6 +174,7 @@ impl Default for Remote {
             session: Session::Idle,
             refused: false,
             since: Instant::now(),
+            asked: 0,
         }
     }
 }
@@ -670,17 +679,37 @@ impl Client {
 
     /// A plate is about to be sent to be printed (`SentJobs::starts`).
     pub fn starts(&self, dev_id: &str, name: &str) {
-        lock(&self.shared.sent).starts(dev_id, name);
+        let print = self.last_print(dev_id);
+        lock(&self.shared.sent).starts(dev_id, name, print);
     }
 
     /// The printer has these files now.
     pub fn sent_jobs(&self, jobs: Vec<SentJob>) {
-        lock(&self.shared.sent).add(jobs);
+        let print = (jobs.first()).map_or(0, |job| self.last_print(&job.dev_id));
+        lock(&self.shared.sent).add(jobs, print);
     }
 
     /// What this app sent of the job a printer is on.
-    pub fn sent_job(&self, dev_id: &str, job: &Job, plate: Option<u32>) -> Search {
-        lock(&self.shared.sent).of(dev_id, job, plate)
+    pub fn sent_job(&self, dev_id: &str, m: &Machine) -> Search {
+        lock(&self.shared.sent).of(dev_id, &Heard::from(m))
+    }
+
+    fn last_print(&self, dev_id: &str) -> u64 {
+        (lock(&self.shared.printers).get(dev_id)).map_or(0, |remote| remote.machine.print)
+    }
+
+    /// Asks the printer to say everything once more: some say of a print
+    /// that begins only what is not as it was in the one before. Once for
+    /// each print: a small printer is busy with it for a while.
+    pub fn ask_all(&self, dev_id: &str, print: u64) {
+        {
+            let mut printers = lock(&self.shared.printers);
+            match printers.get_mut(dev_id) {
+                Some(remote) if remote.asked != print => remote.asked = print,
+                _ => return,
+            }
+        }
+        let _ = self.publish(dev_id, &push_all(), 0);
     }
 
     pub fn plate_picture(&self, dev_id: &str, number: u64) -> Option<Arc<str>> {
@@ -1055,7 +1084,7 @@ fn event(message: &Value, conn: &Arc<Conn>, shared: &Arc<Shared>, started: Durat
                     // GUI_App.cpp l.2681: a full report, the versions.
                     conn.tell(
                         "send_message_to_printer",
-                        json!({ "dev_id": dev_id, "json": json!({ "pushing": { "sequence_id": sequence(), "command": "pushall", "version": 1, "push_target": 1 } }).to_string(), "qos": 0, "flag": 0 }),
+                        json!({ "dev_id": dev_id, "json": push_all().to_string(), "qos": 0, "flag": 0 }),
                     );
                     conn.tell(
                         "send_message_to_printer",
@@ -1079,7 +1108,11 @@ fn event(message: &Value, conn: &Arc<Conn>, shared: &Arc<Shared>, started: Durat
                 remote.session = Session::Connected;
                 remote.refused = false;
             }
-            remote.machine.read(&msg);
+            if remote.machine.read(&msg) {
+                let heard = Heard::from(&remote.machine);
+                drop(printers);
+                lock(&shared.sent).heard(&id("dev_id"), heard);
+            }
         }
         // Section 15.1: a picture of the camera this app started, and how
         // it goes; of any other printer nothing is kept.

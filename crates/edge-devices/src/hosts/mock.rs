@@ -494,6 +494,8 @@ pub struct U1State {
     pub parts: Option<Value>,
     pub ran: Option<f64>,
     pub is_deaf: bool,
+    /// A script is kept for later, and answered with this instead.
+    pub script_waits: Option<u16>,
 }
 
 /// What a U1 answers its camera's calls (`resources/web/flutter_web`: what
@@ -805,6 +807,10 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                         return (400, serde_json::json!({ "error": { "code": 400, "message": "Unknown command" } }).to_string());
                     }
                     let script = arg("script").unwrap_or_default();
+                    if let Some(status) = u1.script_waits {
+                        u1.scripts.push(script);
+                        return (status, "Klippy Request Timed Out".into());
+                    }
                     run_script(&mut u1, &script);
                     u1.scripts.push(script);
                     ok(Value::from("ok"))

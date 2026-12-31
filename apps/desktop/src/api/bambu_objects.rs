@@ -19,6 +19,7 @@ pub(super) fn of_file(path: &Path, dev_id: &str, name: &str, started: bool) -> V
             plate: plate.plate,
             started,
             labelled: plate.labelled,
+            layers: plate.layers,
             bed,
             parts: (plate.objects.into_iter())
                 .map(|object| SentPart {

@@ -55,7 +55,7 @@ pub(in crate::api) fn quick() -> Timeouts {
 pub(in crate::api) struct Probe {
     pub(in crate::api) session: Arc<Session>,
     answers: Mutex<Vec<String>>,
-    _dir: tempfile::TempDir,
+    pub(in crate::api) _dir: tempfile::TempDir,
 }
 
 impl Probe {

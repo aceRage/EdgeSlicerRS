@@ -255,6 +255,7 @@ struct State {
     jobs: VecDeque<Job>,
     next_job: u64,
     lists: skip::Lists,
+    skips: skip::Told,
 }
 
 struct Inner {
@@ -468,6 +469,9 @@ impl Board {
                 "the printer is still busy with the last command".into(),
             ));
         }
+        if field("dry_run") == "1" {
+            return Ok(json!({ "printer": id, "action": action, "dry_run": true }));
+        }
         let number = put(&mut state, id, action);
         let (inner, printer, caps) = (self.0.clone(), id.to_owned(), caps_of(&state, id));
         drop(state);
@@ -576,8 +580,14 @@ fn run(held: &Weak<Inner>) {
         merge(&mut state, list, now);
         state.listed = true;
         lock(&inner.watch).keep(|id| state.known.iter().any(|k| k.listed.id == id));
-        let State { known, lists, .. } = &mut *state;
+        let State {
+            known,
+            lists,
+            skips,
+            ..
+        } = &mut *state;
         lists.keep(|id| known.iter().any(|k| k.listed.id == id));
+        skips.keep(|id| known.iter().any(|k| k.listed.id == id));
         let under_way = (state.known.iter())
             .filter(|k| k.asked.is_some_and(|at| now - at < LOST))
             .count();
@@ -671,7 +681,7 @@ fn ask(inner: &Inner, id: &str) {
         return;
     };
     known.asked = None;
-    let mut seen = None;
+    let (mut seen, mut has_ended) = (None, false);
     match said {
         Ok((caps, reading)) => {
             let caps = known.listed.told_caps(caps);
@@ -684,6 +694,10 @@ fn ask(inner: &Inner, id: &str) {
                 job: reading.file.clone(),
                 message: reading.message.clone(),
             });
+            has_ended = matches!(
+                reading.state.as_str(),
+                "finished" | "cancelled" | "error" | "idle"
+            );
             known.caps = Some(caps);
             known.reading = Some(reading);
             known.online = true;
@@ -697,6 +711,9 @@ fn ask(inner: &Inner, id: &str) {
     }
     let on_job = (known.reading.as_ref()).is_some_and(|reading| is_on_job(&reading.state));
     known.next = at + rest(known.online, on_job, looked);
+    if has_ended {
+        state.skips.ended(id);
+    }
     inner.changed.notify_all();
     drop(state);
     if let Some(event) = seen.and_then(|seen| lock(&inner.watch).look(seen)) {

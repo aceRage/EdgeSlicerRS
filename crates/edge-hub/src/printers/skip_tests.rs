@@ -269,6 +269,93 @@ fn a_command_that_did_nothing_is_not_called_done() {
     );
 }
 
+/// Klipper runs the script when it gets to it, long after the hub gave up:
+/// what it was told is counted as gone until then.
+#[test]
+fn what_was_told_and_not_seen_is_never_counted_on() {
+    let (board, _printer, state) = printing();
+    let set = |change: &dyn Fn(&mut mock::U1State)| change(&mut state.lock().unwrap());
+    board.objects("u1", PHONE).unwrap();
+    board.objects("u1", OTHER).unwrap();
+    set(&|u1| u1.script_waits = Some(504));
+    let first = "CUBE_ID_0_COPY_0";
+    let asked = board.skip("u1", PHONE, &form(first)).unwrap();
+    let job = follow(&board, &asked);
+    assert_eq!(
+        (&job["state"], &job["error"]),
+        (&json!("error"), &json!(NOT_SEEN))
+    );
+    set(&|u1| u1.script_waits = None);
+    // The list shows it as there; the two others may not both go.
+    let rest = "CUBE_ID_0_COPY_1,BENCHY_3DBENCHY_ID_1_COPY_0";
+    let refused = || code(board.skip("u1", OTHER, &form(rest)));
+    assert_eq!(refused(), (400, "would_skip_all"));
+    // This computer slept for an hour: it is still that print.
+    set(&|u1| u1.ran = Some(4200.0));
+    board.objects("u1", OTHER).unwrap();
+    assert_eq!(refused(), (400, "would_skip_all"));
+    // It may be told once more, and one other goes as well.
+    board.objects("u1", PHONE).unwrap();
+    let asked = board.skip("u1", PHONE, &form(first)).unwrap();
+    assert_eq!(follow(&board, &asked)["state"], "done");
+    let asked = board.skip("u1", OTHER, &form("CUBE_ID_0_COPY_1"));
+    assert_eq!(follow(&board, &asked.unwrap())["state"], "done");
+
+    // Of the next print nothing was told.
+    set(&|u1| {
+        u1.ran = Some(5.0);
+        u1.parts.as_mut().unwrap()["excluded_objects"] = json!([]);
+    });
+    board.objects("u1", PHONE).unwrap();
+    let asked = board.skip("u1", PHONE, &form(rest)).unwrap();
+    assert_eq!(follow(&board, &asked)["state"], "done");
+    // Nor of one that ended.
+    lock(&board.0.state).skips.ended("u1");
+    assert!(lock(&board.0.state).skips.0.is_empty());
+}
+
+/// One it refused is still there, and is not counted as gone.
+#[test]
+fn what_the_printer_refused_was_not_told() {
+    let (board, _printer, state) = printing();
+    board.objects("u1", PHONE).unwrap();
+    state.lock().unwrap().script_waits = Some(400);
+    let asked = board.skip("u1", PHONE, &form("CUBE_ID_0_COPY_0")).unwrap();
+    let job = follow(&board, &asked);
+    assert_eq!(job["state"], "error");
+    assert_ne!(job["error"], NOT_SEEN);
+    let told = &lock(&board.0.state).skips.0;
+    assert!(told["u1"].1.is_empty());
+}
+
+/// An app that says which print it means is held to that.
+#[test]
+fn the_word_of_a_print_is_no_word_of_the_next() {
+    let (board, _printer, state) = printing();
+    let word = |phone| {
+        let list = board.objects("u1", phone).unwrap();
+        list["print"].as_str().unwrap().to_owned()
+    };
+    let first = word(PHONE);
+    assert_eq!(first, word(OTHER));
+    assert!(first.len() == 16);
+    let ask = |word: &str| {
+        let mut form = form("CUBE_ID_0_COPY_0");
+        form.push(("print".into(), word.into()));
+        form.push(("dry_run".into(), "1".into()));
+        board.skip("u1", PHONE, &form)
+    };
+    assert!(ask(&first).is_ok() && ask("").is_ok());
+    assert_eq!(code(ask("0123456789abcdef")), (409, "stale_list"));
+    // The next print of the file: the phone has looked at it, but what was
+    // chosen there was chosen before.
+    state.lock().unwrap().ran = Some(30.0);
+    let second = word(PHONE);
+    assert_ne!(first, second);
+    assert_eq!(code(ask(&first)), (409, "stale_list"));
+    assert!(ask(&second).is_ok());
+}
+
 /// Two phones that each leave one, at the same moment.
 #[test]
 fn two_at_once_never_skip_them_all() {
@@ -348,7 +435,7 @@ fn a_form_is_bounded() {
     for n in 0..1000u32 {
         lists.put("p", IpAddr::from(n.to_be_bytes()), print(Instant::now()));
     }
-    assert!(lists.0.len() <= Lists::KEPT);
+    assert!(lists.shown.len() <= Lists::KEPT);
     lists.keep(|printer| printer != "p");
-    assert!(lists.0.is_empty());
+    assert!(lists.shown.is_empty());
 }

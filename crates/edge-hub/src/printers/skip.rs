@@ -10,7 +10,10 @@
 //! question "Skip 2 objects?" left open while another print begins would
 //! skip in that one, where the names are the same (the same file again, say).
 //! Here the hub knows which print it last listed to that phone, and refuses
-//! for another. And afterwards the printer is asked whether it did it.
+//! for another; an app that says which print it means (`print`, as the list
+//! gave it) is held to that as well. And afterwards the printer is asked
+//! whether it did it. What it was told and does not show counts as skipped
+//! from then on, or the last object could be skipped with it.
 
 use std::{
     collections::HashMap,
@@ -21,7 +24,8 @@ use std::{
 use edge_devices::{
     desk::Found,
     device::parts::{
-        Cannot, Job as Print, LABELS_OFF, NOT_KLIPPER, Part, Parts, Skipping, same, unsupported,
+        Cannot, Job as Print, LABELS_OFF, NOT_KLIPPER, Part, Parts, Skipping, Unskipped, same,
+        unsupported,
     },
 };
 use serde_json::{Value, json};
@@ -52,27 +56,91 @@ const NOT_SEEN: &str = "The printer was told, but does not show it as skipped ye
 /// How long the printer may take to show what it did.
 const SHOWS: Duration = Duration::from_secs(6);
 
-/// Which print each phone was last shown the objects of.
+/// Which print each phone was last shown the objects of, and the word each
+/// printer's print goes by.
 #[derive(Default)]
-pub(super) struct Lists(HashMap<(String, IpAddr), Print>);
+pub(super) struct Lists {
+    shown: HashMap<(String, IpAddr), Print>,
+    prints: HashMap<String, (Print, String)>,
+}
 
 impl Lists {
     const KEPT: usize = 256;
 
     fn put(&mut self, printer: &str, phone: IpAddr, print: Print) {
         let key = (printer.to_owned(), phone);
-        if self.0.len() >= Self::KEPT && !self.0.contains_key(&key) {
-            let oldest = (self.0.iter()).min_by_key(|(_, print)| print.at);
+        if self.shown.len() >= Self::KEPT && !self.shown.contains_key(&key) {
+            let oldest = (self.shown.iter()).min_by_key(|(_, print)| print.at);
             if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
-                self.0.remove(&oldest);
+                self.shown.remove(&oldest);
             }
         }
-        self.0.insert(key, print);
+        self.shown.insert(key, print);
+    }
+
+    /// The word for this print: another print has another, and so has the
+    /// same one after the hub was closed.
+    fn word(&mut self, printer: &str, print: &Print) -> Result<String, Cannot> {
+        if let Some((before, word)) = self.prints.get_mut(printer)
+            && before.is(print)
+        {
+            before.clone_from(print);
+            return Ok(word.clone());
+        }
+        let word = crate::settings::random::<8>().map_err(|why| Cannot::new(500, "busy", why))?;
+        let word = crate::settings::hex(&word);
+        let kept = (print.clone(), word.clone());
+        self.prints.insert(printer.to_owned(), kept);
+        Ok(word)
     }
 
     /// Those of printers that are gone go too.
     pub(super) fn keep(&mut self, there: impl Fn(&str) -> bool) {
-        self.0.retain(|(printer, _), _| there(printer));
+        self.shown.retain(|(printer, _), _| there(printer));
+        self.prints.retain(|printer, _| there(printer));
+    }
+}
+
+/// What each printer was told to skip of the print it is on, whether it
+/// shows that or not.
+#[derive(Default)]
+pub(super) struct Told(HashMap<String, (Print, Vec<String>)>);
+
+impl Told {
+    /// Of `print`, as it was just read.
+    fn of(&mut self, printer: &str, print: &Print) -> Vec<String> {
+        match self.0.get_mut(printer) {
+            Some((before, ids)) if before.may_be(print) => {
+                before.clone_from(print);
+                ids.clone()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The printer is told these now: which of them it was not told before.
+    fn add(&mut self, printer: &str, print: &Print, ids: &[String]) -> Vec<String> {
+        let mut all = self.of(printer, print);
+        let is_new = |id: &&String| !all.iter().any(|told| same(told, id));
+        let new: Vec<String> = ids.iter().filter(is_new).cloned().collect();
+        all.extend(new.iter().cloned());
+        self.0.insert(printer.to_owned(), (print.clone(), all));
+        new
+    }
+
+    fn untold(&mut self, printer: &str, ids: &[String]) {
+        if let Some((_, told)) = self.0.get_mut(printer) {
+            told.retain(|id| !ids.contains(id));
+        }
+    }
+
+    /// Nothing prints there any more.
+    pub(super) fn ended(&mut self, printer: &str) {
+        self.0.remove(printer);
+    }
+
+    pub(super) fn keep(&mut self, there: impl Fn(&str) -> bool) {
+        self.0.retain(|printer, _| there(printer));
     }
 }
 
@@ -227,8 +295,15 @@ fn picked(ids: &str, confirmed: bool) -> Result<Vec<String>, Cannot> {
 }
 
 /// The rules, against a reading just made (`check_against`): the ids as the
-/// printer spells them. `seen` is the print the phone was shown.
-fn checked(ids: &[String], parts: &Parts, seen: Option<&Print>) -> Result<Vec<String>, Cannot> {
+/// printer spells them. `seen` is the print the phone was shown; `told`: what
+/// the printer was told before, which may be gone although it does not say so.
+/// That may be told again, and is never counted on to stay.
+fn checked(
+    ids: &[String],
+    parts: &Parts,
+    seen: Option<&Print>,
+    told: &[String],
+) -> Result<Vec<String>, Cannot> {
     let refuse = |code, why: &str| Err(Cannot::new(409, code, why));
     if !parts.printing {
         return refuse("not_printing", NOTHING);
@@ -256,7 +331,8 @@ fn checked(ids: &[String], parts: &Parts, seen: Option<&Print>) -> Result<Vec<St
         }
         out.push(part.id.clone());
     }
-    let stays = |part: &Part| !part.skipped && !out.iter().any(|id| same(id, &part.id));
+    let is_told = |part: &Part| out.iter().chain(told).any(|id| same(id, &part.id));
+    let stays = |part: &Part| !part.skipped && !is_told(part);
     if !parts.all.iter().any(stays) {
         return Err(Cannot::new(400, "would_skip_all", ALL));
     }
@@ -324,8 +400,10 @@ impl Board {
         if parts.printing && parts.all.is_empty() {
             return Err(Cannot::new(409, "labels_off", LABELS_OFF));
         }
-        let out = listing(&listed, &parts);
-        lock(&self.0.state).lists.put(id, phone, parts.job);
+        let mut out = listing(&listed, &parts);
+        let lists = &mut lock(&self.0.state).lists;
+        out["print"] = json!(lists.word(id, &parts.job)?);
+        lists.put(id, phone, parts.job);
         Ok(out)
     }
 
@@ -345,8 +423,14 @@ impl Board {
         let taken = self.take(id)?;
         let checks = || {
             let (found, parts) = self.parts(&listed)?;
-            let seen = (lock(&self.0.state).lists.0.get(&(id.to_owned(), phone))).cloned();
-            let ids = checked(&ids, &parts, seen.as_ref())?;
+            let mut state = lock(&self.0.state);
+            let word = field("print");
+            if parts.printing && !word.is_empty() && word != state.lists.word(id, &parts.job)? {
+                return Err(Cannot::new(409, "stale_list", OTHER_PRINT));
+            }
+            let told = state.skips.of(id, &parts.job);
+            let seen = state.lists.shown.get(&(id.to_owned(), phone));
+            let ids = checked(&ids, &parts, seen, &told)?;
             Ok((found, parts.job, ids))
         };
         let (found, print, ids) = match checks() {
@@ -361,17 +445,26 @@ impl Board {
             return Ok(json!({ "printer": id, "action": ACTION, "dry_run": true, "ids": ids }));
         }
         let (number, printer) = (taken.number, id.to_owned());
+        // Before it is told: whatever becomes of that, it is not forgotten.
+        let new = lock(&self.0.state).skips.add(id, &print, &ids);
+        let not_told = new.clone();
         std::thread::Builder::new()
             .name("hub command".into())
             .stack_size(512 * 1024)
             .spawn(move || {
                 let inner = taken.inner.clone();
                 let sent = found.device.skip(&ids);
+                if matches!(sent, Err(Unskipped::Not(_))) {
+                    lock(&inner.state).skips.untold(&printer, &new);
+                }
                 taken.finish(shown(&found, &print, &ids, sent));
                 ask(&inner, &printer);
             })
             // Not begun, so not told: the one taken ended with the closure.
-            .map_err(|error| Cannot::new(500, "busy", error.to_string()))?;
+            .map_err(|error| {
+                lock(&self.0.state).skips.untold(id, &not_told);
+                Cannot::new(500, "busy", error.to_string())
+            })?;
         Ok(json!({ "job": number, "printer": id, "action": ACTION, "mode": ACTION }))
     }
 
@@ -400,8 +493,14 @@ fn shown(
     found: &Found,
     print: &Print,
     ids: &[String],
-    sent: Result<(), String>,
+    sent: Result<(), Unskipped>,
 ) -> Result<(), String> {
+    let sent = match sent {
+        Ok(()) => Ok(()),
+        Err(Unskipped::Not(why)) => return Err(why),
+        // It may do it yet, whatever went wrong on the way.
+        Err(Unskipped::Unclear(_)) => Err(NOT_SEEN.to_owned()),
+    };
     let until = Instant::now() + SHOWS;
     loop {
         // An answer that does not come says nothing against the printer's
@@ -417,8 +516,8 @@ fn shown(
         if ids.iter().all(is_gone) {
             return Ok(());
         }
-        if sent.is_err() || Instant::now() >= until {
-            return sent.and(Err(NOT_SEEN.into()));
+        if Instant::now() >= until {
+            return Err(NOT_SEEN.into());
         }
         std::thread::sleep(Duration::from_millis(400));
     }

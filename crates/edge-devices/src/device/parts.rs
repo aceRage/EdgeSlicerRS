@@ -54,6 +54,16 @@ pub struct Job {
 const APART: Duration = Duration::from_secs(12);
 
 impl Job {
+    /// Whether `later` may be the same print, however long this program or
+    /// this computer slept meanwhile: its clock did not go back.
+    pub fn may_be(&self, later: &Self) -> bool {
+        self.file == later.file
+            && match (self.ran, later.ran) {
+                (Some(then), Some(now)) => now + APART >= then,
+                (then, now) => then == now,
+            }
+    }
+
     /// Whether `later` is the same print and not the same file once more.
     pub fn is(&self, later: &Self) -> bool {
         if self.file != later.file {
@@ -86,6 +96,15 @@ impl Cannot {
             message: message.into(),
         }
     }
+}
+
+/// Why a printer that was to skip something did not say it did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unskipped {
+    /// It was not told, or refused: nothing comes of it.
+    Not(String),
+    /// Told, or on the way: it may still happen, much later even.
+    Unclear(String),
 }
 
 /// What a reading says of it in passing.
@@ -222,7 +241,9 @@ pub fn klipper_script(ids: &[String]) -> Result<String, String> {
     let plain = |id: &String| {
         !id.is_empty()
             && !id.contains(|c: char| {
-                c.is_whitespace() || c.is_control() || matches!(c, ';' | '#' | '"' | '\'' | '\\')
+                c.is_whitespace()
+                    || c.is_control()
+                    || matches!(c, ';' | '#' | '*' | '"' | '\'' | '\\')
             })
     };
     if ids.is_empty() || !ids.iter().all(plain) {
@@ -329,7 +350,9 @@ mod tests {
             klipper_script(&ids(&["3DBENCHY.STL_ID_0_COPY_0", "WÜRFEL_ID_1_COPY_0"])).unwrap(),
             "EXCLUDE_OBJECT NAME=3DBENCHY.STL_ID_0_COPY_0\nEXCLUDE_OBJECT NAME=WÜRFEL_ID_1_COPY_0"
         );
-        for bad in ["", "A B", "A\nM112", "A;B", "A#B", "A\"B", "A'B", "A\\B"] {
+        for bad in [
+            "", "A B", "A\nM112", "A;B", "A#B", "A\"B", "A'B", "A\\B", "A*12",
+        ] {
             assert!(klipper_script(&ids(&["GOOD", bad])).is_err(), "{bad:?}");
         }
         assert!(klipper_script(&[]).is_err());

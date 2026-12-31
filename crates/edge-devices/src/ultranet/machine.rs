@@ -357,6 +357,14 @@ pub struct NozzleReply {
     pub reason: String,
 }
 
+/// See [`Machine::told`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Told {
+    pub skipped: bool,
+    pub layer: bool,
+    pub total_layers: bool,
+}
+
 /// What is known of a printer (`MachineObject`).
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
@@ -396,6 +404,9 @@ pub struct Machine {
     /// Which print it is among all this app saw begin: two of one file have
     /// the same names.
     pub print: u64,
+    /// What it has said since that print began: until then the values here
+    /// are those of the one before.
+    pub told: Told,
     pub nozzle_diameter: Option<f64>,
     /// "hardened_steel", "stainless_steel", "brass".
     pub nozzle_type: Option<String>,
@@ -701,6 +712,7 @@ impl Machine {
     fn another_print(&mut self) {
         static PRINTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.print = PRINTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.told = Told::default();
     }
 
     /// A session with it began: what happened meanwhile is not known, so no
@@ -1179,7 +1191,10 @@ impl Machine {
         }
         if let Some(gone) = p["s_obj"].as_array() {
             self.skipped = gone.iter().filter_map(integer).collect();
+            self.told.skipped = true;
         }
+        self.told.layer |= integer(&p["layer_num"]).is_some();
+        self.told.total_layers |= integer(&p["total_layer_num"]).is_some();
         if let Some(v) = integer(&p["stg_cur"]) {
             self.stage = Some(v);
         }

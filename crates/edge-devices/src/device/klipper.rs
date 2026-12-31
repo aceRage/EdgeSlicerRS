@@ -503,8 +503,18 @@ impl Device for Klipper {
         parts::klipper_parts(&said["result"]["status"], Instant::now())
     }
 
-    fn skip(&self, ids: &[String]) -> Result<(), String> {
-        self.script(&parts::klipper_script(ids)?)
+    /// It answers once the script has run, after what is in its queue: one
+    /// whose answer does not come in time may run minutes later.
+    fn skip(&self, ids: &[String]) -> Result<(), parts::Unskipped> {
+        use parts::Unskipped::{Not, Unclear};
+        let script = encode(&parts::klipper_script(ids).map_err(Not)?, false);
+        let path = format!("printer/gcode/script?script={script}");
+        let answer = (self.http.post_empty(&path, Duration::from_secs(30))).map_err(Unclear)?;
+        match answer.status {
+            _ if answer.ok() => Ok(()),
+            400..=499 => Err(Not(http_error(&answer))),
+            _ => Err(Unclear(http_error(&answer))),
+        }
     }
 
     fn files(&self, kind: &str) -> Result<Vec<super::DeviceFile>, String> {

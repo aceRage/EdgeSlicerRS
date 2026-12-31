@@ -289,15 +289,17 @@ impl Bambu {
             return Err(parts::unsupported(NO_SKIPS));
         }
         takes_commands(m).map_err(|why| parts::unsupported(&why))?;
-        let job = Job {
-            subtask: m.subtask.clone(),
-            gcode_file: m.gcode_file.clone(),
-            id: m.job_id.clone(),
-        };
         let unknown = |why| Err(Cannot::new(409, "not_from_edgeslicer", why));
-        let sent = match self.client.sent_job(&self.dev_id, &job, m.plate) {
+        let waits = || {
+            self.client.ask_all(&self.dev_id, m.print);
+            Err(Cannot::new(409, "printer_error", WAITS))
+        };
+        let sent = match self.client.sent_job(&self.dev_id, m) {
             Search::Found(sent) => sent,
             Search::Unclear => return unknown(UNCLEAR),
+            Search::Later => return unknown(LATER),
+            Search::Other => return unknown(OTHER),
+            Search::Waits => return waits(),
             Search::None => return unknown(NOT_SENT),
         };
         if !sent.labelled || sent.parts.is_empty() {
@@ -305,6 +307,11 @@ impl Bambu {
         }
         if sent.parts.len() > MOST_SKIPS {
             return Err(parts::unsupported(TOO_MANY));
+        }
+        // Until then what it left out of this print is not known, and the
+        // last one could be left out with it.
+        if !m.told.skipped {
+            return waits();
         }
         Ok(sent)
     }
@@ -359,6 +366,10 @@ const NO_SKIPS: &str = "This printer's firmware doesn't support skipping objects
 const TOO_MANY: &str = "This plate has more than 64 objects. Bambu printers can only skip objects on plates with up to 64.";
 const MOST_SKIPS: usize = 64;
 /// Its own.
+const LATER: &str = "This may not be the print this app sent: another one of that name ran since, or the app was closed or away from the printer meanwhile. So its objects can't be skipped from here.";
+const OTHER: &str = "The printer is on another file of this name: it has other layers than the one this app sent, so its objects can't be skipped from here.";
+const WAITS: &str =
+    "The printer has not said yet what it has printed so far. Look again in a moment.";
 const UNCLEAR: &str = "Different files of this name were sent to the printer, and it doesn't say which one is printing, so its objects can't be skipped from here.";
 
 /// Only a print that runs or is paused has objects to skip.
@@ -721,15 +732,18 @@ impl Device for Bambu {
     }
 
     /// `command_task_partskip`.
-    fn skip(&self, ids: &[String]) -> Result<(), String> {
-        let m = self.machine()?;
-        takes_commands(&m)?;
+    fn skip(&self, ids: &[String]) -> Result<(), parts::Unskipped> {
+        use parts::Unskipped::{Not, Unclear};
+        let m = self.machine().map_err(Not)?;
+        takes_commands(&m).map_err(Not)?;
         let numbers: Vec<i64> = (ids.iter())
             .map(|id| id.parse().map_err(|_| "no such object".to_owned()))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, _>>()
+            .map_err(Not)?;
         self.publish(json!({ "print": {
             "command": "skip_objects", "obj_list": numbers, "sequence_id": sequence(),
         } }))
+        .map_err(Unclear)
     }
 
     fn ask(&self, order: &bambu_ams::Order, printer: &str) -> Result<Confirm, String> {

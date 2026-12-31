@@ -229,6 +229,13 @@ fn a_phone_skips_an_object_of_a_plate_the_app_sent_to_a_bambu_printer() {
     );
     let end = probe.task_end(sent["task"].as_u64().unwrap_or_else(|| panic!("{sent}")));
     assert_eq!(end["ok"], true, "{end}");
+    // The printer counts the layers of the file it was sent.
+    let kept = std::fs::read(probe._dir.path().join("sent-objects.json")).unwrap();
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    let layers = kept["jobs"][0]["layers"].as_i64().unwrap();
+    assert!(layers > 1);
+    lock(&mock.seen).total_layers = layers;
+    mock.report(json!({ "total_layer_num": layers }));
     session.share_printers();
     let state = ask(session, "hub_turn", json!({ "on": true })).unwrap();
     let link = state["link"].as_str().unwrap();
