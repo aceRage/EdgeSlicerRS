@@ -121,6 +121,18 @@ fn point(value: &Value) -> Option<Point> {
     Some([at(0)?, at(1)?])
 }
 
+/// The middle of an outline's box.
+pub fn middle(outline: &[Point]) -> Option<Point> {
+    let first = *outline.first()?;
+    let (low, high) = outline.iter().fold((first, first), |(low, high), p| {
+        (
+            [low[0].min(p[0]), low[1].min(p[1])],
+            [high[0].max(p[0]), high[1].max(p[1])],
+        )
+    });
+    Some([(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0])
+}
+
 /// Klipper compares names in capitals.
 pub fn same(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)

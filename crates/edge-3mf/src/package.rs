@@ -58,6 +58,24 @@ impl<R: Read + Seek> Package<R> {
         Ok(Some(bytes))
     }
 
+    /// An entry read as it is unpacked, by its exact name: for one too long
+    /// to be held whole.
+    pub fn stream<T>(
+        &mut self,
+        name: &str,
+        read: impl FnOnce(&mut dyn Read) -> std::io::Result<T>,
+    ) -> Result<T, Error> {
+        let index =
+            (self.archive.index_for_name(name)).ok_or_else(|| Error::Missing(name.to_owned()))?;
+        let malformed = |reason: String| Error::Malformed {
+            part: name.to_owned(),
+            reason,
+        };
+        let entry = self.archive.by_index(index);
+        let entry = entry.map_err(|e| malformed(e.to_string()))?;
+        read(&mut entry.take(MAX_PART_BYTES)).map_err(|e| malformed(e.to_string()))
+    }
+
     /// An entry's bytes, by its exact name, where it is one that a project
     /// does without: none also for one of more than `most` bytes, or that
     /// cannot be unpacked.

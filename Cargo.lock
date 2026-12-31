@@ -715,6 +715,7 @@ name = "edge-3mf"
 version = "0.0.0"
 dependencies = [
  "edge-config",
+ "edge-geom",
  "edge-mesh",
  "edge-outline",
  "edge-slice",

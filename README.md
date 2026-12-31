@@ -413,9 +413,9 @@ The H.264 of a camera (Bambu Lab X1, H2, P2, X2D) goes to the phones as the prin
 
 The link opened in a browser, and the Stream tab of the phone apps, show all cameras on one page.
 
-*Skip objects* on the phone leaves out objects of the print that runs, on a Snapmaker U1 and any other Klipper printer with `[exclude_object]`, when the file was sliced with object labels. It cannot be undone, so the hub reads the printer again before each one and refuses an object that is not in this print, the last one left, and a choice made while another print was running; afterwards it asks the printer whether it did it.
+*Skip objects* on the phone leaves out objects of the print that runs, on a Snapmaker U1 and any other Klipper printer with `[exclude_object]`, when the file was sliced with object labels. It cannot be undone, so the hub reads the printer again before each one and refuses an object that is not in this print, the last one left, and a choice made while another print was running; afterwards it asks the printer whether it did it. On a Bambu Lab printer it works for plates this app sent there in the last week: such a printer knows its objects by numbers alone, so the app keeps their names and outlines from the file it sent.
 
-Not there yet: slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, and skipping objects on Bambu Lab printers. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
+Not there yet: slicing and reprinting from the phone, push notifications, and reaching the hub from outside your network. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
 
 ## Status
 

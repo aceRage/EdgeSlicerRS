@@ -14,6 +14,7 @@ description = "EdgeSlicerRS desktop app: several projects open at once, each pre
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+edge-3mf = { path = "../../crates/edge-3mf" }
 edge-config = { path = "../../crates/edge-config" }
 # The connections to printers, which the phone hub uses as well.
 edge-devices = { path = "../../crates/edge-devices" }

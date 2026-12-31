@@ -25,7 +25,7 @@ use std::{
 use edge_engine::{PrintAction, sliced_file::PrintedNozzle};
 use serde_json::{Value, json};
 
-use super::{Session, lock, needed, print_history::Way, rack_request};
+use super::{Session, bambu_objects, lock, needed, print_history::Way, rack_request};
 use crate::api::i18n::tr;
 use crate::ultranet::{
     client::{Client, Launcher, Remote, Session as Link, State, Timeouts, sequence},
@@ -2073,6 +2073,7 @@ impl Session {
         let used = self.spools_used(&ready.plates());
         let session = Arc::downgrade(self);
         let shown = (client.clone(), printer.dev_id.clone(), plate.plate);
+        let name = project_name.clone();
         let sent = move || {
             if let Some(picture) = picture {
                 let (client, dev_id, plate) = shown;
@@ -2086,6 +2087,13 @@ impl Session {
         let language = lock(&self.language).clone();
         std::thread::spawn(move || {
             crate::api::i18n::with(language, || {
+                // Read before it is sent: it is gone afterwards.
+                let objects = bambu_objects::of_file(&plan.file, &plan.dev_id, &name, true);
+                client.starts(&plan.dev_id, &name);
+                let sent = || {
+                    client.sent_jobs(objects);
+                    sent();
+                };
                 send::run(&client, plan, &progress, &cancel, sent);
             });
             let _ = std::fs::remove_dir_all(folder);

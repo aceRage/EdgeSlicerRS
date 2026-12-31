@@ -21,5 +21,6 @@ mod rack_tests;
 #[cfg(any(test, feature = "mock"))]
 pub mod samples;
 pub mod send;
+pub mod sent_parts;
 #[cfg(test)]
 mod tests;

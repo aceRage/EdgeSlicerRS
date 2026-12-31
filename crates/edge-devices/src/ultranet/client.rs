@@ -26,6 +26,7 @@ use super::{
     link::Link,
     live::{Job, Live, Plates},
     machine::Machine,
+    sent_parts::{Search, SentJob, SentJobs},
 };
 
 /// The protocol this app speaks (ULTRANET_BRIDGE.md section 4).
@@ -222,6 +223,8 @@ struct Shared {
     cameras: Mutex<HashMap<String, Live>>,
     /// The pictures of the plates being printed (section 15.2).
     plates: Mutex<Plates>,
+    /// The objects of the jobs this app sent.
+    sent: Mutex<SentJobs>,
     jobs: Mutex<HashMap<u64, JobState>>,
     codes: Mutex<Vec<String>>,
     /// `account_expired` came (section 16.2), not yet seen by the session.
@@ -394,7 +397,10 @@ impl Client {
         Client {
             launcher,
             timeouts,
-            shared: Arc::default(),
+            shared: Arc::new(Shared {
+                sent: Mutex::new(SentJobs::new(data_dir.clone())),
+                ..Shared::default()
+            }),
             conn: Mutex::new(None),
             life: Mutex::new(Life {
                 state,
@@ -660,6 +666,21 @@ impl Client {
     /// printer.
     pub fn sent_picture(&self, dev_id: &str, name: &str, plate: u32, png: String) {
         lock(&self.shared.plates).sent(dev_id, name, plate, png);
+    }
+
+    /// A plate is about to be sent to be printed (`SentJobs::starts`).
+    pub fn starts(&self, dev_id: &str, name: &str) {
+        lock(&self.shared.sent).starts(dev_id, name);
+    }
+
+    /// The printer has these files now.
+    pub fn sent_jobs(&self, jobs: Vec<SentJob>) {
+        lock(&self.shared.sent).add(jobs);
+    }
+
+    /// What this app sent of the job a printer is on.
+    pub fn sent_job(&self, dev_id: &str, job: &Job, plate: Option<u32>) -> Search {
+        lock(&self.shared.sent).of(dev_id, job, plate)
     }
 
     pub fn plate_picture(&self, dev_id: &str, number: u64) -> Option<Arc<str>> {
@@ -1030,6 +1051,7 @@ fn event(message: &Value, conn: &Arc<Conn>, shared: &Arc<Shared>, started: Durat
                 0 => {
                     remote.session = Session::Connected;
                     remote.refused = false;
+                    remote.machine.connected();
                     // GUI_App.cpp l.2681: a full report, the versions.
                     conn.tell(
                         "send_message_to_printer",

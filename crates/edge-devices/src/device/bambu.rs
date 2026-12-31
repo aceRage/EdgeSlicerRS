@@ -11,7 +11,6 @@
 //! What is told to its AMS is in `bambu_ams`.
 
 use crate::ultranet::client::{CAMERA, FILES, UPDATE};
-use crate::ultranet::live::Job;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -24,10 +23,13 @@ use serde_json::{Value, json};
 use super::{
     Caps, Command, Confirm, Device, FanCap, Heater, HeaterCap, Hms, JogCap, RackNozzle, Reading,
     Slot, SpeedCap, bambu_ams, bambu_drying, bambu_options, bambu_service,
+    parts::{self, Cannot, Part, Parts, Skipping},
 };
 use crate::ultranet::{
     client::{Client, Session as Link, sequence},
+    live::Job,
     machine::{Machine, Nozzle, Tray},
+    sent_parts::{Search, SentJob, SentPart},
 };
 use crate::words::{fill, tr};
 
@@ -280,6 +282,48 @@ impl Bambu {
         Ok(())
     }
 
+    /// The file the printer is on, when this app sent it and the printer can
+    /// skip objects of it (SkipObjects.cpp `Bambu::refusal`).
+    fn skippable(&self, m: &Machine) -> Result<Arc<SentJob>, Cannot> {
+        if !m.skips {
+            return Err(parts::unsupported(NO_SKIPS));
+        }
+        takes_commands(m).map_err(|why| parts::unsupported(&why))?;
+        let job = Job {
+            subtask: m.subtask.clone(),
+            gcode_file: m.gcode_file.clone(),
+            id: m.job_id.clone(),
+        };
+        let unknown = |why| Err(Cannot::new(409, "not_from_edgeslicer", why));
+        let sent = match self.client.sent_job(&self.dev_id, &job, m.plate) {
+            Search::Found(sent) => sent,
+            Search::Unclear => return unknown(UNCLEAR),
+            Search::None => return unknown(NOT_SENT),
+        };
+        if !sent.labelled || sent.parts.is_empty() {
+            return Err(Cannot::new(409, "labels_off", parts::LABELS_OFF));
+        }
+        if sent.parts.len() > MOST_SKIPS {
+            return Err(parts::unsupported(TOO_MANY));
+        }
+        Ok(sent)
+    }
+
+    fn skipping(&self, m: &Machine) -> Skipping {
+        if !is_on(m) {
+            return Skipping::Not;
+        }
+        match self.skippable(m) {
+            Err(cannot) => Skipping::Cannot(cannot),
+            Ok(sent) => Skipping::Can {
+                total: sent.parts.len(),
+                skipped: (sent.parts.iter())
+                    .filter(|part| m.skipped.contains(&part.number))
+                    .count(),
+            },
+        }
+    }
+
     /// Why a part of section 15 cannot be had from the bridge running.
     fn needs(&self, methods: &[&str]) -> String {
         format!(
@@ -308,6 +352,20 @@ impl Bambu {
 
 /// Every `print` and `system` command of a printer not in Developer Mode is
 /// refused unsigned (BambuSendDiagnosis.cpp l.131).
+/// SkipObjects.hpp `Bambu::Msg`, and `MAX_OBJECTS`.
+const NOT_SENT: &str =
+    "Skipping objects on this Bambu printer works for prints sent from EdgeSlicer.";
+const NO_SKIPS: &str = "This printer's firmware doesn't support skipping objects. Update the printer's firmware and try again.";
+const TOO_MANY: &str = "This plate has more than 64 objects. Bambu printers can only skip objects on plates with up to 64.";
+const MOST_SKIPS: usize = 64;
+/// Its own.
+const UNCLEAR: &str = "Different files of this name were sent to the printer, and it doesn't say which one is printing, so its objects can't be skipped from here.";
+
+/// Only a print that runs or is paused has objects to skip.
+fn is_on(m: &Machine) -> bool {
+    matches!(m.print_status.as_str(), "RUNNING" | "PAUSE")
+}
+
 fn takes_commands(m: &Machine) -> Result<(), String> {
     if m.secured == Some(true) {
         return Err(tr(
@@ -630,8 +688,48 @@ impl Device for Bambu {
                     id: m.job_id.clone(),
                 },
             ),
-            skipping: super::parts::Skipping::Not,
+            skipping: self.skipping(&m),
         })
+    }
+
+    fn parts(&self) -> Result<Parts, Cannot> {
+        let m = (self.machine()).map_err(|error| Cannot::new(409, "offline", error))?;
+        let sent = match self.skippable(&m) {
+            Ok(sent) => Some(sent),
+            Err(cannot) if is_on(&m) => return Err(cannot),
+            Err(_) => None,
+        };
+        let part = |part: &SentPart| Part {
+            id: part.number.to_string(),
+            name: Some(part.name.clone()).filter(|name| !name.is_empty()),
+            center: parts::middle(&part.outline),
+            outline: part.outline.clone(),
+            skipped: m.skipped.contains(&part.number),
+            current: false,
+        };
+        Ok(Parts {
+            source: "bambu",
+            printing: is_on(&m),
+            job: parts::Job {
+                file: format!("{}/{}/{}", m.print, m.job_id, m.subtask),
+                ran: None,
+                at: std::time::Instant::now(),
+            },
+            bed: sent.as_ref().and_then(|sent| sent.bed),
+            all: sent.map_or_else(Vec::new, |sent| sent.parts.iter().map(part).collect()),
+        })
+    }
+
+    /// `command_task_partskip`.
+    fn skip(&self, ids: &[String]) -> Result<(), String> {
+        let m = self.machine()?;
+        takes_commands(&m)?;
+        let numbers: Vec<i64> = (ids.iter())
+            .map(|id| id.parse().map_err(|_| tr("Invalid object.")))
+            .collect::<Result<_, _>>()?;
+        self.publish(json!({ "print": {
+            "command": "skip_objects", "obj_list": numbers, "sequence_id": sequence(),
+        } }))
     }
 
     fn ask(&self, order: &bambu_ams::Order, printer: &str) -> Result<Confirm, String> {
@@ -858,3 +956,7 @@ impl Device for Bambu {
         .map(|_| ())
     }
 }
+
+#[cfg(test)]
+#[path = "bambu_parts_tests.rs"]
+mod parts_tests;

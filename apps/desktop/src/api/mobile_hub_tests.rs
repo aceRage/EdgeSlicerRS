@@ -149,6 +149,94 @@ fn begins(link: &str, path: &str, until: &[u8]) -> Vec<u8> {
     held
 }
 
+/// Tells the hub something as a phone does: the answer.
+fn tells(link: &str, path: &str, form: &str) -> Value {
+    use std::io::{Read, Write};
+    let (host, token) = (link.strip_prefix("http://").unwrap())
+        .split_once('/')
+        .unwrap();
+    let token = token.trim_end_matches('/');
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    write!(
+        stream,
+        "POST /{token}{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+/// A plate this app sent to a Bambu Lab printer: the phone is told its
+/// objects from the file that went there, and the printer is told to leave
+/// one out by its number.
+#[test]
+fn a_phone_skips_an_object_of_a_plate_the_app_sent_to_a_bambu_printer() {
+    use super::super::bambu_lan::tests::{CODE, Probe};
+    use crate::ultranet::mock::{Mock, Setup};
+    let mock = Mock::new(Setup::default());
+    let probe = Probe::new(Some(&mock));
+    probe.add_printer(CODE);
+    probe.connected();
+    let session = &probe.session;
+    let project = probe.sliced_for("Bambu Lab P1S 0.4 nozzle", "Bambu PLA Basic");
+    // Two of it on the plate.
+    let scene = probe.ask("scene", json!({ "project": project }));
+    probe.ask(
+        "scene_edit",
+        json!({ "project": project, "op": "clone", "copies": [scene["placings"][0]["id"]], "arrange": true }),
+    );
+    probe.sliced_again(project);
+    let sent = probe.ask(
+        "bambu_send",
+        json!({ "project": project, "options": { "use_ams": true }, "confirmed": "printer" }),
+    );
+    let end = probe.task_end(sent["task"].as_u64().unwrap_or_else(|| panic!("{sent}")));
+    assert_eq!(end["ok"], true, "{end}");
+    session.share_printers();
+    let state = ask(session, "hub_turn", json!({ "on": true })).unwrap();
+    let link = state["link"].as_str().unwrap();
+    let row = probe.until("the print's objects", || {
+        let summary: Value = serde_json::from_str(&phone(link, "/summary")).unwrap();
+        let row = summary["printers"][0].clone();
+        (row["skip_objects"]["available"] == true).then_some(row)
+    });
+    let (pid, id) = (std::process::id(), row["id"].as_str().unwrap());
+    let objects = format!("/i/{pid}/api/printers/{id}/objects");
+    let list: Value = serde_json::from_str(&phone(link, &objects)).unwrap();
+    assert_eq!(
+        (&list["source"], &list["can_skip"]),
+        (&json!("bambu"), &json!(true))
+    );
+    let all = list["objects"].as_array().unwrap();
+    assert!(all.len() >= 2, "{list}");
+    assert_eq!(row["skip_objects"]["total"], all.len());
+    for object in all {
+        assert!(object["polygon"].as_array().unwrap().len() >= 3, "{object}");
+        assert_eq!(object["skipped"], false);
+    }
+    let number = all[1]["id"].as_str().unwrap();
+    let control = format!("/i/{pid}/api/printers/{id}/control");
+    let form = format!("action=skip_objects&ids={number}&confirm=1");
+    let told = tells(link, &control, &form);
+    assert!(told["job"].is_u64(), "{told}");
+    let command = probe.until("the command", || {
+        (lock(&mock.seen).messages.iter())
+            .find(|message| message["print"]["command"] == "skip_objects")
+            .cloned()
+    });
+    assert_eq!(
+        command["print"]["obj_list"],
+        json!([number.parse::<i64>().unwrap()])
+    );
+    probe.until("the object left out", || {
+        let list: Value = serde_json::from_str(&phone(link, &objects)).unwrap();
+        (list["objects"][1]["skipped"] == true).then_some(())
+    });
+    session.stop_mobile_hub();
+}
+
 /// Through the app's own way to a Bambu Lab printer, with the mock bridge:
 /// its camera's pictures, and never its serial number.
 #[test]
