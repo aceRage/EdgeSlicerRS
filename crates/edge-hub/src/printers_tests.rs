@@ -29,6 +29,7 @@ pub(crate) fn listed(
                 "printhost"
             },
             ip: "127.0.0.1".into(),
+            at: "127.0.0.1".into(),
             serial: String::new(),
         },
         Connection {
@@ -332,6 +333,7 @@ fn a_serial_number_is_in_no_text_of_a_printer() {
         model: "P1S".into(),
         kind: "bambu",
         ip: String::new(),
+        at: String::new(),
         serial: "00M00A000000001".into(),
     };
     for (name, shown) in [
@@ -360,6 +362,7 @@ fn an_endless_text_of_a_printer_is_cut() {
         model: String::new(),
         kind: "printhost",
         ip: String::new(),
+        at: String::new(),
         serial: String::new(),
     }
     .shown();

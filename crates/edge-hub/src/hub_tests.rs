@@ -36,6 +36,7 @@ pub(crate) fn config(folder: &std::path::Path) -> Config {
         announce: false,
         printers: Arc::new(Mocks(Vec::new())),
         control: None,
+        push: None,
     }
 }
 
@@ -752,4 +753,148 @@ fn a_phone_sees_the_picture_of_the_file_a_klipper_printer_is_on() {
         up.get("/summary");
     }
     assert_eq!(asked("/.thumbs/"), 1);
+}
+
+/// From the printer to what the phone reads, and no further once the link
+/// is another one.
+#[test]
+fn a_registered_phone_is_told_of_a_pause_until_the_link_is_replaced() {
+    use crate::push::tests::{SOON, phone, service, taken};
+    let (printer, _) = mock::u1(mock::U1Setup {
+        state: "printing",
+        ..mock::U1Setup::default()
+    });
+    let (address, got) = service(taken);
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(Config {
+        printers: Arc::new(Mocks(vec![listed("u1", "Left", "Snapmaker U1", &printer)])),
+        push: Some(address),
+        ..config(folder.path())
+    })
+    .unwrap();
+    hub.turn(true).unwrap();
+    let token = lock(&hub.0.settings).token.clone();
+    let up = Up {
+        port: hub.0.port().unwrap(),
+        token,
+        hub,
+        _folder: folder,
+    };
+    let pair = up.get("/pair").1;
+    assert_eq!(
+        pair["push"],
+        json!({ "webpush": false, "apns": true, "fcm": true, "unified": false })
+    );
+    let one = phone("fcm", "a-token");
+    let link = format!("/r/{}/push/device", up.token);
+    let json = "Content-Type: application/json\r\n";
+    let body = one.said.to_string();
+    assert_eq!(up.ask("POST", &link, "", &body).0, 415);
+    let from = format!("{json}Origin: http://example.test\r\n");
+    assert_eq!(up.ask("POST", &link, &from, &body).0, 403);
+    assert_eq!(
+        up.ask("POST", "/r/wrongwrongwrong/push/device", json, &body)
+            .0,
+        404
+    );
+    assert_eq!(up.ask("POST", &link, json, "[]").0, 400);
+    assert_eq!(up.ask("POST", &link, json, &" ".repeat(16_385)).0, 413);
+    assert_eq!(up.ask("POST", &link, json, &body).0, 200);
+    let state = up.hub.state();
+    assert_eq!(state["push"]["phones"][0]["key"], state["known"][0]["key"]);
+
+    // Once the printer has been seen printing.
+    let end = std::time::Instant::now() + SOON;
+    while up.get("/summary").1["printers"][0]["state"] != "printing" {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let control = format!(
+        "/r/{}/i/{}/api/printers/u1/control",
+        up.token,
+        std::process::id()
+    );
+    let form = "Content-Type: application/x-www-form-urlencoded\r\n";
+    let (status, _, said) = up.ask("POST", &control, form, "action=pause");
+    assert_eq!(status, 200, "{said}");
+    let read = one.opens(&got.recv_timeout(SOON).unwrap());
+    let event = up.get("/events?since=0").1["events"][0].clone();
+    assert_eq!(event["kind"], "paused");
+    for (pushed, listed) in [
+        ("id", "id"),
+        ("uid", "uid"),
+        ("time", "time"),
+        ("body", "text"),
+    ] {
+        assert_eq!(read[pushed], event[listed], "{pushed}");
+    }
+
+    up.hub.new_link(false).unwrap();
+    assert_eq!(up.hub.state()["push"]["phones"], json!([]));
+    assert_eq!(up.hub.state()["known"].as_array().unwrap().len(), 1);
+}
+
+/// A request is let in, and the link is replaced before it writes.
+#[test]
+fn a_new_link_counts_for_requests_under_way() {
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(Config {
+        push: Some(crate::PUSH_SERVICE.into()),
+        ..config(folder.path())
+    })
+    .unwrap();
+    let inner = &hub.0;
+    let phone = crate::push::tests::phone("fcm", "a-token");
+    let key = phone.said["p256dh"].clone();
+    let known = json!({ "key": key, "label": "x" });
+    let ask = |method: &str, route: &str, body: &Value, link: u64| {
+        let head = format!(
+            "{method} /r/x{route} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json"
+        );
+        let request = http::request(&head, "127.0.0.1");
+        match inner.phone(&request, route, body.to_string().as_bytes(), link) {
+            Reply::Answer(answer) => answer.status,
+            Reply::Stream(_) => panic!("no answer"),
+        }
+    };
+    let lists = || {
+        let state = hub.state();
+        let count = |of: &Value| of.as_array().unwrap().len();
+        (count(&state["known"]), count(&state["push"]["phones"]))
+    };
+    let routes = [("/push/device", &phone.said), ("/known-device", &known)];
+    let number = || lock(&inner.settings).token_version;
+    for (route, body) in routes {
+        let link = number();
+        hub.new_link(true).unwrap();
+        assert_eq!(ask("POST", route, body, link), 404, "{route}");
+        assert_eq!(lists(), (0, 0), "{route}");
+        assert_eq!(ask("POST", route, body, number()), 200, "{route}");
+        // Nor does the old link take anybody out.
+        assert_eq!(ask("DELETE", route, body, link), 404, "{route}");
+        assert_ne!(lists(), (0, 0), "{route}");
+    }
+    hub.new_link(true).unwrap();
+    assert_eq!(lists(), (0, 0));
+}
+
+/// The new link holds from then on also when it cannot be written, and the
+/// person is told that it could not.
+#[test]
+fn a_new_link_that_cannot_be_written_shuts_the_old_one_out_and_says_so() {
+    let up = Up::new();
+    let phone = Phone::new();
+    let settings = || lock(&up.hub.0.settings);
+    settings().known.remember(&phone.key, None, now());
+    let file = up._folder.path().join("settings.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    assert!(up.hub.new_link(true).is_err());
+    assert_eq!(up.get("/pair").0, 404);
+    assert!(settings().known.all().is_empty());
+    settings().known.remember(&phone.key, None, now());
+    assert!(up.hub.forget(Some(&phone.key)).is_err());
+    assert!(settings().known.all().is_empty());
+    assert!(up.hub.turn(false).is_err());
+    assert_eq!(up.hub.0.port(), None);
 }

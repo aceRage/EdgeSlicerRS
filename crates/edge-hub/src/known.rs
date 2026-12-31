@@ -65,7 +65,11 @@ pub fn unb64url(text: &str) -> Option<Vec<u8>> {
 }
 
 /// What a phone's key and the hub's give together, handed to `then`.
-fn agree<R>(own: EphemeralPrivateKey, other: &[u8], then: impl FnOnce(&[u8]) -> R) -> Option<R> {
+pub fn agree<R>(
+    own: EphemeralPrivateKey,
+    other: &[u8],
+    then: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
     agree_ephemeral(own, &UnparsedPublicKey::new(&ECDH_P256, other), then).ok()
 }
 

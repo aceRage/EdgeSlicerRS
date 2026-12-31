@@ -108,6 +108,7 @@ impl Printers for Printing {
                 model: (*model).into(),
                 kind: "bambu",
                 ip: String::new(),
+                at: String::new(),
                 serial: String::new(),
             })
             .collect()

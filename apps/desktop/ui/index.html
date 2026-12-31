@@ -1504,6 +1504,9 @@
     </div>
     <label class="check"><input type="checkbox" id="hub-lan"> Phones on this network may ask to be paired; you are asked here</label>
     <label class="check"><input type="checkbox" id="hub-known"> Phones paired before may come back by themselves after a new link</label>
+    <label class="check"><input type="checkbox" id="hub-push"> Notify the phones of what happens on the printers</label>
+    <p class="quiet">Each notification is locked here for the one phone it is for. EdgeSlicer's push service passes it on and cannot read it.</p>
+    <p id="hub-push-said" class="quiet" hidden></p>
     <h3>Paired phones</h3>
     <ul id="hub-phones"></ul>
     <p class="quiet">All phones use the same link. A phone you forget still gets in with it: make a new link as well to shut it out.</p>

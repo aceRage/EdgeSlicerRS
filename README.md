@@ -413,7 +413,9 @@ The H.264 of a camera (Bambu Lab X1, H2, P2, X2D) goes to the phones as the prin
 
 The link opened in a browser, and the Stream tab of the phone apps, show all cameras on one page.
 
-Not there yet: slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, and skipping objects. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
+The phones are notified when a print starts, pauses, runs out of filament, fails or ends, also when they are away from home. A phone registers for it by itself once its app may show notifications. Each notification is encrypted on this computer for the one phone it is for (RFC 8291), signed with the hub's own key and handed to EdgeSlicer's push service, which passes it on to Apple or Google; none of them can read it. They see the phone's push token, the size, when it was sent, how urgent it is and an id that does not tell the printer. Nothing is sent before a phone has registered; "Notify the phones of what happens on the printers" in the dialog, or `edge-hub notify off`, turns it off. A new link ends the notifications of every phone until it is paired again. If two hubs on one computer watch the same printer, the first that has something to tell does so. With the C++ application that holds for Bambu Lab printers alone: it knows a Snapmaker by its serial number, which this hub does not, so both would tell of the same U1. While the push service does not answer, up to 32 notifications wait in memory, each for half an hour at most.
+
+Not there yet: slicing and reprinting from the phone, the live progress of a print on the phone's lock screen, reaching the hub from outside your network, and skipping objects. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
 
 ## Status
 

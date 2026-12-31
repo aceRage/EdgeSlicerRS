@@ -31,6 +31,8 @@ pub struct Seen {
     pub job: String,
     /// What the printer says of itself.
     pub message: String,
+    /// It is paused since a filament ran out.
+    pub ran_out: bool,
 }
 
 /// What each printer was doing when it was last asked.
@@ -92,6 +94,12 @@ impl Watch {
                 "info",
                 format!("{name} started printing"),
                 format!("{name} started a print{of}."),
+            ),
+            "paused" if now.ran_out => say(
+                "runout",
+                "warning",
+                format!("{name} ran out of filament"),
+                format!("{name} paused because it ran out of filament{of}."),
             ),
             "paused" => {
                 let why = match now.message.as_str() {
@@ -180,6 +188,11 @@ impl Events {
         self.last
     }
 
+    /// The one stored last, whole.
+    pub fn newest(&self) -> Option<&Value> {
+        self.all.back()
+    }
+
     /// Stores an event of [`Watch::look`] under the next number. False when
     /// it says again what was just said.
     pub fn add(&mut self, mut event: Value, instance: &str, now: i64) -> bool {
@@ -232,6 +245,7 @@ mod tests {
             state: state.into(),
             job: "cube.gcode".into(),
             message: String::new(),
+            ran_out: false,
         }
     }
 
@@ -262,6 +276,21 @@ mod tests {
         assert_eq!(kinds(&["paused", "idle"]), ["cancelled"]);
         assert_eq!(kinds(&["printing", "error"]), ["failed"]);
         assert_eq!(kinds(&["idle", "error"]), ["error"]);
+        let mut watch = Watch::default();
+        watch.look(seen("printing"));
+        let out = Seen {
+            ran_out: true,
+            ..seen("paused")
+        };
+        let out = watch.look(out).unwrap();
+        assert_eq!(
+            (&out["kind"], &out["severity"], &out["title"]),
+            (
+                &json!("runout"),
+                &json!("warning"),
+                &json!("Left ran out of filament")
+            )
+        );
         // Seen first as it is: nothing happened that is known of.
         assert!(kinds(&["finished"]).is_empty());
         assert!(kinds(&["finished", "idle"]).is_empty());

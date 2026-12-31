@@ -18,10 +18,12 @@ mod mp4;
 mod net;
 mod pairing;
 pub mod printers;
+mod push;
 pub mod qr;
 mod server;
 mod settings;
 mod video;
 
 pub use hub::{Config, Hub, secret};
+pub use push::ADDRESS as PUSH_SERVICE;
 pub use server::{Ports, Reach};
