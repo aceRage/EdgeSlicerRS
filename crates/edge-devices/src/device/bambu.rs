@@ -725,7 +725,7 @@ impl Device for Bambu {
         let m = self.machine()?;
         takes_commands(&m)?;
         let numbers: Vec<i64> = (ids.iter())
-            .map(|id| id.parse().map_err(|_| tr("Invalid object.")))
+            .map(|id| id.parse().map_err(|_| "no such object".to_owned()))
             .collect::<Result<_, _>>()?;
         self.publish(json!({ "print": {
             "command": "skip_objects", "obj_list": numbers, "sequence_id": sequence(),
