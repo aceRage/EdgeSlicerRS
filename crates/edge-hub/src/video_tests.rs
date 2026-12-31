@@ -384,3 +384,32 @@ fn the_player_page_holds_nothing_and_needs_no_link() {
     );
     assert_eq!(up.ask("POST", "/stream.html", "", "").0, 404);
 }
+
+/// The names the phone apps go by in their Stream tab (`PageScript.swift`,
+/// and `PageScript.kt` beside it).
+#[test]
+fn the_page_with_the_cameras_is_the_apps_stream_tab() {
+    let (up, _) = up(&[]);
+    let (status, head, body) = up.ask("GET", &format!("/r/{}/", up.token), "", "");
+    assert_eq!(status, 200);
+    assert!(head.contains("frame-ancestors 'none'") && head.contains("no-referrer"));
+    assert!(!head.to_lowercase().contains("set-cookie"));
+    for name in [
+        "id=\"tabs\"",
+        "class=\"tab\" type=\"button\" data-view=\"streams\"",
+        "data-view=\"prepare\"",
+        "id=\"topbar\"",
+        "class=\"tbrow\"",
+        "id=\"chips\"",
+        "className = 'chip'",
+        "window.__edgeActive = ",
+        "'snorca_remote_view'",
+    ] {
+        assert!(body.contains(name), "{name}");
+    }
+    // The link is not written into it, and nothing comes from elsewhere.
+    assert!(!body.contains(&up.token) && !body.contains("{{name}}"));
+    assert!(!body.contains("http://") && !body.contains("https://"));
+    // A name from outside is text, never markup.
+    assert!(!body.contains("innerHTML"));
+}
