@@ -16,10 +16,13 @@ const MobileHub = (() => {
     lan: $('hub-lan'),
     known: $('hub-known'),
     phones: $('hub-phones'),
+    remote: $('hub-remote'),
+    remoteSaid: $('hub-remote-said'),
   };
   let timer = null;
   let shown = null;
   let asked = '';
+  let looking = null;
 
   const act = (name, args = {}) => attempt(async () => draw(await call(name, args)));
 
@@ -39,11 +42,36 @@ const MobileHub = (() => {
     parts.lan.checked = state.lan_pairing;
     parts.known.checked = state.reconnect_known;
     parts.known.disabled = !state.lan_pairing;
+    drawRemote(state.open, state.remote);
     parts.phones.replaceChildren(...(state.known.length ? state.known.map((phone) => {
       const forget = el('button', { type: 'button', textContent: t('Forget') });
       forget.addEventListener('click', () => act('hub_forget', { key: phone.key }));
       return el('li', {}, el('span', { textContent: phone.label || t('A phone') }), forget);
     }) : [el('li', { className: 'quiet', textContent: t('None yet.') })]));
+  }
+
+  // Tailscale takes a while over it, the first time half a minute.
+  function drawRemote(open, remote) {
+    clearTimeout(looking);
+    const waits = remote.state === 'looking';
+    parts.remote.checked = remote.on || (waits && parts.remote.checked);
+    parts.remote.disabled = waits || !(open || remote.on);
+    const said = waits
+      ? t('Asking Tailscale...')
+      : remote.message || t('Off: phones reach the hub on your network alone. Turned on, your phone needs Tailscale too, signed in to the same account. It is never open to the internet.');
+    parts.remoteSaid.replaceChildren(said);
+    parts.remoteSaid.className = waits || ['off', 'serving'].includes(remote.state) ? 'quiet' : 'error';
+    if (remote.action) {
+      const link = el('a', { href: remote.action.page, textContent: t(remote.action.words) });
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        if (tauri) attempt(() => tauri.core.invoke('hand_off', { page: link.href }));
+      });
+      parts.remoteSaid.append(' ', link);
+    }
+    if (waits && dialog.open) {
+      looking = setTimeout(() => act('hub_state'), 1000);
+    }
   }
 
   // A phone asks: the same six figures are on it and here.
@@ -81,6 +109,7 @@ const MobileHub = (() => {
     if (shown) parts.on.checked = shown.on;
     watch();
   });
+  parts.remote.addEventListener('change', () => act('hub_remote', { on: parts.remote.checked }));
   parts.lan.addEventListener('change', () => act('hub_set', { lan_pairing: parts.lan.checked }));
   parts.known.addEventListener('change', () => act('hub_set', { reconnect_known: parts.known.checked }));
   $('hub-copy').addEventListener('click', () => attempt(() => navigator.clipboard.writeText(parts.link.value)));
@@ -90,8 +119,11 @@ const MobileHub = (() => {
   });
 
   async function show() {
-    draw(await call('hub_state'));
-    await modal(dialog);
+    const state = await call('hub_state');
+    const closed = modal(dialog);
+    // Looked at again, and Tailscale asked, only where it is turned on.
+    draw(state.remote.on ? await call('hub_remote') : state);
+    await closed;
   }
 
   return { show, watch };

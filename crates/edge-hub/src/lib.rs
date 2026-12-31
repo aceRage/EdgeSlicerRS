@@ -19,6 +19,7 @@ mod net;
 mod pairing;
 pub mod printers;
 pub mod qr;
+mod remote;
 mod server;
 mod settings;
 mod video;

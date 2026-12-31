@@ -36,6 +36,7 @@ pub(crate) fn config(folder: &std::path::Path) -> Config {
         announce: false,
         printers: Arc::new(Mocks(Vec::new())),
         control: None,
+        tailscale: None,
     }
 }
 
@@ -45,13 +46,17 @@ impl Up {
     }
 
     pub(crate) fn with(printers: impl Printers, control: Option<String>) -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        let hub = Hub::open(Config {
-            printers: Arc::new(printers),
-            control,
-            ..config(folder.path())
+        Self::of(|config| {
+            config.printers = Arc::new(printers);
+            config.control = control;
         })
-        .unwrap();
+    }
+
+    pub(crate) fn of(change: impl FnOnce(&mut Config)) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = config(folder.path());
+        change(&mut config);
+        let hub = Hub::open(config).unwrap();
         hub.turn(true).unwrap();
         let port = hub.0.port().unwrap();
         let token = lock(&hub.0.settings).token.clone();

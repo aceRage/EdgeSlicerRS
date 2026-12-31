@@ -60,6 +60,41 @@ fn a_session_without_a_folder_has_no_mobile_hub() {
     assert!(ask(&session, "hub_turn", json!({ "on": true })).is_err());
 }
 
+/// Remote access is off, wants the hub open first, and says what is missing
+/// (a test never finds the person's own Tailscale).
+#[test]
+fn remote_access_is_off_and_says_what_it_needs() {
+    let folder = tempfile::tempdir().unwrap();
+    let session = Session::with_settings(None, Some(folder.path().to_owned()));
+    let state = ask(&session, "hub_state", json!({})).unwrap();
+    assert_eq!(
+        (&state["remote"]["on"], &state["remote"]["state"]),
+        (&json!(false), &json!("off"))
+    );
+    assert!(ask(&session, "hub_remote", json!({ "on": true })).is_err());
+    ask(&session, "hub_turn", json!({ "on": true })).unwrap();
+    let mut state = ask(&session, "hub_remote", json!({ "on": true })).unwrap();
+    for _ in 0..200 {
+        if state["remote"]["state"] != "looking" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        state = ask(&session, "hub_state", json!({})).unwrap();
+    }
+    let remote = &state["remote"];
+    assert_eq!(
+        (&remote["on"], &remote["state"]),
+        (&json!(false), &json!("not_installed")),
+        "{remote}"
+    );
+    let page = remote["action"]["page"].as_str().unwrap();
+    assert!(
+        page.starts_with("https://tailscale.com/download/"),
+        "{page}"
+    );
+    session.stop_mobile_hub();
+}
+
 /// Asks the hub as a phone does.
 fn phone(link: &str, path: &str) -> String {
     use std::io::{Read, Write};

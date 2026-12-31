@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, IsTerminal, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use edge_devices::hosts::kept::{self, Device, Kept};
@@ -29,6 +29,9 @@ The EdgeSlicer Mobile Hub: phones on your network see and control your printers.
   edge-hub status          What it is doing, and who asks to be paired
   edge-hub allow CODE      Lets the phone in that shows CODE
   edge-hub deny            Turns the phone away that asks
+  edge-hub remote [on|off]
+      Whether your phone reaches the hub from anywhere, through your own
+      Tailscale on this computer and the phone. Off until turned on.
   edge-hub add --name NAME --address ADDRESS [--type TYPE] [--model MODEL] [--key]
       Adds a printer. TYPE: octoprint (also Klipper; the default),
       elegoolink, prusalink. --key: its key or password, asked for.
@@ -106,6 +109,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
             )
         }
         "deny" => decide(&folder, None),
+        "remote" => {
+            let on = match rest.first().map(String::as_str) {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                Some(other) if !other.starts_with("--") => {
+                    return Err(format!("remote on, or remote off; not {other}"));
+                }
+                _ => None,
+            };
+            remote(&folder, on)
+        }
         "add" => add(&folder, &options),
         "list" => {
             for (_, device) in Kept::open(Some(folder)).all() {
@@ -152,6 +166,7 @@ pub fn open(folder: &Path, ports: Ports, reach: Reach, announce: bool) -> Result
         announce,
         printers: std::sync::Arc::new(Own::new(folder)),
         control: Some(secret.clone()),
+        tailscale: None,
     })?;
     // To run it is to turn it on.
     hub.turn(true)?;
@@ -302,6 +317,37 @@ fn status(state: &Value) -> Result<(), String> {
             asking["code"].as_str().unwrap_or_default(),
             asking["code"].as_str().unwrap_or_default(),
         );
+    }
+    Ok(())
+}
+
+/// Turns remote access on or off, and says how it stands.
+fn remote(folder: &Path, on: Option<bool>) -> Result<(), String> {
+    let mut state = match on {
+        Some(on) => ask(folder, "remote", &json!({ "on": on }))?,
+        None => ask(folder, "state", &json!({}))?,
+    };
+    // The first time Tailscale fetches a certificate as well.
+    let until = Instant::now() + Duration::from_secs(180);
+    while state["remote"]["state"] == "looking" && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(500));
+        state = ask(folder, "state", &json!({}))?;
+    }
+    let state = &state["remote"];
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    match state["state"].as_str() {
+        Some("off") => println!("Remote access is off. {}", text(&state["message"])),
+        Some("serving") => {
+            println!("{}\n", text(&state["message"]));
+            println!("A paired phone learns the address the next time it sees the hub at home.");
+            println!("For a phone that is not paired: {}", text(&state["link"]));
+        }
+        _ => {
+            let page = text(&state["action"]["page"]);
+            return Err(format!("{} {page}", text(&state["message"]))
+                .trim()
+                .to_owned());
+        }
     }
     Ok(())
 }

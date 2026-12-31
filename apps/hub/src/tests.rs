@@ -27,6 +27,17 @@ fn the_commands_reach_the_hub_that_runs() {
     assert_ne!(state["link"], json!(link));
     assert!(ask(folder, "decide", &json!({ "id": "x", "allow": true })).is_err());
     assert!(ask(folder, "nothing", &json!({})).is_err());
+    // Remote access is off; a test finds no Tailscale, and says so.
+    assert_eq!(state["remote"]["state"], "off");
+    let remote = |word: &str| {
+        let folder = folder.display().to_string();
+        crate::commands::run(&["remote", word, "--folder", &folder].map(str::to_owned))
+    };
+    remote("off").unwrap();
+    assert!(remote("on").unwrap_err().contains("Install it on both"));
+    assert!(remote("maybe").is_err());
+    let state = ask(folder, "state", &json!({})).unwrap();
+    assert_eq!(state["remote"]["on"], false);
     drop(hub);
     assert!(
         ask(folder, "state", &json!({}))

@@ -8,7 +8,7 @@
 
 use std::{
     io::{ErrorKind, Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{IpAddr, SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
 
@@ -22,7 +22,7 @@ pub const HEAD_TIME: Duration = Duration::from_secs(10);
 const SEND_TIME: Duration = Duration::from_secs(20);
 
 /// A request read, without its body.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Request {
     pub method: String,
     /// Before the `?`, as it was sent (still percent-encoded).
@@ -51,6 +51,14 @@ pub enum Refusal {
 impl Request {
     /// The one header of that name (in lower case). Two of the same are
     /// refused when the head is read, where that matters.
+    /// The same, of whoever sent it on to this computer.
+    pub fn of(&self, from: IpAddr) -> Self {
+        Self {
+            from: SocketAddr::new(from, 0),
+            ..self.clone()
+        }
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         (self.headers.iter())
             .find(|(n, _)| n == name)

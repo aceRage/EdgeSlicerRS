@@ -415,7 +415,9 @@ The link opened in a browser, and the Stream tab of the phone apps, show all cam
 
 *Skip objects* on the phone leaves out objects of the print that runs, on a Snapmaker U1 and any other Klipper printer with `[exclude_object]`, when the file was sliced with object labels. It cannot be undone, so the hub reads the printer again before each one and refuses an object that is not in this print, the last one left, and a choice made while another print was running; afterwards it asks the printer whether it did it. On a Bambu Lab printer it works for plates this app sent there in the last week: such a printer knows its objects by numbers alone, so the app keeps their names and outlines from the file it sent.
 
-Not there yet: slicing and reprinting from the phone, push notifications, and reaching the hub from outside your network. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
+*Remote access* lets your phone reach the hub from anywhere, through your own [Tailscale](https://tailscale.com) on this computer and on the phone, signed in to the same account. It is off until you turn it on, in the Mobile Hub window or with `edge-hub remote on`, and until then Tailscale is not even asked. The hub is published with `tailscale serve`, which only the devices in your own network there can reach; Tailscale Funnel, which opens an address to the internet, is never used, and where it is on for this computer the hub is not published. Such a phone needs the link like any other, and only devices of the account this computer is signed in with are let in. On Linux your user needs to be allowed to do this once: `sudo tailscale set --operator=$USER` (for the service, `--operator=edge-hub`).
+
+Not there yet: slicing and reprinting from the phone, and push notifications. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
 
 ## Status
 

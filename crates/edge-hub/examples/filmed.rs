@@ -151,6 +151,7 @@ fn main() {
             file: Arc::new(pictures(&file)),
         }),
         control: None,
+        tailscale: None,
     })
     .expect("a hub");
     hub.turn(true).expect("its door");

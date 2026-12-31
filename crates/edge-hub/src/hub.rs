@@ -21,6 +21,7 @@ use crate::{
     net, pairing,
     pairing::{Created, Requests, State},
     printers::{Board, Hide, Printers, skip},
+    remote::{Entry, Remote},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
 };
@@ -58,6 +59,8 @@ pub struct Config {
     /// What opens `/hub/...` to a program of the same person on this
     /// computer ([`secret`]); none, and there is no such door.
     pub control: Option<String>,
+    /// Tailscale's program, for one that is not in its usual place.
+    pub tailscale: Option<PathBuf>,
 }
 
 /// A secret for [`Config::control`].
@@ -83,6 +86,7 @@ struct Inner {
     wrong: Mutex<Wrong>,
     door: Mutex<Door>,
     events: Arc<Mutex<Events>>,
+    remote: Remote,
 }
 
 /// One hub. It closes when this is dropped.
@@ -112,6 +116,7 @@ impl Hub {
         let on = settings.phone;
         let hub = Self(Arc::new(Inner {
             host: net::host_name(),
+            remote: Remote::open(&config.folder, config.tailscale.take()),
             config,
             settings: Mutex::new(settings),
             requests: Mutex::default(),
@@ -146,6 +151,8 @@ impl Hub {
                 door.board = Some(Arc::new(inner.board()?));
                 door.trouble.clear();
                 inner.announce(&mut door);
+                drop(door);
+                inner.settle();
                 Ok(())
             }
             Err(error) => {
@@ -169,7 +176,14 @@ impl Hub {
         }
         *lock(&self.0.door) = Door::default();
         lock(&self.0.requests).drop_all();
+        self.0.settle();
         Ok(())
+    }
+
+    /// Remote access on or off; none looks once more at what is missing.
+    /// It takes Tailscale a while: [`Hub::state`] tells how it went.
+    pub fn remote(&self, on: Option<bool>) -> Result<(), String> {
+        self.0.turn_remote(on)
     }
 
     /// "New link": every phone paired by the one before is out. `forget`
@@ -252,6 +266,50 @@ impl Drop for Hub {
 }
 
 impl Inner {
+    /// What is published follows what is open, on a thread of its own.
+    fn settle(self: &Arc<Self>) {
+        if !self.remote.is_on() {
+            return;
+        }
+        self.remote.looks();
+        let inner = self.clone();
+        std::thread::spawn(move || inner.remote.settle(|| inner.port()));
+    }
+
+    fn turn_remote(self: &Arc<Self>, on: Option<bool>) -> Result<(), String> {
+        let Some(on) = on else {
+            self.settle();
+            return Ok(());
+        };
+        if on && self.port().is_none() {
+            return Err("Let phones connect first.".into());
+        }
+        self.remote.looks();
+        let inner = self.clone();
+        std::thread::spawn(move || {
+            if let Err(why) = inner.remote.turn(on, inner.port()) {
+                inner.remote.failed(why);
+            }
+        });
+        Ok(())
+    }
+
+    /// Remote access, for the person at this computer.
+    fn remote_state(&self) -> Value {
+        let standing = self.remote.standing();
+        let link = self.remote.link(&lock(&self.settings).token);
+        let action = standing
+            .action
+            .map(|(words, page)| json!({ "words": words, "page": page }));
+        json!({
+            "on": self.remote.is_on(),
+            "state": standing.state.word(),
+            "message": standing.message,
+            "action": action,
+            "link": Some(link).filter(|link| !link.is_empty()),
+        })
+    }
+
     /// "New link": every phone paired by the one before is out. `forget`
     /// also the ones that could come back by themselves, first.
     fn new_link(&self, forget: bool, asked_by: Option<SocketAddr>) -> Result<(), String> {
@@ -280,6 +338,7 @@ impl Inner {
     fn state(&self) -> Value {
         let inner = self;
         let links = inner.links();
+        let remote = inner.remote_state();
         let pending = lock(&inner.requests).pending(now());
         let door = lock(&inner.door);
         let settings = lock(&inner.settings);
@@ -295,6 +354,7 @@ impl Inner {
             "link": links.first(),
             "links": links,
             "link_number": settings.token_version,
+            "remote": remote,
             "lan_pairing": settings.lan_pairing,
             "reconnect_known": settings.reconnect_known,
             "known": settings.known.all().iter().map(known).collect::<Vec<_>>(),
@@ -381,7 +441,7 @@ impl Inner {
             "host": self.host,
             "version": self.config.version,
             "hub_instance": settings.instance,
-            "urls": { "lan": link, "remote": "", "relay": "" },
+            "urls": { "lan": link, "remote": self.remote.link(&settings.token), "relay": "" },
         })
     }
 
@@ -405,7 +465,7 @@ impl Inner {
     fn summary(&self) -> Value {
         let mut out = self.who();
         out["lan_url"] = out["urls"]["lan"].clone();
-        out["remote_url"] = json!("");
+        out["remote_url"] = out["urls"]["remote"].clone();
         out["last_id"] = json!(lock(&self.events).last());
         out["printers"] = json!(self.rows());
         out
@@ -425,6 +485,7 @@ impl Inner {
         let link = self.links().into_iter().next().unwrap_or_default();
         let cameras = self.printers().map(|board| board.cameras());
         let token = lock(&self.settings).token.clone();
+        let remote = self.remote.link(&token);
         let hosts: Vec<Value> = (cameras.into_iter().flatten())
             .map(|(id, alias, kind)| {
                 let stream = match kind == VIDEO {
@@ -446,7 +507,7 @@ impl Inner {
             "quality_mjpeg": false,
             "mosaic": false,
             "lan_url": link,
-            "remote_url": "",
+            "remote_url": remote,
             "relay_url": "",
             "ips": self.ips(),
             "printers": self.rows(),
@@ -582,7 +643,7 @@ impl Inner {
     }
 
     /// `/hub/...`: for the commands of `apps/hub` on this computer.
-    fn control(&self, request: &Request, what: &str, body: &[u8]) -> Answer {
+    fn control(self: &Arc<Self>, request: &Request, what: &str, body: &[u8]) -> Answer {
         let known = match (&self.config.control, request.header("x-hub-secret")) {
             (Some(own), Some(said)) => pairing::same(own, said),
             _ => false,
@@ -598,6 +659,10 @@ impl Inner {
         let done = match what {
             "state" => Ok(()),
             "new_link" => self.new_link(said["forget"] == true, Some(request.from)),
+            "remote" => match said["on"].as_bool() {
+                Some(on) => self.turn_remote(Some(on)),
+                None => Err("on or off?".into()),
+            },
             "decide" => {
                 let id = said["id"].as_str().unwrap_or_default();
                 match self.decide(id, said["allow"] == true) {
@@ -845,7 +910,7 @@ impl Inner {
         }
     }
 
-    fn answer(&self, request: &Request, body: &[u8]) -> Reply {
+    fn answer(self: &Arc<Self>, request: &Request, body: &[u8]) -> Reply {
         if let Some(rest) = request.path.strip_prefix("/discover/v1/") {
             // No link is asked for here, so a page elsewhere must not get
             // here under a name of its own (DNS rebinding).
@@ -860,6 +925,14 @@ impl Inner {
         if let Some(what) = request.path.strip_prefix("/hub/") {
             return self.control(request, what, body).into();
         }
+        // What was sent on to this computer is let in as the person's own
+        // Tailscale lets it, and is then the phone's, not this computer's.
+        let theirs = match self.remote.enter(request) {
+            Entry::Own => None,
+            Entry::Theirs(from) => Some(request.of(from)),
+            Entry::Refused(why) => return Answer::text(403, why).into(),
+        };
+        let request = theirs.as_ref().unwrap_or(request);
         let get = matches!(request.method.as_str(), "GET" | "HEAD");
         if get && request.path == SOCKET {
             return self.video(request);
