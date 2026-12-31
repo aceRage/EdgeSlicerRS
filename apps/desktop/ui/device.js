@@ -995,6 +995,19 @@ async function slotProfiles(at, wanted) {
   return answer;
 }
 
+// "New Flow Dynamic Calibration": a factor measured with a slot's filament,
+// kept on the printer. Its name once it was sent, or null.
+async function newProfile(at, on, filament) {
+  // `get_default_name`: a generic filament's is to be the brand's.
+  $('profile-name').value = filament.name.replace(/^Generic/, 'Brand').slice(0, 40);
+  $('profile-for').textContent = filament.name;
+  $('profile-k').value = '';
+  if (!await modal($('profile-dialog'))) return null;
+  const name = $('profile-name').value.trim();
+  const sent = await deviceCommand({ action: 'keep_profile', ...at, filament: filament.id, name, k: MaxFlow.typed($('profile-k')) }, { on });
+  return sent ? name : null;
+}
+
 // "AMS Materials Setting": the filaments made for the printer, a colour;
 // the nozzle temperatures are the preset's, shown as in the reference.
 async function editSlot(slot) {
@@ -1040,11 +1053,14 @@ async function editSlot(slot) {
     own.replaceChildren(new Option(t('Default'), '-1'), ...fitting.map((one) => new Option(one.name, String(one.index))));
     own.value = fitting.some((one) => one.index === results.chosen) ? String(results.chosen) : '-1';
     own.disabled = false;
+    $('slot-profile-new').disabled = !select.value;
     factor();
   };
   own.onchange = factor;
   $('slot-profile-row').hidden = !held.profiles;
+  $('slot-profile-more').hidden = !held.profiles;
   note.hidden = !held.profiles;
+  $('slot-profile-new').disabled = true;
   own.disabled = true;
   own.replaceChildren();
   note.textContent = t('Asking the printer for its profiles...');
@@ -1064,6 +1080,18 @@ async function editSlot(slot) {
   const shown = modal($('slot-dialog'));
   let open = true;
   shown.finally(() => { open = false; });
+  $('slot-profile-new').onclick = () => attempt(async () => {
+    const id = select.value;
+    const name = await newProfile(at, on, held.filaments.find((one) => one.id === id) || { id, name: held.type });
+    if (!name || !open) return;
+    const found = await slotProfiles({ ...on, ...at }, () => open);
+    if (!found) return;
+    results = found;
+    profiles();
+    // Chosen for the slot, which "Confirm" then sends.
+    const made = found.profiles.find((one) => one.filament === id && one.name === name);
+    if (made && select.value === id) { own.value = String(made.index); factor(); }
+  });
   if (held.profiles) {
     slotProfiles({ ...on, ...at }, () => open).then((found) => {
       if (!open) return;
@@ -1130,8 +1158,8 @@ async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) 
   // The printer shown when the button was pressed, to the end.
   if (!confirmed) {
     const asked = await call('device_command', { ...on, ...args });
-    if (!asked.confirm) return;
-    if (!await confirmBox(asked.confirm.title, asked.confirm.lines.join('\n\n'), asked.confirm.ok, t('Cancel'))) return;
+    if (!asked.confirm) return false;
+    if (!await confirmBox(asked.confirm.title, asked.confirm.lines.join('\n\n'), asked.confirm.ok, t('Cancel'))) return false;
   }
   deviceState.busy = true;
   try {
@@ -1141,6 +1169,7 @@ async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) 
     deviceState.busy = false;
     watchDevice(false);
   }
+  return true;
 }
 
 $('dv-pause').addEventListener('click', () => attempt(() => deviceCommand({ action: deviceState.reading && deviceState.reading.state === 'paused' ? 'resume' : 'pause' })));

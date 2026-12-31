@@ -517,6 +517,26 @@ impl Mock {
                             }));
                         }
                     }
+                    // A result to keep: one of its name and filament gives way.
+                    if sent["print"]["command"] == "extrusion_cali_set" {
+                        let mut setup = lock(&self.setup);
+                        if let Some(Value::Array(kept)) = &mut setup.profiles {
+                            for one in sent["print"]["filaments"].as_array().into_iter().flatten() {
+                                let same = |own: &Value| {
+                                    own["name"] == one["name"]
+                                        && own["filament_id"] == one["filament_id"]
+                                };
+                                kept.retain(|own| !same(own));
+                                let next = (kept.iter())
+                                    .filter_map(|own| own["cali_idx"].as_i64())
+                                    .max()
+                                    .map_or(0, |last| last + 1);
+                                let mut one = one.clone();
+                                one["cali_idx"] = json!(next);
+                                kept.push(one);
+                            }
+                        }
+                    }
                     if sent["print"]["command"] == "extrusion_cali_sel" {
                         self.say(sent["print"].clone());
                     }

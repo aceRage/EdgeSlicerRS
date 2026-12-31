@@ -758,11 +758,24 @@
     <div id="slot-colors" class="dv-swatches"></div>
     <p id="slot-range" class="quiet"></p>
     <label class="fill-row" id="slot-profile-row" hidden><span>PA Profile</span><select id="slot-profile"></select></label>
-    <p id="slot-profile-note" class="quiet" hidden></p>
+    <div class="row" id="slot-profile-more" hidden><p id="slot-profile-note" class="quiet"></p><button type="button" id="slot-profile-new" disabled>New</button></div>
     <div class="row end">
       <button type="button" id="slot-reset" class="aside">Reset</button>
       <button type="submit" id="slot-ok" class="primary">Confirm</button>
       <button type="button" id="slot-cancel">Close</button>
+    </div>
+  </form>
+</dialog>
+<!-- "New Flow Dynamic Calibration" (CaliHistoryDialog.cpp): a result kept on a Bambu Lab printer, from its slot. -->
+<dialog id="profile-dialog" aria-labelledby="profile-title">
+  <form method="dialog" id="profile-form">
+    <h2 id="profile-title">New Flow Dynamic Calibration</h2>
+    <p id="profile-for" class="quiet"></p>
+    <label class="fill-row"><span>Name</span><input id="profile-name" type="text" maxlength="40" autocomplete="off" spellcheck="false"></label>
+    <label class="fill-row"><span>Factor K</span><input id="profile-k" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+    <div class="row end">
+      <button type="submit" id="profile-ok" value="ok" class="primary">Save</button>
+      <button type="submit" value="cancel" formnovalidate>Cancel</button>
     </div>
   </form>
 </dialog>

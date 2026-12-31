@@ -293,6 +293,7 @@ impl Session {
                 Some(own) => own?,
                 None => Command::Bambu(self.slot_holds(args)?),
             },
+            Some("keep_profile") => Command::Bambu(self.slot_keeps(args)?),
             _ => device::command_of(args)?,
         };
         let found = self.found(args)?.ok_or_else(|| tr(device::NOT_HERE))?;

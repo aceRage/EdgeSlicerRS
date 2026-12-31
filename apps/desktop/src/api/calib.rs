@@ -40,7 +40,7 @@ pub(super) fn view(mode: CalibMode) -> Option<&'static str> {
 
 /// The Flow rate menu's tests, which have no dialog: the menu item makes
 /// the test straight away (MainFrame.cpp, `calib_flowrate`).
-fn flow_test(args: &Value) -> Option<FlowTest> {
+pub(super) fn flow_test(args: &Value) -> Option<FlowTest> {
     match args.get("test").and_then(Value::as_str)? {
         "flow_pass1" => Some(FlowTest::Pass1),
         "flow_pass2" => Some(FlowTest::Pass2),

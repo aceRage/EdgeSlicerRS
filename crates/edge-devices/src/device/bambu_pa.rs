@@ -10,11 +10,15 @@
 //!   reference sends none.
 //! - Nothing is sent of it while the printer has not answered: the slot
 //!   keeps the profile it has.
+//! - A new result is kept with the extruder and the nozzle of the slot it
+//!   is made from. The reference's "New Flow Dynamic Calibration" names
+//!   extruder -1 and leaves the nozzle's flow to chance.
 
 use serde_json::{Value, json};
 
 use super::bambu_ams::{external, tray};
 use crate::ultranet::{client::sequence, machine::Machine, pa_profiles::Profile};
+use crate::words::{fill, tr};
 
 /// "Default": the printer goes by the filament alone.
 pub const DEFAULT: i64 = -1;
@@ -27,6 +31,63 @@ pub struct Choice {
     pub name: String,
     /// The filament's id ("GFA00").
     pub filament: String,
+}
+
+/// A result to keep on the printer ("New Flow Dynamic Calibration",
+/// CaliHistoryDialog.cpp; "Factor K" and "Name" of the wizard's save page).
+#[derive(Clone, Debug, PartialEq)]
+pub struct New {
+    pub name: String,
+    pub k: f64,
+    /// The filament's id ("GFA00") and its preset's own ("GFSA00_02").
+    pub filament: String,
+    pub setting_id: String,
+}
+
+/// CalibUtils.cpp `MIN_PA_K_VALUE`, `MAX_PA_K_VALUE`.
+const FACTORS: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+
+/// How many a P1 or an A1 holds for a nozzle (`MAX_PA_HISTORY_RESULTS_NUMS`).
+pub const MOST: usize = 16;
+
+impl New {
+    /// Why it cannot be kept (`CalibUtils::validate_input_name`,
+    /// `validate_input_k_value`).
+    pub fn wrong(&self) -> Option<String> {
+        if self.name.chars().count() > 40 {
+            return Some(tr("The name cannot exceed 40 characters."));
+        }
+        if self.name.trim().is_empty() {
+            return Some(tr("The name cannot be empty."));
+        }
+        if !FACTORS.contains(&self.k) {
+            let [least, most] = [FACTORS.start(), FACTORS.end()].map(|own| format!("{own:.1}"));
+            let said = tr("Please input a valid value (K in %.1f~%.1f)");
+            return Some(fill(&said, &[&least, &most]));
+        }
+        (self.filament.is_empty()).then(|| tr("The filament must be selected."))
+    }
+}
+
+/// `command_set_pa_calibration` of one result measured by hand, for the
+/// nozzle a slot feeds; `generate_nozzle_id` writes the nozzle.
+pub fn keep(m: &Machine, unit: i64, new: &New) -> Value {
+    let size = written(m, unit);
+    let flow = match m.nozzle_on(side(m, unit)).map(|nozzle| nozzle.flow) {
+        None | Some('S') => 'S',
+        Some(_) => 'H',
+    };
+    json!({ "print": {
+        "command": "extrusion_cali_set", "sequence_id": sequence(),
+        "nozzle_diameter": size,
+        "filaments": [{
+            "tray_id": -1, "ams_id": 0, "slot_id": 0,
+            "extruder_id": side(m, unit), "nozzle_id": format!("H{flow}00-{size}"),
+            "nozzle_diameter": size,
+            "filament_id": new.filament, "setting_id": new.setting_id, "name": new.name,
+            "k_value": format!("{:.6}", new.k), "n_coef": "0.0",
+        }],
+    } })
 }
 
 /// Whether the printer keeps such results, and takes a question about them

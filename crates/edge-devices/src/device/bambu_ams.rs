@@ -84,6 +84,13 @@ pub enum Order {
         slot: i64,
         choice: Choice,
     },
+    /// A flow dynamics result to keep on the printer, for the nozzle a slot
+    /// feeds. No slot goes by it yet.
+    Keep {
+        unit: i64,
+        slot: i64,
+        new: bambu_pa::New,
+    },
     /// "AMS Dryness Control".
     Dry(super::bambu_drying::Dry),
     /// A switch of "AMS Settings" or "Print Options".
@@ -412,6 +419,42 @@ pub fn order(m: &Machine, order: &Order, printer: &str) -> Result<(Confirm, Valu
             (
                 confirm("AMS Materials Setting", vec![line, named(choice)], false),
                 bambu_pa::select(m, *unit, *slot, choice),
+            )
+        }
+        Order::Keep { unit, slot, new } => {
+            refuse(new.wrong())?;
+            if !bambu_pa::has(m) {
+                return Err(tr("The printer keeps no flow dynamics results."));
+            }
+            refuse(cannot_edit(m, *unit, *slot))?;
+            let listed = bambu_pa::listed(m, *unit);
+            let mut lines = vec![fill(
+                &tr("Save %s with factor K %s for the %s mm nozzle on %s?"),
+                &[
+                    &new.name,
+                    &format!("{:.3}", new.k),
+                    &bambu_pa::diameter(m, *unit).unwrap_or(0.4),
+                    &printer,
+                ],
+            )];
+            if (listed.iter()).any(|own| own.name == new.name && own.filament == new.filament) {
+                lines.push(fill(
+                    &tr(
+                        "There is already a historical calibration result with the same name: %s. Only one of the results with the same name is saved. Are you sure you want to override the historical result?",
+                    ),
+                    &[&new.name],
+                ));
+            } else if listed.len() >= bambu_pa::MOST {
+                lines.push(fill(
+                    &tr(
+                        "The printer has %s results for this nozzle already. A P1 or A1 holds no more and would not save this one.",
+                    ),
+                    &[&listed.len()],
+                ));
+            }
+            (
+                confirm("New Flow Dynamic Calibration", lines, false),
+                bambu_pa::keep(m, *unit, new),
             )
         }
         Order::Withdraw => {

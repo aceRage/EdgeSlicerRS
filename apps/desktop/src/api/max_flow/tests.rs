@@ -6,7 +6,7 @@ const TABLE: &str = "filament_adaptive_flow_table";
 
 /// A session that keeps its settings and presets in `dir`, with the
 /// Snapmaker U1 chosen.
-fn session(dir: &Path) -> Arc<Session> {
+pub(super) fn session(dir: &Path) -> Arc<Session> {
     let session = Arc::new(Session::with_settings(None, Some(dir.to_owned())));
     let profiles =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
@@ -24,13 +24,13 @@ fn session(dir: &Path) -> Arc<Session> {
     session
 }
 
-fn ask(session: &Arc<Session>, name: &str, args: Value) -> Value {
+pub(super) fn ask(session: &Arc<Session>, name: &str, args: Value) -> Value {
     session
         .call(name, &args)
         .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
 }
 
-fn refused(session: &Arc<Session>, name: &str, args: Value) -> String {
+pub(super) fn refused(session: &Arc<Session>, name: &str, args: Value) -> String {
     session
         .call(name, &args)
         .expect_err(&format!("{name} {args} was not refused"))
@@ -42,7 +42,7 @@ fn typed(start: f64, end: f64, layer_height: Value) -> Value {
 }
 
 /// The shown project's first filament, and what is set over it.
-fn filament(session: &Arc<Session>) -> (String, Value) {
+pub(super) fn filament(session: &Arc<Session>) -> (String, Value) {
     let choices = &ask(session, "project", json!({}))["choices"];
     (
         choices["filaments"][0].as_str().unwrap().to_owned(),
@@ -51,7 +51,7 @@ fn filament(session: &Arc<Session>) -> (String, Value) {
 }
 
 /// A value of the person's filament preset, as its file has it.
-fn kept(dir: &Path, name: &str, key: &str) -> Value {
+pub(super) fn kept(dir: &Path, name: &str, key: &str) -> Value {
     let file = dir.join(format!("user/default/filament/{name}.json"));
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
     serde_json::from_str::<Value>(&text).unwrap()[key].clone()

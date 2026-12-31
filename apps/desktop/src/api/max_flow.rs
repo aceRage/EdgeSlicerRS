@@ -121,6 +121,15 @@ pub(super) struct Undo {
     over: Vec<(u32, usize, BTreeMap<String, String>)>,
 }
 
+/// What a project has set over a filament of its own, by the project and the
+/// filament's place, before and with a result in it.
+type Over = (
+    u32,
+    usize,
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+);
+
 /// A flow with its unit, as the dialog writes it.
 fn flow_text(flow: f64) -> String {
     format!("{} mm³/s", short(flow, 1))
@@ -558,18 +567,49 @@ impl Session {
         if !max_flow::save_row(&mut full, flow, test, found.saved, most) {
             return Err(not_saved(&target.name));
         }
-        let vendor = choices.vendor.as_deref().ok_or("choose a printer first")?;
-        let machine = choices.machine.as_deref().ok_or("choose a printer first")?;
-        let shelf = self.shelf(vendor)?;
         let row = |settings: &mut Settings| {
             max_flow::save_row(settings, Flow::Standard, test, found.saved, most);
         };
+        let only = target.stock.then_some(id);
+        let over = self.max_flow_over(&target.name, only, flow, &max_flow::WRITES, row)?;
+        let wanted = args.get("name").and_then(Value::as_str).unwrap_or_default();
+        let (name, undone) = self.keep_result(id, &choices, &target, &full, wanted, over)?;
+        let said = if found.at_least {
+            tr("Saved to %1%: at least %2% at %3% mm layers")
+        } else {
+            tr("Saved to %1%: %2% at %3% mm layers")
+        };
+        let project = self.project_shown(args)?;
+        Ok(json!({
+            "text": fill(&said, &[&name, &flow_text(found.saved), &short(test.layer_height, 3)]),
+            "filament": name,
+            "undo": undone,
+            "project": project,
+        }))
+    }
+
+    /// Writes a calibration's result into a filament preset
+    /// (`MaxFlowResultDialog::save`, CalibrationWizard.cpp `save_preset`):
+    /// `full` is the preset with it in. One of the person's is written where
+    /// it is, with what the open projects have set over it (`over`), which
+    /// "Undo" puts back; of a stock one a new preset is made over it under
+    /// `name`, which takes its place in the project. The name of the preset
+    /// it is in, and whether it can be undone.
+    fn keep_result(
+        &self,
+        id: u32,
+        choices: &Choices,
+        target: &Target,
+        full: &Settings,
+        name: &str,
+        over: Vec<Over>,
+    ) -> Result<(String, bool), String> {
+        let vendor = choices.vendor.as_deref().ok_or("choose a printer first")?;
+        let machine = choices.machine.as_deref().ok_or("choose a printer first")?;
+        let shelf = self.shelf(vendor)?;
+        let mut undo = None;
         let name = if target.stock {
-            let name = args
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim();
+            let name = name.trim();
             let (level, message) = self.check_name_in(
                 &shelf,
                 Book::Filament,
@@ -583,19 +623,13 @@ impl Session {
                 return Err(message.unwrap_or_default());
             }
             let parent = Some(target.name.clone());
-            let mut own = self.own_over(&shelf, Book::Filament, &full, parent.as_deref())?;
-            self.for_its_printer(&mut own, &full, machine);
+            let mut own = self.own_over(&shelf, Book::Filament, full, parent.as_deref())?;
+            self.for_its_printer(&mut own, full, machine);
             self.max_flow_users(name, self.to_save(&shelf, Kind::Filament, own, parent))
                 .map_err(|error| format!("{}\n{error}", tr("create new preset failed.")))?;
             name.to_owned()
         } else {
-            target.name.clone()
-        };
-
-        let over = self.max_flow_over(&target.name, (target.stock).then_some(id), flow, row)?;
-        let mut undo = None;
-        if !target.stock {
-            let own = self.max_flow_write(&shelf, id, &choices, &target.name, &full)?;
+            let own = self.max_flow_write(&shelf, id, choices, &target.name, full)?;
             undo = Some(Undo {
                 name: target.name.clone(),
                 inside: own.1.then_some(id),
@@ -605,7 +639,8 @@ impl Session {
                     .map(|(id, slot, before, _)| (*id, *slot, before.clone()))
                     .collect(),
             });
-        }
+            target.name.clone()
+        };
         let mut state = lock(&self.state);
         for (project, slot, _, after) in over {
             if let Some(at) = state.index_of(project)
@@ -627,18 +662,12 @@ impl Session {
         state.forget_filament(&name);
         let undone = undo.is_some();
         state.max_flow_undo = undo;
-        let said = if found.at_least {
-            tr("Saved to %1%: at least %2% at %3% mm layers")
-        } else {
-            tr("Saved to %1%: %2% at %3% mm layers")
-        };
-        let project = state.projects[state.target(args)?].detail();
-        Ok(json!({
-            "text": fill(&said, &[&name, &flow_text(found.saved), &short(test.layer_height, 3)]),
-            "filament": name,
-            "undo": undone,
-            "project": project,
-        }))
+        Ok((name, undone))
+    }
+
+    fn project_shown(&self, args: &Value) -> Result<Value, String> {
+        let state = lock(&self.state);
+        Ok(state.projects[state.target(args)?].detail())
     }
 
     /// `max_flow_undo`: what the last save into a preset changed, put back
@@ -742,7 +771,7 @@ impl Session {
     }
 
     /// What the open projects have set over a filament preset, before and
-    /// with the row in it (`update_user_preset` changes the preset as it is
+    /// with the result in it, of the settings it `writes` (`update_user_preset` changes the preset as it is
     /// edited too): only in what is set, and only where the filament prints
     /// at the test's flow. `only` is the project where it can be the one.
     ///
@@ -751,28 +780,22 @@ impl Session {
     /// the max volumetric speed out of its way that limit is left out too.
     /// The reference puts the row into the test as well, which then prints
     /// no faster than the result it was saved with when it is sliced again.
-    #[allow(clippy::type_complexity)]
     fn max_flow_over(
         &self,
         name: &str,
         only: Option<u32>,
         flow: Flow,
+        writes: &[&str],
         row: impl Fn(&mut Settings),
-    ) -> Result<
-        Vec<(
-            u32,
-            usize,
-            BTreeMap<String, String>,
-            BTreeMap<String, String>,
-        )>,
-        String,
-    > {
+    ) -> Result<Vec<Over>, String> {
         let projects: Vec<_> = {
             let state = lock(&self.state);
             (state.projects.iter())
                 .filter(|project| only.is_none_or(|only| project.id == only))
                 .map(|project| {
-                    let test = project.calibration.is_some();
+                    // Its own flow is that test's alone: another result is
+                    // for the next test made of it.
+                    let test = project.calibration.is_some() && writes.contains(&max_flow::MOST);
                     (
                         project.id,
                         test,
@@ -788,7 +811,7 @@ impl Session {
                 .filter(|(slot, over)| {
                     (choices.filaments.get(*slot).or(choices.filaments.last()))
                         .is_some_and(|own| own == name)
-                        && max_flow::WRITES.iter().any(|key| over.contains_key(*key))
+                        && writes.iter().any(|key| over.contains_key(*key))
                 })
                 .map(|(slot, _)| slot)
                 .collect();
@@ -823,10 +846,7 @@ impl Session {
                     continue;
                 }
                 let mut one = Settings::default();
-                for key in max_flow::WRITES
-                    .into_iter()
-                    .chain(["volumetric_speed_coefficients"])
-                {
+                for key in (writes.iter().copied()).chain(["volumetric_speed_coefficients"]) {
                     if let Some(value) = entry(key) {
                         one.insert(key, edge_config::Value::Many(vec![value]));
                     }
@@ -839,7 +859,7 @@ impl Session {
                 let before = choices.filament_over[slot].clone();
                 let mut after = before.clone();
                 for (key, value) in &mut after {
-                    if max_flow::WRITES.contains(&key.as_str())
+                    if writes.contains(&key.as_str())
                         && let Some(now) = one.texts(key).and_then(<[String]>::first)
                     {
                         value.clone_from(now);
@@ -852,5 +872,6 @@ impl Session {
     }
 }
 
+mod calibrated;
 #[cfg(test)]
 mod tests;

@@ -1672,6 +1672,8 @@ impl Session {
             "max_flow_result" => self.max_flow_result(args),
             "max_flow_save" => self.max_flow_save(args),
             "max_flow_undo" => self.max_flow_undo(args),
+            "calibrated" => self.calibrated(args),
+            "calibrated_save" => self.calibrated_save(args),
             "calib_printer" => self.calib_printer(),
             "calib_stringing" => self.calib_stringing(args),
             "project_open" => {
