@@ -47,6 +47,7 @@ pub(super) mod items;
 pub(super) mod kept;
 mod needs;
 mod nozzle_page;
+pub(super) mod nozzle_table;
 mod own_needs;
 pub(crate) mod plate_vase;
 mod printer_rules;

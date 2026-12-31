@@ -573,10 +573,8 @@ pub(super) fn value_in<'a>(settings: &'a Settings, key: &str) -> Option<&'a Sett
         .or_else(|| edge_config::reference_defaults().get(key))
 }
 
-/// What a nozzle is called on the selector (Tab.cpp
-/// `nozzle_switch_labels`): its side on a Bambu printer with two, else
-/// T1, T2, ..; with its size where they differ.
-pub(super) fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> String {
+/// Which side a nozzle is on, on a Bambu printer with two.
+pub(super) fn nozzle_side(settled: &Settings, nozzle: usize, count: usize) -> Option<String> {
     let sided = count == 2
         && (settled.texts("extruder_variant_list")).is_some_and(|lists| {
             let names: BTreeSet<&str> = (lists.iter())
@@ -585,11 +583,17 @@ pub(super) fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> S
                 .collect();
             names.len() > 1
         });
-    let name = match (sided, nozzle) {
-        (true, 0) => super::tr("Left"),
-        (true, _) => super::tr("Right"),
-        _ => format!("T{}", nozzle + 1),
-    };
+    sided.then(|| match nozzle {
+        0 => super::tr("Left"),
+        _ => super::tr("Right"),
+    })
+}
+
+/// What a nozzle is called on the selector (Tab.cpp
+/// `nozzle_switch_labels`): its side on a Bambu printer with two, else
+/// T1, T2, ..; with its size where they differ.
+pub(super) fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> String {
+    let name = nozzle_side(settled, nozzle, count).unwrap_or_else(|| format!("T{}", nozzle + 1));
     let sizes: Vec<f64> = (settled.texts("nozzle_diameter").unwrap_or_default().iter())
         .filter_map(|size| size.trim().parse().ok())
         .collect();

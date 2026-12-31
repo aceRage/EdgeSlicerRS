@@ -4396,17 +4396,21 @@ Groups that hold only a widget of the reference's own have no options and
 are left out: "Nozzle rack (experimental)" on an extruder's, and the
 "Nozzles in this project" line ("Extruder settings…") of an extruder's
 "Size"; so are the price, machine-rate and makeup notes. "Values per nozzle
-(experimental)" on the filament's first page is there with its option as
-text (`filament_nozzle_variants`: "0.6: nozzle_temperature=230 | T2: …", as
-its tooltip says). Over the pages stand two
+(experimental)" on the filament's first page says what is set for which
+nozzles and what of it is not used (Tab.cpp `update_nozzle_values_note`), and
+"Values per nozzle table…" opens the reference's table of them
+(FilamentNozzleValuesDialog.cpp; `nozzle-table.js`,
+`settings/nozzle_table.rs`): a line for each value with its tool, nozzle size
+and flow, checked as it is typed, OK off while a line has something wrong.
+**differs**: a setting that is a choice or a switch is picked from a list, and
+those with one text for every nozzle (G-code, notes, curves) are not offered.
+Over the pages stand two
 switches, the flow ("Both", "Standard flow", "High flow"; where the preset or
 the text has values by flow) and "Nozzle size" ("All", 0.2, 0.4, 0.6, 0.8, the
 printer's and those of the text): with one picked the pages show what such a
 nozzle prints with, what is typed is written to that text for it alone, what
 is one for all nozzles is greyed, and a dot marks a choice with values of its
-own (`settings/for_nozzles.rs`). **not yet**: the reference's table of them
-(FilamentNozzleValuesDialog.cpp), and picking one tool (`T2:`), which the text
-still takes.
+own (`settings/for_nozzles.rs`); a value for one tool is set in the table.
 
 ### Where they are in the page
 
