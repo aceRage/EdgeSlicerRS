@@ -36,6 +36,7 @@ pub(crate) fn config(folder: &std::path::Path) -> Config {
         announce: false,
         printers: Arc::new(Mocks(Vec::new())),
         control: None,
+        push: None,
     }
 }
 
@@ -752,4 +753,83 @@ fn a_phone_sees_the_picture_of_the_file_a_klipper_printer_is_on() {
         up.get("/summary");
     }
     assert_eq!(asked("/.thumbs/"), 1);
+}
+
+/// From the printer to what the phone reads, and no further once the link
+/// is another one.
+#[test]
+fn a_registered_phone_is_told_of_a_pause_until_the_link_is_replaced() {
+    use crate::push::tests::{SOON, phone, service, taken};
+    let (printer, _) = mock::u1(mock::U1Setup {
+        state: "printing",
+        ..mock::U1Setup::default()
+    });
+    let (address, got) = service(taken);
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(Config {
+        printers: Arc::new(Mocks(vec![listed("u1", "Left", "Snapmaker U1", &printer)])),
+        push: Some(address),
+        ..config(folder.path())
+    })
+    .unwrap();
+    hub.turn(true).unwrap();
+    let token = lock(&hub.0.settings).token.clone();
+    let up = Up {
+        port: hub.0.port().unwrap(),
+        token,
+        hub,
+        _folder: folder,
+    };
+    let pair = up.get("/pair").1;
+    assert_eq!(
+        pair["push"],
+        json!({ "webpush": false, "apns": true, "fcm": true, "unified": false })
+    );
+    let one = phone("fcm", "a-token");
+    let link = format!("/r/{}/push/device", up.token);
+    let json = "Content-Type: application/json\r\n";
+    let body = one.said.to_string();
+    assert_eq!(up.ask("POST", &link, "", &body).0, 415);
+    let from = format!("{json}Origin: http://example.test\r\n");
+    assert_eq!(up.ask("POST", &link, &from, &body).0, 403);
+    assert_eq!(
+        up.ask("POST", "/r/wrongwrongwrong/push/device", json, &body)
+            .0,
+        404
+    );
+    assert_eq!(up.ask("POST", &link, json, "[]").0, 400);
+    assert_eq!(up.ask("POST", &link, json, &" ".repeat(16_385)).0, 413);
+    assert_eq!(up.ask("POST", &link, json, &body).0, 200);
+    let state = up.hub.state();
+    assert_eq!(state["push"]["phones"][0]["key"], state["known"][0]["key"]);
+
+    // Once the printer has been seen printing.
+    let end = std::time::Instant::now() + SOON;
+    while up.get("/summary").1["printers"][0]["state"] != "printing" {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let control = format!(
+        "/r/{}/i/{}/api/printers/u1/control",
+        up.token,
+        std::process::id()
+    );
+    let form = "Content-Type: application/x-www-form-urlencoded\r\n";
+    let (status, _, said) = up.ask("POST", &control, form, "action=pause");
+    assert_eq!(status, 200, "{said}");
+    let read = one.opens(&got.recv_timeout(SOON).unwrap());
+    let event = up.get("/events?since=0").1["events"][0].clone();
+    assert_eq!(event["kind"], "paused");
+    for (pushed, listed) in [
+        ("id", "id"),
+        ("uid", "uid"),
+        ("time", "time"),
+        ("body", "text"),
+    ] {
+        assert_eq!(read[pushed], event[listed], "{pushed}");
+    }
+
+    up.hub.new_link(false).unwrap();
+    assert_eq!(up.hub.state()["push"]["phones"], json!([]));
+    assert_eq!(up.hub.state()["known"].as_array().unwrap().len(), 1);
 }

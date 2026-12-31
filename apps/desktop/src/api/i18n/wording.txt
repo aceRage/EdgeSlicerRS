@@ -650,5 +650,11 @@ Deny
 The code to scan with the phone
 The link for a phone
 The phone is not waiting any more. Ask again on the phone.
+Notify the phones of what happens on the printers
+Each notification is locked here for the one phone it is for. EdgeSlicer's push service passes it on and cannot read it.
+Notifications do not get through: %s
+Another hub on this computer notifies of some of these printers already.
+Last notification: %s
+Gets notifications
 %1% prints with "%2%" now, not with these values.
 There are no values for %1% mm nozzles here: they print with those for %2% mm. Link the nozzle sizes and edit by nozzle size again to add them.

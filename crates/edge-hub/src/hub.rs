@@ -20,7 +20,8 @@ use crate::{
     known::{CHALLENGE_MS, Challenges},
     net, pairing,
     pairing::{Created, Requests, State},
-    printers::{Board, Hide, Printers},
+    printers::{Board, Hide, Listed, Printers},
+    push::{self, Identity, Push},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
 };
@@ -31,7 +32,7 @@ const SMALL: usize = 4 * 1024;
 /// What this hub can do, as the apps look for it (`pair_features`). What a
 /// later stage brings is left out, so that an app shows what it shows with
 /// a hub from before it.
-const FEATURES: [&str; 7] = [
+const FEATURES: [&str; 9] = [
     "events",
     "control",
     "summary",
@@ -39,6 +40,8 @@ const FEATURES: [&str; 7] = [
     "hubid",
     "lan_discovery",
     "known_device",
+    "apppush",
+    "push_levels",
 ];
 
 /// How long a phone waits for printers that have not been asked lately.
@@ -57,6 +60,9 @@ pub struct Config {
     /// What opens `/hub/...` to a program of the same person on this
     /// computer ([`secret`]); none, and there is no such door.
     pub control: Option<String>,
+    /// The push service notifications go through ([`crate::PUSH_SERVICE`]);
+    /// none, and phones are not notified.
+    pub push: Option<String>,
 }
 
 /// A secret for [`Config::control`].
@@ -82,6 +88,7 @@ struct Inner {
     wrong: Mutex<Wrong>,
     door: Mutex<Door>,
     events: Arc<Mutex<Events>>,
+    push: Arc<Push>,
 }
 
 /// One hub. It closes when this is dropped.
@@ -104,11 +111,27 @@ impl Hub {
         if test_mode::enabled() {
             (config.ports, config.reach) = (Ports::Any, Reach::Here);
             config.announce = false;
+            // Nor does it notify anybody, but through a pretend service.
+            config.push = std::env::var("EDGE_PUSH_URL").ok();
         }
         let settings = Settings::open(&config.folder)?;
         (config.printers).hide(Hide::new(&settings.ids));
         let events = Events::open(config.folder.join("events.json"));
         let on = settings.phone;
+        let own = test_mode::enabled() || cfg!(test);
+        let notes = Push::open(
+            config.folder.join("push.json"),
+            match own {
+                true => config.folder.join("claims"),
+                false => Push::claims(),
+            },
+            config.push.as_deref(),
+            settings.pair().map(|pair| Identity {
+                hubid: settings.hubid.clone(),
+                public_key: settings.public_key.clone(),
+                pair,
+            }),
+        )?;
         let hub = Self(Arc::new(Inner {
             host: net::host_name(),
             config,
@@ -117,6 +140,7 @@ impl Hub {
             challenges: Mutex::default(),
             wrong: Mutex::default(),
             events: Arc::new(Mutex::new(events)),
+            push: Arc::new(notes),
             door: Mutex::default(),
         }));
         if on {
@@ -168,6 +192,8 @@ impl Hub {
         }
         *lock(&self.0.door) = Door::default();
         lock(&self.0.requests).drop_all();
+        // The printers are not watched now: another hub may tell of them.
+        self.0.push.hush();
         Ok(())
     }
 
@@ -193,7 +219,16 @@ impl Hub {
             }
             None => settings.known.forget_all(),
         }
-        settings.save()
+        settings.save()?;
+        drop(settings);
+        // Nor is it told any more what happens here.
+        self.0.push.forget(key);
+        Ok(())
+    }
+
+    /// "Notifications on the phones" on or off.
+    pub fn notify(&self, on: bool) -> Result<(), String> {
+        self.0.push.turn(on)
     }
 
     /// Whether phones may ask to be paired, whether known ones come back by
@@ -262,6 +297,8 @@ impl Inner {
             settings.new_link()?;
         }
         lock(&self.requests).drop_all();
+        // Whoever had the old link is told nothing more either.
+        self.push.forget(None);
         if let Some(listening) = &lock(&self.door).listening {
             listening.cut_all(asked_by);
         }
@@ -279,6 +316,7 @@ impl Inner {
     fn state(&self) -> Value {
         let inner = self;
         let links = inner.links();
+        let push = inner.push.state();
         let pending = lock(&inner.requests).pending(now());
         let door = lock(&inner.door);
         let settings = lock(&inner.settings);
@@ -296,6 +334,7 @@ impl Inner {
             "link_number": settings.token_version,
             "lan_pairing": settings.lan_pairing,
             "reconnect_known": settings.reconnect_known,
+            "push": push,
             "known": settings.known.all().iter().map(known).collect::<Vec<_>>(),
             "asking": pending.map(|p| json!({
                 "id": p.id, "device": p.device, "ip": p.ip, "code": p.code, "expires_in": p.expires_in,
@@ -305,10 +344,23 @@ impl Inner {
 
     /// The printers are watched while the door is open.
     fn board(&self) -> Result<Board, String> {
-        let events = self.events.clone();
+        let (events, push) = (self.events.clone(), self.push.clone());
+        let printers = self.config.printers.clone();
         let instance = lock(&self.settings).instance.clone();
         Board::start(self.config.printers.clone(), move |event| {
-            lock(&events).add(event, &instance, now());
+            let mut events = lock(&events);
+            if !events.add(event, &instance, now()) {
+                return;
+            }
+            let Some(event) = events.newest().cloned() else {
+                return;
+            };
+            drop(events);
+            push.event(&event, || {
+                let list = printers.list();
+                let of = list.iter().find(|p| event["printer"]["id"] == p.id);
+                of.map(Listed::claim).unwrap_or_default()
+            });
         })
     }
 
@@ -393,8 +445,9 @@ impl Inner {
         out["token_version"] = json!(settings.token_version);
         drop(settings);
         out["ips"] = json!(self.ips());
-        // No way to push yet: an app registers for none.
-        out["push"] = json!({ "webpush": false, "apns": false, "fcm": false, "unified": false });
+        // One service carries both kinds of phones.
+        let push = self.push.works();
+        out["push"] = json!({ "webpush": false, "apns": push, "fcm": push, "unified": false });
         out["features"] = json!(FEATURES);
         out["capabilities"] = json!(FEATURES);
         out
@@ -586,6 +639,7 @@ impl Inner {
         let said = object(body).unwrap_or_default();
         let done = match what {
             "state" => Ok(()),
+            "notify" => self.push.turn(said["on"] == true),
             "new_link" => self.new_link(said["forget"] == true, Some(request.from)),
             "decide" => {
                 let id = said["id"].as_str().unwrap_or_default();
@@ -629,6 +683,17 @@ impl Inner {
             "/known-device" if matches!(request.method.as_str(), "POST" | "DELETE") => {
                 self.known_device(request, body).into()
             }
+            "/push/device" if matches!(request.method.as_str(), "POST" | "DELETE") => {
+                self.push_device(request, body).into()
+            }
+            "/push/test" if request.method == "POST" => match object(body) {
+                _ if !request.is_json() => not_json().into(),
+                Some(said) => {
+                    let (status, answer) = self.push.test(&said);
+                    Answer::json(status, &answer).into()
+                }
+                None => Answer::error(400, "the body must be a JSON object").into(),
+            },
             _ => {
                 if let Some(window) = rest.strip_prefix("/i/") {
                     return self.window(request, window, body).into();
@@ -655,10 +720,61 @@ impl Inner {
         Answer::cameras(&include_str!("page.html").replacen("{{name}}", &name, 1))
     }
 
+    /// A phone that wants to be told what happens, or does not any more
+    /// (`AppPush::register_device`, `forget_device`).
+    fn push_device(&self, request: &Request, body: &[u8]) -> Answer {
+        if !request.is_json() {
+            return not_json();
+        }
+        let said = object(body);
+        if request.method == "DELETE" {
+            // It leaves: nor does it come back by itself.
+            if let Some(key) = said.and_then(|said| self.push.unregister(&said)) {
+                let mut settings = lock(&self.settings);
+                if settings.known.forget(&key) && settings.save().is_err() {
+                    return Answer::error(500, "the hub could not write its settings");
+                }
+            }
+            return Answer::json(200, &json!({ "ok": true }));
+        }
+        let Some(said) = said else {
+            return Answer::error(400, "the body must be a JSON object");
+        };
+        let (status, answer, registered) = self.push.register(&said);
+        if let Some(registered) = registered {
+            // The same key brings the phone back after a new link.
+            if let Some(before) = registered.before {
+                lock(&self.settings).known.forget(&before);
+            }
+            if self
+                .remember(&registered.key, Some(&registered.label))
+                .is_err()
+            {
+                return Answer::error(500, "the hub could not write its settings");
+            }
+        }
+        Answer::json(status, &answer)
+    }
+
+    /// Keeps the key a phone comes back with; its name as it is kept.
+    fn remember(&self, key: &str, label: Option<&str>) -> Result<String, String> {
+        let mut settings = lock(&self.settings);
+        let now = now();
+        let before = settings.known.find(key).cloned();
+        let label = settings.known.remember(key, label, now);
+        // Every start of the app says it again: only what is new, or a day
+        // old, is written.
+        let same = before.is_some_and(|b| b.label == label && now - b.seen < 24 * 60 * 60 * 1000);
+        if !same {
+            settings.save()?;
+        }
+        Ok(label)
+    }
+
     /// The key a phone comes back with (section 4.5 of the document).
     fn known_device(&self, request: &Request, body: &[u8]) -> Answer {
         if !request.is_json() {
-            return Answer::error(415, "Content-Type must be application/json");
+            return not_json();
         }
         let Some(said) = object(body) else {
             return Answer::error(400, "bad_json");
@@ -670,22 +786,16 @@ impl Inner {
         if !crate::known::is_key(key) {
             return Answer::error(400, "bad_key");
         }
-        let mut settings = lock(&self.settings);
         if request.method == "DELETE" {
+            let mut settings = lock(&self.settings);
             if settings.known.forget(key) && settings.save().is_err() {
                 return Answer::error(500, "the hub could not write its settings");
             }
             return Answer::json(200, &json!({ "ok": true }));
         }
-        let (now, label) = (now(), said["label"].as_str());
-        let before = settings.known.find(key).cloned();
-        let label = settings.known.remember(key, label, now);
-        // Every start of the app says it again: only what is new, or a day
-        // old, is written.
-        let same = before.is_some_and(|b| b.label == label && now - b.seen < 24 * 60 * 60 * 1000);
-        if !same && settings.save().is_err() {
+        let Ok(label) = self.remember(key, said["label"].as_str()) else {
             return Answer::error(500, "the hub could not write its settings");
-        }
+        };
         Answer::json(200, &json!({ "ok": true, "known": true, "label": label }))
     }
 
@@ -973,6 +1083,10 @@ fn object(body: &[u8]) -> Option<Value> {
     serde_json::from_slice(body).ok().filter(Value::is_object)
 }
 
+fn not_json() -> Answer {
+    Answer::error(415, "Content-Type must be application/json")
+}
+
 fn escaped(text: &str) -> String {
     (text.replace('&', "&amp;").replace('<', "&lt;")).replace('>', "&gt;")
 }
@@ -1006,8 +1120,11 @@ fn replaced() -> String {
 struct Route(Weak<Inner>);
 
 impl Serve for Route {
-    fn body_limit(&self, _: &Request) -> usize {
-        SMALL
+    fn body_limit(&self, request: &Request) -> usize {
+        match request.path.ends_with("/push/device") {
+            true => push::BODY,
+            false => SMALL,
+        }
     }
 
     fn knows(&self, request: &Request) -> bool {

@@ -61,7 +61,7 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
     }
@@ -193,6 +193,11 @@ impl Settings {
         self.old_tokens.truncate(OLD_LINKS);
         self.token_version += 1;
         self.save()
+    }
+
+    /// Its key pair, for what is signed as this hub.
+    pub fn pair(&self) -> Option<Ed25519KeyPair> {
+        Ed25519KeyPair::from_pkcs8(&self.key).ok()
     }
 
     /// The name it goes by (RemoteHub.cpp `hub_name`).

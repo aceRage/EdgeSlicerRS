@@ -25,6 +25,13 @@ fn the_commands_reach_the_hub_that_runs() {
     let link = state["link"].as_str().unwrap().to_owned();
     let state = ask(folder, "new_link", &json!({ "forget": true })).unwrap();
     assert_ne!(state["link"], json!(link));
+    // A test's hub has no push service to reach.
+    assert_eq!(
+        (&state["push"]["on"], &state["push"]["available"]),
+        (&json!(true), &json!(false))
+    );
+    let state = ask(folder, "notify", &json!({ "on": false })).unwrap();
+    assert_eq!(state["push"]["on"], false);
     assert!(ask(folder, "decide", &json!({ "id": "x", "allow": true })).is_err());
     assert!(ask(folder, "nothing", &json!({})).is_err());
     drop(hub);

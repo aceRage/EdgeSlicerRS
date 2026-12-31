@@ -235,6 +235,12 @@ impl Reading {
     pub fn heater(&self, id: &str) -> Option<&Heater> {
         self.heaters.iter().find(|heater| heater.id == id)
     }
+
+    /// Whether it is paused since a filament ran out: only a Bambu printer
+    /// says so of a pause, as its stage 6.
+    pub fn ran_out(&self) -> bool {
+        self.state == "paused" && Some(&self.said) == bambu::stage(6).as_ref()
+    }
 }
 
 /// What a printer is told.

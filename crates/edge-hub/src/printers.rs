@@ -43,6 +43,9 @@ pub struct Listed {
     pub kind: &'static str,
     /// Its address on the network, without a login; empty when not known.
     pub ip: String,
+    /// The same with its port, to tell it from another one there; never
+    /// told a phone.
+    pub at: String,
     /// Its serial number, so that no text of it tells a phone; empty when
     /// not known.
     pub serial: String,
@@ -119,7 +122,18 @@ impl Listed {
                 "printhost"
             },
             ip: ip.to_owned(),
+            at: host.to_owned(),
             serial: String::new(),
+        }
+    }
+
+    /// The machine's name between the hubs of this computer
+    /// (`crate::push`): a Bambu printer's is the C++ hub's too.
+    pub(crate) fn claim(&self) -> String {
+        match (self.kind, self.serial.as_str(), self.at.as_str()) {
+            ("bambu", serial, _) if !serial.is_empty() => crate::push::shared(serial),
+            (_, _, "") => String::new(),
+            (_, _, at) => crate::push::by_address(at),
         }
     }
 
@@ -672,6 +686,7 @@ fn ask(inner: &Inner, id: &str) {
                 state: reading.state.clone(),
                 job: reading.file.clone(),
                 message: reading.message.clone(),
+                ran_out: reading.ran_out(),
             });
             known.caps = Some(caps);
             known.reading = Some(reading);
