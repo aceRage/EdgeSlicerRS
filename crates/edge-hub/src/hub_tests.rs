@@ -753,3 +753,94 @@ fn a_phone_sees_the_picture_of_the_file_a_klipper_printer_is_on() {
     }
     assert_eq!(asked("/.thumbs/"), 1);
 }
+
+/// Skip objects v1, as the apps ask for it: the list, the form with each id
+/// percent-encoded, and refusals in the shape they show the words of.
+#[test]
+fn a_phone_skips_an_object_through_the_link() {
+    let (printer, state) = mock::u1(mock::U1Setup {
+        state: "printing",
+        ..mock::U1Setup::default()
+    });
+    state.lock().unwrap().parts = Some(json!({
+        "objects": [{ "name": "W\u{dc}RFEL_ID_0_COPY_0" }, { "name": "W\u{dc}RFEL_ID_0_COPY_1" }],
+        "excluded_objects": [], "current_object": null,
+    }));
+    let up = Up::with(
+        Mocks(vec![listed("a/b", "Left", "Snapmaker U1", &printer)]),
+        None,
+    );
+    let (_, pair) = up.get("/pair");
+    let features = pair["features"].as_array().unwrap();
+    assert!(features.contains(&json!("printer_skip_objects")));
+    let window = format!("/i/{}/api/printers", std::process::id());
+    let rows = up.get(&window).1;
+    assert_eq!(
+        rows["printers"][0]["skip_objects"],
+        json!({ "available": true, "total": 2, "skipped": 0 })
+    );
+    let path = format!("/r/{}{window}/a%2Fb/control", up.token);
+    let tell = |form: &str, more: &str| {
+        let kind = "Content-Type: application/x-www-form-urlencoded\r\n";
+        let (status, _, body) = up.ask("POST", &path, &format!("{kind}{more}"), form);
+        (
+            status,
+            serde_json::from_str::<Value>(&body).unwrap_or(Value::Null),
+        )
+    };
+    let form = "action=skip_objects&ids=W%C3%9CRFEL_ID_0_COPY_1&confirm=1";
+    // Not before this phone was shown what there is.
+    let (status, said) = tell(form, "");
+    assert_eq!(
+        (status, &said["error"], &said["code"]),
+        (409, &json!("stale_list"), &json!(409))
+    );
+    assert!(said["message"].as_str().is_some_and(|m| !m.is_empty()));
+    let (status, list) = up.get(&format!("{window}/a%2Fb/objects"));
+    assert_eq!(status, 200);
+    assert_eq!(list["printer"]["id"], "a/b");
+    assert_eq!(tell(form, "Origin: http://evil.example\r\n").0, 403);
+    assert_eq!(
+        tell(&form.replace("&confirm=1", ""), "").1["error"],
+        "confirm"
+    );
+    // Longer than a pairing's body may be, and still read.
+    let many = format!("{form}&ids_more={}", "A".repeat(3 * SMALL));
+    assert_eq!(
+        tell(&many.replace("_1&", "_1,NONE&"), "").1["error"],
+        "unknown_object"
+    );
+    assert!(state.lock().unwrap().scripts.is_empty());
+    let (status, job) = tell(form, "");
+    assert_eq!((status, &job["action"]), (200, &json!("skip_objects")));
+    let mut done = Value::Null;
+    for _ in 0..500 {
+        done = up
+            .get(&format!(
+                "/i/{}/api/jobs/{}",
+                std::process::id(),
+                job["job"]
+            ))
+            .1;
+        if done["state"] != "running" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        (&done["state"], &done["text"]),
+        (&json!("done"), &json!("Skipped."))
+    );
+    assert_eq!(
+        state.lock().unwrap().scripts,
+        ["EXCLUDE_OBJECT NAME=W\u{dc}RFEL_ID_0_COPY_1"]
+    );
+    // Without the link there is neither list nor room for a long form.
+    let wrong = path.replace(&up.token, "aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(up.ask("POST", &wrong, "", &"A".repeat(2 * SMALL)).0, 413);
+    assert_eq!(
+        up.ask("GET", &wrong.replace("control", "objects"), "", "")
+            .0,
+        404
+    );
+}

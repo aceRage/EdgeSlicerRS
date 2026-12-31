@@ -33,6 +33,8 @@ use crate::{
     hub::now,
 };
 
+pub(crate) mod skip;
+
 /// A printer that is set up here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
@@ -252,6 +254,7 @@ struct State {
     looked: Option<Instant>,
     jobs: VecDeque<Job>,
     next_job: u64,
+    lists: skip::Lists,
 }
 
 struct Inner {
@@ -465,18 +468,7 @@ impl Board {
                 "the printer is still busy with the last command".into(),
             ));
         }
-        state.next_job += 1;
-        let number = state.next_job;
-        state.jobs.push_back(Job {
-            id: number,
-            printer: id.to_owned(),
-            action,
-            state: "running",
-            error: String::new(),
-        });
-        while state.jobs.len() > JOBS {
-            state.jobs.pop_front();
-        }
+        let number = put(&mut state, id, action);
         let (inner, printer, caps) = (self.0.clone(), id.to_owned(), caps_of(&state, id));
         drop(state);
         let spawned = std::thread::Builder::new()
@@ -505,6 +497,7 @@ impl Board {
             "pause" => ("Pausing\u{2026}", "Paused."),
             "resume" => ("Resuming\u{2026}", "Resumed."),
             "stop" => ("Stopping\u{2026}", "Stopped."),
+            skip::ACTION => ("Skipping\u{2026}", "Skipped."),
             _ => ("Setting\u{2026}", "Set."),
         };
         let text = match job.state {
@@ -518,6 +511,22 @@ impl Board {
             "result": "", "plate": -1,
         }))
     }
+}
+
+/// A command that begins: its number.
+fn put(state: &mut State, printer: &str, action: &'static str) -> u64 {
+    state.next_job += 1;
+    state.jobs.push_back(Job {
+        id: state.next_job,
+        printer: printer.to_owned(),
+        action,
+        state: "running",
+        error: String::new(),
+    });
+    while state.jobs.len() > JOBS {
+        state.jobs.pop_front();
+    }
+    state.next_job
 }
 
 fn caps_of(state: &State, id: &str) -> Option<Caps> {
@@ -567,6 +576,8 @@ fn run(held: &Weak<Inner>) {
         merge(&mut state, list, now);
         state.listed = true;
         lock(&inner.watch).keep(|id| state.known.iter().any(|k| k.listed.id == id));
+        let State { known, lists, .. } = &mut *state;
+        lists.keep(|id| known.iter().any(|k| k.listed.id == id));
         let under_way = (state.known.iter())
             .filter(|k| k.asked.is_some_and(|at| now - at < LOST))
             .count();
@@ -807,7 +818,7 @@ fn row(known: &Known, link: &str) -> Value {
         "instance": std::process::id(),
         "configured": true,
         "print_error": null,
-        "skip_objects": { "available": false, "reason": "unsupported" },
+        "skip_objects": skip::row(known),
     });
     if !listed.ip.is_empty() {
         out["ip"] = json!(listed.ip);

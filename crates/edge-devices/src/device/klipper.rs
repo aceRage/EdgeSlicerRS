@@ -10,17 +10,22 @@
 //! `resume`, `cancel`, and through `printer/gcode/script`
 //! `SET_HEATER_TEMPERATURE`, `M106`, `SET_FAN_SPEED`, `M220`, `SET_LED`; the
 //! moves as the U1's own page writes them (`G91` / `G1 ... F3600`, Z
-//! `F1800`, `G90`), `G28`, and `M83` / `G1 E`.
+//! `F1800`, `G90`), `G28`, and `M83` / `G1 E`; `EXCLUDE_OBJECT` for an
+//! object that is to be left out (`parts`).
 //!
 //! The reference shows a U1 Snapmaker's closed page and any other Klipper
 //! printer its own web page: this page is the owner's decision of
 //! 2026-11-15, beyond it.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
 use super::klipper_picture::Pictures;
+use super::parts::{self, Cannot, Parts};
 use super::u1_camera::Monitors;
 use super::{Caps, Command, Device, FanCap, Heater, HeaterCap, JogCap, Reading, Slot, SpeedCap};
 use crate::hosts::{
@@ -288,6 +293,11 @@ impl Device for Klipper {
         if caps.slots.is_some() {
             objects.push("print_task_config".into());
         }
+        let on_job = matches!(status.state.as_str(), "printing" | "paused");
+        // Only while it prints: every object comes with its outline.
+        if on_job {
+            objects.push("exclude_object".into());
+        }
         let query: Vec<String> = objects.iter().map(|o| encode(o, false)).collect();
         let result = self.result(&format!("printer/objects/query?{}", query.join("&")))?;
         let s = &result["status"];
@@ -329,7 +339,6 @@ impl Device for Klipper {
             "error" => "error",
             _ => "idle",
         };
-        let on_job = matches!(state, "printing" | "paused");
         let mut slots = Vec::new();
         if caps.slots.is_some() {
             // Klipper names one at rest too: it is marked while it works.
@@ -399,6 +408,10 @@ impl Device for Klipper {
             },
             hms: Vec::new(),
             versions: Vec::new(),
+            skipping: match on_job {
+                true => super::parts::klipper_skipping(s),
+                false => super::parts::Skipping::Not,
+            },
             ..Reading::default()
         })
     }
@@ -477,6 +490,21 @@ impl Device for Klipper {
                 Err(tr(super::NOT_HERE))
             }
         }
+    }
+
+    fn parts(&self) -> Result<Parts, Cannot> {
+        let silent = |error| Cannot::new(409, "offline", error);
+        let answer = self.http.get(parts::KLIPPER_QUERY).map_err(silent)?;
+        let wrong = |said: String| Cannot::new(502, "printer_error", said);
+        if !answer.ok() {
+            return Err(wrong(http_error(&answer)));
+        }
+        let said = answer.json().unwrap_or(Value::Null);
+        parts::klipper_parts(&said["result"]["status"], Instant::now())
+    }
+
+    fn skip(&self, ids: &[String]) -> Result<(), String> {
+        self.script(&parts::klipper_script(ids)?)
     }
 
     fn files(&self, kind: &str) -> Result<Vec<super::DeviceFile>, String> {

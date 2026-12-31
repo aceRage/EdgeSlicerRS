@@ -20,7 +20,7 @@ use crate::{
     known::{CHALLENGE_MS, Challenges},
     net, pairing,
     pairing::{Created, Requests, State},
-    printers::{Board, Hide, Printers},
+    printers::{Board, Hide, Printers, skip},
     server::{self, Listening, Ports, Reach, Reply, Serve, Wrong},
     settings::Settings,
 };
@@ -31,7 +31,7 @@ const SMALL: usize = 4 * 1024;
 /// What this hub can do, as the apps look for it (`pair_features`). What a
 /// later stage brings is left out, so that an app shows what it shows with
 /// a hub from before it.
-const FEATURES: [&str; 7] = [
+const FEATURES: [&str; 8] = [
     "events",
     "control",
     "summary",
@@ -39,6 +39,7 @@ const FEATURES: [&str; 7] = [
     "hubid",
     "lan_discovery",
     "known_device",
+    "printer_skip_objects",
 ];
 
 /// How long a phone waits for printers that have not been asked lately.
@@ -487,7 +488,12 @@ impl Inner {
                 None => Answer::error(404, "no such job"),
             };
         }
-        let of = (route.strip_prefix("api/printers/")).and_then(|r| r.strip_suffix("/control"));
+        let of = route.strip_prefix("api/printers/");
+        let phone = request.from.ip().to_canonical();
+        if get && let Some(id) = of.and_then(|r| r.strip_suffix("/objects")) {
+            return skip::answer(board.objects(&percent_decode(id), phone));
+        }
+        let of = of.and_then(|r| r.strip_suffix("/control"));
         match of.filter(|_| request.method == "POST") {
             Some(id) => {
                 let body = String::from_utf8_lossy(body);
@@ -496,7 +502,12 @@ impl Inner {
                 } else {
                     &body
                 });
-                match board.control(&percent_decode(id), &asked) {
+                let id = percent_decode(id);
+                let action = asked.iter().find(|(key, _)| key == "action");
+                if action.is_some_and(|(_, action)| action == skip::ACTION) {
+                    return skip::answer(board.skip(&id, phone, &asked));
+                }
+                match board.control(&id, &asked) {
                     Ok(job) => Answer::json(200, &job),
                     Err((status, why)) => Answer::error(status, &why),
                 }
@@ -1006,8 +1017,12 @@ fn replaced() -> String {
 struct Route(Weak<Inner>);
 
 impl Serve for Route {
-    fn body_limit(&self, _: &Request) -> usize {
-        SMALL
+    fn body_limit(&self, request: &Request) -> usize {
+        // The names of many objects, from a phone that has the link.
+        match request.path.ends_with("/control") && self.knows(request) {
+            true => skip::FORM,
+            false => SMALL,
+        }
     }
 
     fn knows(&self, request: &Request) -> bool {

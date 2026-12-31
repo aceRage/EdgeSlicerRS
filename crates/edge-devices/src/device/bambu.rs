@@ -630,6 +630,7 @@ impl Device for Bambu {
                     id: m.job_id.clone(),
                 },
             ),
+            skipping: super::parts::Skipping::Not,
         })
     }
 
