@@ -16,7 +16,7 @@ use super::{Session, all_printers::BAMBU, i18n::tr, lock};
 use crate::ultranet::client::Session as Link;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 8] = [
+pub(super) const JSON: [&str; 9] = [
     "hub_state",
     "hub_asking",
     "hub_turn",
