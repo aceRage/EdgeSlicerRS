@@ -184,6 +184,7 @@ impl Host for OctoPrint {
                 },
                 filename: reading.file,
                 message: reading.message,
+                picture: None,
                 percent: reading.percent.unwrap_or(0),
                 left: reading.left.unwrap_or(0),
                 layer: 0,

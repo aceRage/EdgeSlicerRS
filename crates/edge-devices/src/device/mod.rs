@@ -32,6 +32,7 @@ pub mod elegoo_camera;
 pub mod elegoo_canvas;
 pub mod elegoo_filament;
 pub mod klipper;
+pub mod klipper_picture;
 pub mod octo;
 pub mod prusalink;
 pub mod sdcp;
