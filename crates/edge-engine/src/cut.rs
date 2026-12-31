@@ -539,7 +539,7 @@ pub struct FaceHit {
 }
 
 /// The linear part of a transform, its move left out.
-fn linear(transform: &Transform) -> Transform {
+pub(super) fn linear(transform: &Transform) -> Transform {
     let mut out = *transform;
     out.rows[3] = [0.0; 3];
     out
@@ -944,53 +944,43 @@ impl Model {
                 if part.mesh.triangles.is_empty() {
                     continue;
                 }
-                let into = placed.then(&to_plane);
-                let made = cut::cut(&part.mesh, &into, faces, &back);
-                let mixed = &mixed;
-                open += made.open;
-                // What was painted on it fits a whole triangle of a piece
-                // only when its corners keep their order.
-                let flipped = into.is_mirrored() != back.is_mirrored();
-                let suffix = |mark: &str| {
-                    part.name
-                        .as_deref()
-                        .filter(|name| !name.is_empty())
-                        .map(|name| format!("{name}{mark}"))
-                        .or_else(|| to_parts.then(|| format!("{base}{mark}")))
-                };
-                for (half, side, mark) in [(made.upper, true, "_A"), (made.lower, false, "_B")] {
-                    if half.is_empty() || (side && !keep_upper) || (!side && !keep_lower) {
-                        continue;
+                let (halves, chains) = plane_halves(
+                    part,
+                    &placed,
+                    [&to_plane, &back],
+                    faces,
+                    [keep_upper, keep_lower],
+                    &mixed,
+                );
+                open += chains;
+                for ((half, mark), into) in
+                    (halves.into_iter().zip(["_A", "_B"])).zip([&mut upper, &mut lower])
+                {
+                    let Some(mut half) = half else { continue };
+                    if to_parts {
+                        half.name = part
+                            .name
+                            .as_deref()
+                            .filter(|name| !name.is_empty())
+                            .map(|name| format!("{name}{mark}"))
+                            .or_else(|| Some(format!("{base}{mark}")));
                     }
-                    let name = if to_parts {
-                        suffix(mark)
-                    } else {
-                        part.name.clone()
-                    };
-                    let piece = carry_paint(part, &placed, half, name, flipped, mixed);
-                    if side {
-                        upper.push(piece);
-                    } else {
-                        lower.push(piece);
-                    }
+                    into.push(half);
                 }
             } else {
                 // Not cut: whole, its place in the copy put into its own.
-                let into = placed.then(&to_plane);
-                let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-                for vertex in &part.mesh.vertices {
-                    let z = into.apply(vertex.map(f64::from))[2];
-                    low = low.min(z);
-                    high = high.max(z);
-                }
                 // A dovetail's helpers go to each part they meet
                 // (`distribute_modifiers_from_object`).
-                let crossed = (low <= 0.0 && high >= 0.0) || options.groove.is_some();
+                let [up, down] = if options.groove.is_some() {
+                    [true; 2]
+                } else {
+                    sides_of(part, &placed.then(&to_plane))
+                };
                 let moved = Part {
                     transform: placed,
                     ..part.clone()
                 };
-                helpers.push((moved, low >= 0.0 || crossed, high <= 0.0 || crossed));
+                helpers.push((moved, up, down));
             }
         }
 
@@ -2312,7 +2302,7 @@ fn flexi_half(
 }
 
 /// Whether a part is a connector a cut made.
-fn is_connector(part: &Part) -> bool {
+pub(super) fn is_connector(part: &Part) -> bool {
     part.kept.as_deref().and_then(PartKept::connector).is_some()
 }
 
@@ -2331,14 +2321,14 @@ fn framed(stand: &crate::standing::Stand, frame: &Transform) -> Transform {
 }
 
 /// What the connectors of a cut make.
-struct ConnectorParts {
-    upper: Vec<Part>,
-    lower: Vec<Part>,
-    dowels: Vec<Part>,
+pub(super) struct ConnectorParts {
+    pub(super) upper: Vec<Part>,
+    pub(super) lower: Vec<Part>,
+    pub(super) dowels: Vec<Part>,
     /// Each pin, whether it prints lying, whether its slit failed.
     /// Each pin (and TAC Joint printed on its own), whether it prints
     /// lying, whether its slit failed, whether it is a pin.
-    pins: Vec<(Part, bool, bool, bool)>,
+    pub(super) pins: Vec<(Part, bool, bool, bool)>,
 }
 
 /// The parts the connectors make, in the halves' coordinates, `back`
@@ -2359,7 +2349,7 @@ struct ConnectorParts {
 /// dowel's and a TAC Joint's hole is then the whole of it in each half,
 /// whose own material is all it can take from, and a pin's gets a mouth as
 /// deep as the surface strays (`non_planar_relief`).
-fn connector_parts(
+pub(super) fn connector_parts(
     options: &CutOptions,
     back: &Transform,
     offset: [f64; 3],
@@ -2751,7 +2741,7 @@ fn rotation_x_half() -> Transform {
 
 /// The box round the printed parts of a list, where their transforms put
 /// them.
-fn reach_of(parts: &[Part]) -> Option<[[f64; 3]; 2]> {
+pub(super) fn reach_of(parts: &[Part]) -> Option<[[f64; 3]; 2]> {
     let mut reach: Option<[[f64; 3]; 2]> = None;
     for part in parts.iter().filter(|part| part.kind == PartKind::Normal) {
         for vertex in &part.mesh.vertices {
@@ -2767,7 +2757,7 @@ fn reach_of(parts: &[Part]) -> Option<[[f64; 3]; 2]> {
 }
 
 /// Whether a part's box meets a box.
-fn meets(reach: &[[f64; 3]; 2], part: &Part) -> bool {
+pub(super) fn meets(reach: &[[f64; 3]; 2], part: &Part) -> bool {
     let Some(theirs) = reach_of(&[Part {
         kind: PartKind::Normal,
         ..part.clone()
@@ -2798,6 +2788,45 @@ fn rotation_xyz(x: f64, y: f64, z: f64) -> Transform {
             [0.0; 3],
         ],
     }
+}
+
+/// A printed part cut by a plane, what was painted on it carried over: what
+/// is above it and what is under it, none where that is nothing or not
+/// kept, and how many chains of cut edges found no cap. `placed` takes the
+/// part to the coordinates the halves are in, `to_plane` those to the
+/// plane's, `back` the plane's to them.
+pub(super) fn plane_halves(
+    part: &Part,
+    placed: &Transform,
+    [to_plane, back]: [&Transform; 2],
+    faces: [f64; 2],
+    keep: [bool; 2],
+    mixed: &Mixed,
+) -> ([Option<Part>; 2], usize) {
+    let into = placed.then(to_plane);
+    let made = cut::cut(&part.mesh, &into, faces, back);
+    // What was painted on it fits a whole triangle of a piece only when its
+    // corners keep their order.
+    let flipped = into.is_mirrored() != back.is_mirrored();
+    let carried = |half: Half, keep: bool| {
+        (keep && !half.is_empty())
+            .then(|| carry_paint(part, placed, half, part.name.clone(), flipped, mixed))
+    };
+    let halves = [carried(made.upper, keep[0]), carried(made.lower, keep[1])];
+    (halves, made.open)
+}
+
+/// Whether a part that is not cut goes above the plane and under it: `into`
+/// takes it to the plane's coordinates.
+pub(super) fn sides_of(part: &Part, into: &Transform) -> [bool; 2] {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for vertex in &part.mesh.vertices {
+        let z = into.apply(vertex.map(f64::from))[2];
+        low = low.min(z);
+        high = high.max(z);
+    }
+    let crossed = low <= 0.0 && high >= 0.0;
+    [low >= 0.0 || crossed, high <= 0.0 || crossed]
 }
 
 /// Meshes cut by a plane given in the cut's own coordinates (`local`,
@@ -2881,7 +2910,7 @@ fn groove_cut(
 /// one when they share an edge run the other way round, as
 /// `edge_mesh::split` pairs them), each shell's in order, the shells in the
 /// order of their first triangle.
-fn shells(mesh: &edge_mesh::Mesh) -> Vec<Vec<u32>> {
+pub(super) fn shells(mesh: &edge_mesh::Mesh) -> Vec<Vec<u32>> {
     let next = edge_mesh::split::neighbours(mesh);
     let mut seen = vec![false; mesh.triangles.len()];
     let mut out = Vec::new();
@@ -2926,35 +2955,39 @@ fn split_part(part: &Part, mixed: &Mixed) -> Vec<Part> {
     }
     shells
         .into_iter()
-        .map(|shell| {
-            let mut index = vec![u32::MAX; part.mesh.vertices.len()];
-            let mut mesh = edge_mesh::Mesh::default();
-            for &t in &shell {
-                let tri = part.mesh.triangles[t as usize].map(|v| {
-                    if index[v as usize] == u32::MAX {
-                        index[v as usize] = mesh.vertices.len() as u32;
-                        mesh.vertices.push(part.mesh.vertices[v as usize]);
-                    }
-                    index[v as usize]
-                });
-                mesh.triangles.push(tri);
-            }
-            let piece = Part {
-                mesh: Arc::new(mesh),
-                ..unpainted_piece(part)
-            };
-            let whole = [MadeOf::whole(part, Transform::IDENTITY)];
-            repainted_by(&whole, piece, mixed, &|parts| {
-                let mut paint = paint_of(&parts[0]);
-                for (_, codes) in &mut paint {
-                    *codes = (codes.drain(..))
-                        .filter_map(|(t, code)| Some((shell.binary_search(&t).ok()? as u32, code)))
-                        .collect();
-                }
-                paint
-            })
-        })
+        .map(|shell| part_of(part, &shell, mixed))
         .collect()
+}
+
+/// Some triangles of a part, by their places in order, as a part of their
+/// own, each with what was painted on it.
+pub(super) fn part_of(part: &Part, shell: &[u32], mixed: &Mixed) -> Part {
+    let mut index = vec![u32::MAX; part.mesh.vertices.len()];
+    let mut mesh = edge_mesh::Mesh::default();
+    for &t in shell {
+        let tri = part.mesh.triangles[t as usize].map(|v| {
+            if index[v as usize] == u32::MAX {
+                index[v as usize] = mesh.vertices.len() as u32;
+                mesh.vertices.push(part.mesh.vertices[v as usize]);
+            }
+            index[v as usize]
+        });
+        mesh.triangles.push(tri);
+    }
+    let piece = Part {
+        mesh: Arc::new(mesh),
+        ..unpainted_piece(part)
+    };
+    let whole = [MadeOf::whole(part, Transform::IDENTITY)];
+    repainted_by(&whole, piece, mixed, &|parts| {
+        let mut paint = paint_of(&parts[0]);
+        for (_, codes) in &mut paint {
+            *codes = (codes.drain(..))
+                .filter_map(|(t, code)| Some((shell.binary_search(&t).ok()? as u32, code)))
+                .collect();
+        }
+        paint
+    })
 }
 
 /// Parts of one object made one part (CutUtils.cpp

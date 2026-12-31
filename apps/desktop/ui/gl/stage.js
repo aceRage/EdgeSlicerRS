@@ -1266,6 +1266,8 @@
       }
       // "Brim Ears" takes a click whole too: the right button an ear away.
       if (GL.ears && GL.ears.active() && GL.ears.click(press)) return;
+      // So does "Split to Fit" the left button's: a dowel put or taken.
+      if (GL.splitFit && GL.splitFit.active() && GL.splitFit.click(press)) return;
       // "Measure", "Assemble" and "Edit" pick with the left button.
       if (GL.measurer && GL.measurer.active() && GL.measurer.click(press, event)) return;
       if (GL.shaper && GL.shaper.active() && GL.shaper.click(press)) return;

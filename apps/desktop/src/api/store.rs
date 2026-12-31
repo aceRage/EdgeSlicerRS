@@ -101,6 +101,10 @@ pub struct Data {
     /// reference's keys in its `scale_to_volume` section
     /// (ScaleToVolumeDialog.cpp `save_to_config`).
     pub scale_to_volume: BTreeMap<String, String>,
+    /// What "Split to fit the printer" was last asked for, under the
+    /// reference's keys (GLGizmoSplitToFit.cpp `save_settings`,
+    /// `split_fit_...` in its `app` section), in a section of their own.
+    pub split_to_fit: BTreeMap<String, String>,
     /// The print heads curved tops may run on though no curved print has
     /// checked them (`head_risk.rs`): what was accepted, and when, as the
     /// reference keeps it in its `curved_tops_acknowledged` section.
@@ -299,6 +303,7 @@ impl Data {
         data.arrange = section("arrange");
         data.fill_bed = section("fill_bed");
         data.scale_to_volume = section("scale_to_volume");
+        data.split_to_fit = section("split_to_fit");
         data.curved_tops = section("curved_tops_acknowledged");
         data.ams_filaments = section(AMS_FILAMENTS);
         data.ams_seen = section(AMS_SEEN);
@@ -376,6 +381,7 @@ impl Data {
             "arrange",
             "fill_bed",
             "scale_to_volume",
+            "split_to_fit",
             "curved_tops_acknowledged",
             AMS_FILAMENTS,
             AMS_SEEN,
@@ -465,6 +471,9 @@ impl Data {
         }
         if !self.scale_to_volume.is_empty() {
             root.insert("scale_to_volume".into(), json!(self.scale_to_volume));
+        }
+        if !self.split_to_fit.is_empty() {
+            root.insert("split_to_fit".into(), json!(self.split_to_fit));
         }
         if !self.curved_tops.is_empty() {
             root.insert("curved_tops_acknowledged".into(), json!(self.curved_tops));

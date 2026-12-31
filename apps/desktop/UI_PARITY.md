@@ -3094,6 +3094,28 @@ How it was checked:
   key; so was selecting the copy before C on a server started anew, and
   the camera's turn for the pictures.
 
+### "Split to fit the printer..." (split-to-fit.js, src/api/split_to_fit.rs)
+
+The object selected cut into parts that each fit the printer, by a grid of
+planes, with dowels or pins, labels, and each part laid out. The plan is
+`crates/edge-split`, the cuts and the plates `edge_engine`'s
+`split_to_fit.rs`.
+
+| C++ | Where in the C++ | Here |
+| --- | --- | --- |
+| "Split to fit the printer..." in the object menu; "Split to Fit" in the gizmos' column; "Split to fit..." in the Cut panel; for one whole copy, of an object that has one | `GUI_Factories.cpp` l.2498, `GLGizmoCut.cpp` l.9245, `GLGizmoSplitToFit.cpp` `on_is_activable` | **added**: all three, the same words |
+| "Printer area": "Printer volume", "Side margin", "Top margin", "Keep to the area both nozzles reach" (where the bed has such strips), "Usable" | `on_render_input_window` | **added** |
+| "Cut grid": "Cut along" X, Y, Z with the parts on each; "Layout" ("Even parts", "Full size first" with "Smallest part"); "Adjust planes automatically", "Up to" | the same | **added** |
+| "Plane positions": each plane's place, "(yours)", "(moved n mm)", "Put planes back" | the same | **added**. **differs**: measured from the model's own side, not from the bed's corner |
+| "Dowels": type, shape, sizes, how many, margins, "Fit tolerance", "Smaller on small faces"; a click on a dowel takes it away, one on a cut face adds one; "Undo dowel edits" | the same, `click_site` | **added** |
+| "Labels and small pieces": style, height, depth; "Discard pieces smaller than" | the same | **added** |
+| "After splitting": "Lay parts on a cut face", "Loose parts on their own plates" | the same | **added** |
+| The parts and warnings under "Output Log", a click on a warning marks and shows the place; the parts, dowels and plates in a line | the same, `show_warning` | **added**. **differs**: that line stays in sight at the panel's foot; a click on a part shows it too |
+| The planes, dowels, labels, boxes round what does not fit and round loose pieces, drawn over the object; a plane dragged by its handle, by 0.1 mm, by 1 mm with Shift, with the lengths either side | `rebuild_preview`, `on_dragging` | **added**. **differs**: what each plane cuts is outlined on it |
+| The plan made off the window's thread, a later one calling off the one before | `start_plan` | **added** |
+| "Apply": the question where parts do not fit; one step, "Split to Fit"; how far it is, and "Cancel"; what was made is said and laid out, the dowels (and the loose parts, when asked) on plates of their own | `apply`, `SplitToFitJob.cpp` | **added**. **differs**: the panel stays with the progress until it is done; the parts take the object's place in the list; what no plate has room for waits beside the plates, not ten metres off |
+| Kept from one run to the next: the printer area, the layout and the dowels | `save_settings` | **added** (`split_to_fit` in the app's settings) |
+
 ### Mesh Boolean
 
 Read from `Gizmos/GLGizmoMeshBoolean.cpp/.hpp`, `GLGizmosManager.cpp`
