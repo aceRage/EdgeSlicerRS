@@ -1654,6 +1654,31 @@ impl FlowTest {
             Self::YoloPerfectionist => (true, 2),
         }
     }
+
+    /// What is written on the test's tiles, from the least: percents on the
+    /// passes' (CalibrationWizardSavePage.cpp `create_page`), steps of the
+    /// flow ratio on the YOLO tests'.
+    pub fn blocks(self) -> Vec<f64> {
+        let steps = |from: i32, to: i32, by: f64| (from..=to).map(move |at| f64::from(at) * by);
+        match self {
+            Self::Pass1 => steps(-4, 4, 5.0).collect(),
+            Self::Pass2 => steps(-9, 0, 1.0).collect(),
+            // Thousandths, so that each is the nearest number to its label.
+            Self::Yolo => steps(-5, 5, 10.0).map(|own| own / 1000.0).collect(),
+            Self::YoloPerfectionist => steps(-8, 7, 5.0).map(|own| own / 1000.0).collect(),
+        }
+    }
+
+    /// The flow ratio the tile with `block` on it was printed with, by a
+    /// filament of the flow ratio `from`
+    /// (`CalibrationFlowCoarseSavePage`: from * (100 + block) / 100).
+    pub fn flow_ratio(self, from: f64, block: f64) -> f64 {
+        if self.linear_pass().0 {
+            from + block
+        } else {
+            from * (100.0 + block) / 100.0
+        }
+    }
 }
 
 /// The flow ratio the tile named `flowrate_<modifier>` prints with

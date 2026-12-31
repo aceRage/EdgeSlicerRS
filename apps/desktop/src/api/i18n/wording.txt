@@ -80,6 +80,16 @@ Asking the printer for its profiles...
 The printer did not list its profiles. The slot keeps the one it has.
 The printer has no such profile for this filament.
 The printer keeps no flow dynamics results.
+Save pressure advance result
+Save flow rate result
+Nozzle flow
+The filament's flow ratio when the test was printed.
+Flow ratio of the test
+The preset has %1% now.
+The pressure advance has been saved to the preset.
+This filament uses adaptive pressure advance, which goes before this value.
+Save %s with factor K %s for the %s mm nozzle on %s?
+The printer has %s results for this nozzle already. A P1 or A1 holds no more and would not save this one.
 Asking the printer once more, then starting…
 loading unit %1% slot %2% failed
 multiACE

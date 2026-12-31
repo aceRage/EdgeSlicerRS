@@ -239,6 +239,33 @@ impl Session {
         }))
     }
 
+    /// The order of the page's `keep_profile`: a flow dynamics result `name`
+    /// with factor `k` of a `filament`, an id of the slot's list, or of the
+    /// spool with a tag that is in it.
+    pub(super) fn slot_keeps(&self, args: &Value) -> Result<Order, String> {
+        let (unit, slot) = ids(args)?;
+        let (model, m) = self.slot_printer(args)?;
+        let id = needed(args, "filament")?;
+        let preset = (self.slot_filaments(&model, &m, unit)?.into_iter()).find(|one| one.id == id);
+        let tagged =
+            tray(&m, unit, slot).is_some_and(|tray| tray.tagged() && tray.setting_id == id);
+        if preset.is_none() && !tagged {
+            return Err(tr("The filament must be selected."));
+        }
+        // The thousandths the reference keeps of it; none typed is no factor.
+        let k = (args["k"].as_f64()).map_or(-1.0, |k| (k * 1000.0).round() / 1000.0);
+        Ok(Order::Keep {
+            unit,
+            slot,
+            new: bambu_pa::New {
+                name: needed(args, "name")?.trim().to_owned(),
+                k,
+                filament: id.to_owned(),
+                setting_id: preset.map(|own| own.setting_id).unwrap_or_default(),
+            },
+        })
+    }
+
     /// The order of the page's `holds`: `filament` an id of the list and
     /// `color` "#RRGGBB"; without a filament the slot is cleared. `profile`
     /// is its "PA Profile"; of a spool with a tag it is all there is.

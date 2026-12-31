@@ -2818,6 +2818,54 @@ fn a_slot_is_given_one_of_the_printer_s_own_profiles() {
 }
 
 #[test]
+fn a_flow_dynamics_result_is_kept_on_the_printer_once_confirmed() {
+    let mock = Mock::new(Setup {
+        profiles: Some(json!([])),
+        ..Setup::default()
+    });
+    let probe = bambu_connected(&mock);
+    let slot = json!({ "unit": 0, "slot": 1 });
+    let mut keep = json!({ "action": "keep_profile", "unit": 0, "slot": 1, "filament": "GFL99",
+        "name": "Brand PLA", "k": 0.0314 });
+    let asked = probe.ask("device_command", keep.clone());
+    let line = asked["confirm"]["lines"][0].as_str().unwrap();
+    assert!(
+        line.starts_with("Save Brand PLA with factor K 0.031 for the 0.4 mm nozzle on "),
+        "{line}"
+    );
+    assert!(sent_as(&mock, "extrusion_cali_set").is_empty());
+    probe.confirmed(keep.clone());
+    let sent = sent_as(&mock, "extrusion_cali_set");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (
+            &sent[0]["filaments"][0]["k_value"],
+            &sent[0]["filaments"][0]["filament_id"]
+        ),
+        (&json!("0.031000"), &json!("GFL99"))
+    );
+    // It is in the printer's list, to be chosen for the slot.
+    let after = probe.ask("device_slot_profiles", slot.clone())["after"].clone();
+    let mut next = slot;
+    next["after"] = after;
+    probe.until("the printer's list", || {
+        let found = probe.ask("device_slot_profiles", next.clone());
+        (found["profiles"][0]["name"] == "Brand PLA").then_some(())
+    });
+    // A filament the printer has no preset of, and no factor.
+    keep["k"] = json!(null);
+    assert_eq!(
+        probe.refused("device_command", keep.clone()),
+        "Please input a valid value (K in 0.0~1.0)"
+    );
+    keep["filament"] = json!("nothing");
+    assert_eq!(
+        probe.refused("device_command", keep),
+        "The filament must be selected."
+    );
+}
+
+#[test]
 fn a_printer_not_in_developer_mode_is_sent_no_ams_command() {
     let mock = Mock::new(Setup {
         secured: true,

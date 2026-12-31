@@ -67,6 +67,13 @@ const Calib = (() => {
     });
   }
 
+  // "Already printed?": the way to what a test showed.
+  function printed(result) {
+    const save = el('button', { type: 'button', textContent: `${t('Save result')}…` });
+    save.addEventListener('click', () => attempt(result));
+    return el('div', { className: 'row calib-printed' }, el('span', { textContent: t('Already printed?') }), save);
+  }
+
   // Makes the test's project, or says why not (the strip full: as "New Project").
   async function make(args) {
     let listing = await call('calibrate', args);
@@ -143,6 +150,7 @@ const Calib = (() => {
       el('div', { className: 'calib-links' },
         guide('Pressure Advance Guide', 'https://github.com/SoftFever/OrcaSlicer/wiki/pressure-advance-calib'),
         guide('Adaptive Pressure Advance Guide', 'https://github.com/SoftFever/OrcaSlicer/wiki/adaptive-pressure-advance-calib')),
+      printed(() => CalibResult.open({ advance: true })),
       el('div', { className: 'row end' },
         el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') }),
         el('button', { type: 'submit', value: 'cancel', formNoValidate: true, textContent: t('Cancel') }))));
@@ -288,14 +296,12 @@ const Calib = (() => {
     height.input.value = (await call('max_flow_plan', {})).layer_height;
     const reach = el('p', { className: 'calib-note', hidden: true });
     reach.setAttribute('role', 'status');
-    const save = el('button', { type: 'button', textContent: `${t('Save result')}…` });
-    save.addEventListener('click', () => attempt(() => MaxFlow.open()));
     const { dialog, fields } = threeNumbers({
       title: 'Max volumetric speed test',
       lead: [height],
       under: [reach],
       help: [el('p', { className: 'calib-note quiet', textContent: t('The flow rises with the height of the wall. Print it at two or three layer heights, for example 0.08, 0.2 and 0.28 mm. Where the filament cannot keep up, the wall turns rough and thin, with gaps or a dull surface. Measure the height where that starts, from the bed.') })],
-      after: [el('div', { className: 'row calib-printed' }, el('span', { textContent: t('Already printed?') }), save)],
+      after: [printed(() => MaxFlow.open())],
       labels: ['Start volumetric speed: ', 'End volumetric speed: ', `${t('Step')}: `],
       unit: 'mm\u00b3/s',
       values: ['5', '20', shown(0.5)],

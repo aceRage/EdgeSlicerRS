@@ -389,3 +389,61 @@ fn a_spool_with_a_tag_is_given_a_profile_and_nothing_else() {
     say(&mut m, json!({ "gcode_state": "RUNNING" }));
     assert!(why(&m, profile(0, 2)).contains("while printing is not supported"));
 }
+
+#[test]
+fn a_flow_dynamics_result_is_kept_for_the_slots_nozzle() {
+    use super::bambu_pa::New;
+    let mut m = one();
+    let keep = |name: &str, k: f64| Order::Keep {
+        unit: 0,
+        slot: 1,
+        new: New {
+            name: name.into(),
+            k,
+            filament: "GFG99".into(),
+            setting_id: "GFSG99".into(),
+        },
+    };
+    // A printer that keeps none.
+    assert_eq!(
+        why(&m, keep("Mine", 0.03)),
+        "The printer keeps no flow dynamics results."
+    );
+    say(
+        &mut m,
+        json!({ "cali_version": 0, "nozzle_diameter": "0.4" }),
+    );
+    assert_eq!(
+        sent(&m, keep("Mine", 0.03)),
+        json!({ "command": "extrusion_cali_set", "nozzle_diameter": "0.4", "filaments": [{
+            "tray_id": -1, "ams_id": 0, "slot_id": 0, "extruder_id": 0,
+            "nozzle_id": "HS00-0.4", "nozzle_diameter": "0.4",
+            "filament_id": "GFG99", "setting_id": "GFSG99", "name": "Mine",
+            "k_value": "0.030000", "n_coef": "0.0" }] })
+    );
+    // What the reference checks of it.
+    assert_eq!(why(&m, keep("  ", 0.03)), "The name cannot be empty.");
+    assert_eq!(
+        why(&m, keep(&"x".repeat(41), 0.03)),
+        "The name cannot exceed 40 characters."
+    );
+    assert_eq!(
+        why(&m, keep("Mine", 1.01)),
+        "Please input a valid value (K in 0.0~1.0)"
+    );
+    // One of that name and filament is written over, which the question says.
+    let results: Vec<Value> = (0..16)
+        .map(|at| {
+            json!({ "cali_idx": at, "name": format!("Own {at}"), "filament_id": "GFG99",
+            "k_value": "0.02", "n_coef": "1.4" })
+        })
+        .collect();
+    let answer = json!({ "print": { "command": "extrusion_cali_get", "result": "success",
+        "nozzle_diameter": "0.4", "filaments": results } });
+    m.read(&answer.to_string());
+    let lines = |name: &str| order(&m, &keep(name, 0.03), "P1S").unwrap().0.lines;
+    assert!(lines("Own 3")[1].contains("with the same name: Own 3."));
+    assert!(lines("Mine")[1].starts_with("The printer has 16 results"));
+    say(&mut m, json!({ "gcode_state": "RUNNING" }));
+    assert!(why(&m, keep("Mine", 0.03)).contains("while printing"));
+}

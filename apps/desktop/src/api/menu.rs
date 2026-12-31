@@ -719,6 +719,16 @@ static FLOW_RATE: &[Node] = &[
         "Orca YOLO flowrate calibration, 0.005 step",
         When::Prepare,
     )),
+    Line,
+    // Not the reference's: its wizard, which has the page, is for Bambu Lab
+    // printers alone.
+    I(item(
+        "calibration.flow_result",
+        "Save result",
+        "Save to Filament Preset",
+        When::Prepare,
+    )
+    .dots()),
 ];
 
 static INPUT_SHAPING: &[Node] = &[

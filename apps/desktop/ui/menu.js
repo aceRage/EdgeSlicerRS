@@ -564,6 +564,7 @@ const Menu = (() => {
       case 'calibration.pass2': return go(() => Calib.flowRate('flow_pass2'));
       case 'calibration.yolo': return go(() => Calib.flowRate('flow_yolo'));
       case 'calibration.yolo_perfectionist': return go(() => Calib.flowRate('flow_yolo_perfectionist'));
+      case 'calibration.flow_result': return go(() => CalibResult.open());
       case 'calibration.tutorial': return go(Calib.tutorial);
       case 'help.shortcuts': return go(showShortcuts);
       case 'help.config_folder': return go(() => showFolder('data'));

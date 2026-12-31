@@ -714,6 +714,13 @@ printers on 127.0.0.1. None was ever sent to a printer.
   spool with a tag it is all that can be set. **differs**: the results are
   those of the nozzle the slot feeds; while the printer has not listed them
   the slot keeps the one it has; "Reset" leaves it too.
+  "New" beside it is the reference's "New Flow Dynamic Calibration"
+  (CaliHistoryDialog.cpp): a name (40 characters) and a "Factor K" (0 to 1)
+  measured with the slot's filament, kept on the printer
+  (`extrusion_cali_set`) once the question is confirmed, which says when one
+  of that name is written over; the list is asked for again and the new one
+  picked, for "Confirm" to give to the slot. **differs**: it is kept with
+  the slot's extruder and nozzle, where the reference names extruder -1.
   **not here**: reading a tag again, typing a factor K for a P1P with old
   firmware (`extrusion_cali_set`).
 - **"AMS Settings"** (`src/device/bambu_options.rs`; AMSSetting.cpp): a
@@ -2345,6 +2352,26 @@ prints no faster than the result just saved. Checked by the session's tests and 
 eye at 1280, dark and light: a test at 0.08 and at 0.2 mm, the result into
 a new preset, the second row and the raised limit, Undo, and the flow
 table's button.
+
+"Save flow rate result" and "Save pressure advance result"
+(CalibrationWizardSavePage.cpp, CalibrationWizard.cpp `save_preset`;
+`calib-result.js`, `src/api/max_flow/calibrated.rs`), from "Save result…" of
+the Flow rate menu and of "PA Calibration": the test, the filament it goes
+to, the flow ratio the test was printed with (the project's), the block
+with the smoothest top surface (-20 to 20 for Pass 1, -9 to 0 for Pass 2,
+the tiles' own steps for the YOLO tests), and the flow ratio that makes
+(ratio x (100 + block) / 100; for YOLO ratio + block; call `calibrated`); or
+the pressure advance itself, 0 to 1. "Save" (`calibrated_save`) writes
+`filament_flow_ratio`, or `pressure_advance` and its switch. As above, a
+vendor's filament gets a preset of the person's over it, "X Flow Rate
+Calibrated" offered, which the project goes on with, so that Pass 2 starts
+from Pass 1's result; "Undo" puts another one back.
+**Differs**: the C++ has these pages in its wizard for Bambu Lab printers
+alone, without the YOLO tests, and writes a pressure advance to the printer
+only (here at the slot's "PA Profile"); a preset with values for two nozzle
+flows has the one printed at changed, where the C++'s one value takes the
+place of both.
+**Not here**: the wizard's own prints and the results an X1 measures itself.
 
 VFA (`calib_VFA`, the dialog `VFA_Test_Dlg`): "VFA test" with "Settings"
 ("Start speed: " 40, "End speed: " 200, "Step: " 10, mm/s after each;
