@@ -330,44 +330,98 @@ async function callOut(name, args) {
   return answer;
 }
 
-// A menu at a point: items are [label, action, { checked, disabled }] or null for a line.
-// An item is [label, action, more] or null for a line. `more` may have
-// `disabled`, `checked` (a mark that it is on), `title` (its tooltip) and
+// A menu at a point. An item is [label, action, more], null for a line, or a
+// string: the heading of the rows under it, up to the next line or heading.
+// `more` may have `disabled`, `why` (what an entry that is off waits for, its
+// tooltip then), `checked` (a mark that it is on), `title` (its tooltip),
+// `key` (its shortcut, at the right) and
 // `items`: a menu of its own that opens beside it (a sub-menu, as the
 // reference's "Mirror" and "Split" are), by the pointer, a click or Right,
 // and closes with Left or Escape; its items may have menus of their own.
 // `depth` is 0 for the menu at the point, 1 for one beside it, and so on.
+// An entry that is off is aria-disabled, not disabled: the pointer still
+// reaches it, for its tooltip.
+const MENU_ROWS = 'button:not([aria-disabled="true"])';
 function menuButtons(items, depth) {
-  return items.map((item) => {
-    if (!item) return el('hr');
-    const [label, action, more = {}] = item;
-    const button = el('button', { type: 'button', textContent: label, disabled: Boolean(more.disabled) });
-    // A colour that means something (a filament's), before the words.
-    if (more.swatch) button.prepend(el('span', { className: 'swatch', style: `background:${more.swatch}` }));
-    if (more.title) button.title = more.title;
-    button.setAttribute('role', 'checked' in more ? 'menuitemradio' : 'menuitem');
-    if ('checked' in more) button.setAttribute('aria-checked', String(more.checked));
-    if (more.items) {
-      button.classList.add('has-sub');
-      button.setAttribute('aria-haspopup', 'menu');
-      button.setAttribute('aria-expanded', 'false');
-      const mark = el('span', { className: 'sub-mark' });
-      mark.setAttribute('aria-hidden', 'true');
-      button.append(mark);
-      const open = (focus) => showSubmenu(button, more.items, focus, depth);
-      button.addEventListener('click', () => open(true));
-      button.addEventListener('pointerenter', () => { if (!button.disabled) open(false); });
-      button.addEventListener('keydown', (event) => { if (event.key === 'ArrowRight') { event.preventDefault(); open(true); } });
-      return button;
+  const nodes = [];
+  let into = null;
+  for (const item of items) {
+    if (!item) {
+      into = null;
+      nodes.push(el('hr'));
+    } else if (typeof item === 'string') {
+      const head = el('div', { className: 'menu-head', textContent: item });
+      head.setAttribute('aria-hidden', 'true');
+      into = el('div', { className: 'menu-group' }, head);
+      into.setAttribute('role', 'group');
+      into.setAttribute('aria-label', item);
+      nodes.push(into);
+    } else if (into) {
+      into.append(menuButton(item, depth));
+    } else {
+      nodes.push(menuButton(item, depth));
     }
-    button.addEventListener('pointerenter', () => hideSubmenus(depth));
-    button.addEventListener('click', () => { hideMenu(); action(); });
+  }
+  return nodes;
+}
+function menuButton([label, action, more = {}], depth) {
+  const off = Boolean(more.disabled);
+  const button = el('button', { type: 'button', textContent: label });
+  if (off) button.setAttribute('aria-disabled', 'true');
+  // A colour that means something (a filament's), before the words.
+  if (more.swatch) button.prepend(el('span', { className: 'swatch', style: `background:${more.swatch}` }));
+  const title = (off && more.why) || more.title;
+  if (title) button.title = title;
+  if (more.key) {
+    const key = el('span', { className: 'menu-key', textContent: more.key });
+    key.setAttribute('aria-hidden', 'true');
+    button.append(key);
+  }
+  button.setAttribute('role', 'checked' in more ? 'menuitemradio' : 'menuitem');
+  if ('checked' in more) button.setAttribute('aria-checked', String(more.checked));
+  if (more.items) {
+    button.classList.add('has-sub');
+    button.setAttribute('aria-haspopup', 'menu');
+    button.setAttribute('aria-expanded', 'false');
+    const mark = el('span', { className: 'sub-mark' });
+    mark.setAttribute('aria-hidden', 'true');
+    button.append(mark);
+    const open = (focus) => { if (off) hideSubmenus(depth); else showSubmenu(button, more.items, focus, depth); };
+    button.addEventListener('click', () => open(true));
+    button.addEventListener('pointerenter', () => open(false));
+    button.addEventListener('keydown', (event) => { if (event.key === 'ArrowRight') { event.preventDefault(); open(true); } });
     return button;
-  });
+  }
+  button.addEventListener('pointerenter', () => hideSubmenus(depth));
+  if (!off) button.addEventListener('click', () => { hideMenu(); action(); });
+  return button;
+}
+// A menu's items from groups of rows, a line between two of them. What is
+// not there (null, false) is left out, and a group with nothing in it. A
+// group may begin with its heading, which stands in place of the line.
+function menuGroups(...groups) {
+  const items = [];
+  for (const group of groups) {
+    const rows = group.filter(Boolean);
+    const headed = typeof rows[0] === 'string';
+    if (rows.length === (headed ? 1 : 0)) continue;
+    if (items.length && !headed) items.push(null);
+    items.push(...rows);
+  }
+  return items;
+}
+// A sub-menu of such groups: nothing where they are empty, and a row on its
+// own where there is one only. Off while every row in it is.
+function menuSub(label, groups, more = {}) {
+  const items = menuGroups(...groups);
+  const rows = items.filter((item) => item && typeof item !== 'string');
+  if (rows.length < 2) return rows[0] || null;
+  const [, , first = {}] = rows[0];
+  return [label, null, { disabled: rows.every(([, , own = {}]) => own.disabled), why: first.why, ...more, items }];
 }
 // Up, Down, Home and End go through a menu's entries.
 function walkMenu(event) {
-  const rows = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+  const rows = [...event.currentTarget.querySelectorAll(MENU_ROWS)];
   const at = rows.indexOf(document.activeElement);
   const to = {
     ArrowDown: (at + 1) % rows.length,
@@ -389,7 +443,7 @@ function showMenu(x, y, items) {
   const box = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - box.width - 4))}px`;
   menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - box.height - 4))}px`;
-  const first = menu.querySelector('button:not(:disabled)');
+  const first = menu.querySelector(MENU_ROWS);
   if (first) first.focus();
 }
 // The menus beside the one at the point, each beside the one before it.
@@ -417,7 +471,7 @@ function submenu(depth) {
 function showSubmenu(button, items, focus, depth) {
   const node = submenu(depth);
   if (node.from === button && !node.hidden) {
-    if (focus) { const first = node.querySelector('button:not(:disabled)'); if (first) first.focus(); }
+    if (focus) { const first = node.querySelector(MENU_ROWS); if (first) first.focus(); }
     return;
   }
   hideSubmenus(depth);
@@ -430,7 +484,7 @@ function showSubmenu(button, items, focus, depth) {
   const right = at.right + box.width + 4 <= window.innerWidth;
   node.style.left = `${right ? at.right + 2 : Math.max(4, at.left - box.width - 2)}px`;
   node.style.top = `${Math.max(4, Math.min(at.top - 4, window.innerHeight - box.height - 4))}px`;
-  if (focus) { const first = node.querySelector('button:not(:disabled)'); if (first) first.focus(); }
+  if (focus) { const first = node.querySelector(MENU_ROWS); if (first) first.focus(); }
 }
 // Closes those beside the menu of a depth.
 function hideSubmenus(depth = 0) {

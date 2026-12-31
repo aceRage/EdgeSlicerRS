@@ -662,3 +662,19 @@ Last notification: %s
 Gets notifications
 %1% prints with "%2%" now, not with these values.
 There are no values for %1% mm nozzles here: they print with those for %2% mm. Link the nozzle sizes and edit by nozzle size again to add them.
+It stands on the plate already
+It is in the middle of the plate already
+It is in one piece
+No colours are painted on it
+Mirrors one copy at a time
+Cuts one copy at a time
+Needs a printer, and an object that was not cut and is printable in all its copies
+Needs a printer, and objects that were not cut
+Needs the prime tower
+It did not come from a file
+Not for an object that was cut
+Takes some of the printed parts out of an object that was not cut, never all of them
+Nothing stands on this plate
+It is the first plate
+It is the only plate
+Choose a printer first

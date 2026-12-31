@@ -914,153 +914,199 @@
       const { values, set, off } = await this.host.call('item_settings', { project, object: object.id });
       const item = (label, key) => {
         const on = (set[key] ?? values[key]) === '1';
-        return [label, () => this.commit({ op: 'item_set', object: object.id, key, value: on ? '0' : '1' }), { checked: on, disabled: off.includes(key) }];
+        return [label, () => this.commit({ op: 'item_set', object: object.id, key, value: on ? '0' : '1' }), { checked: on, disabled: off.includes(key), why: t('Needs the prime tower') }];
       };
-      return [t('Flush Options'), null, { items: [
+      return [
+        t('Flush Options'),
         item(t("Flush into objects' infill"), 'flush_into_infill'),
         item(t('Flush into this object'), 'flush_into_objects'),
         item(t("Flush into objects' support"), 'flush_into_support'),
-      ] }];
+      ];
     },
 
-    // The menu of what is selected (GUI_Factories.cpp, the object menu).
+    // "Mirror" of the object or part menus, which mirrors along an axis.
+    mirrorMenu(mirror, more = {}) {
+      return [t('Mirror'), null, {
+        title: t('Mirror object'),
+        ...more,
+        items: [
+          [t('Along X axis'), mirror('x'), { title: t('Mirror along the X axis') }],
+          [t('Along Y axis'), mirror('y'), { title: t('Mirror along the Y axis') }],
+          [t('Along Z axis'), mirror('z'), { title: t('Mirror along the Z axis') }],
+        ],
+      }];
+    },
+
+    // "Delete", the last row of a menu; its key is not the menu bar's on a Mac.
+    deleteRow() {
+      return [t('Delete'), () => this.remove(), { key: Menu.keyOf('edit.delete') || '⌫', title: t('Delete the selected object') }];
+    },
+
+    // "Add part", "Add negative part" and the rest (GUI_Factories.cpp
+    // `append_menu_items_add_volume`), for one object: from a file
+    // ("Load...") or a generic shape (shapes.js).
+    addingTo(object, copy, x, y) {
+      const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer'],
+        ...GL.SEAMS.map(([label, seam]) => [label, 'precise_seam', { seam }])]
+        .map(([label, kind, more = {}]) => [label, null, {
+          items: menuGroups(
+            [[t('Load...'), () => this.addPart(object, copy, kind, more)]],
+            window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, ...more, shape, size }, { part: true }), !this.hasPrinter()),
+            // "Text" (`append_menu_item_add_text`), where the menu was
+            // opened, for a part, a negative part and a modifier.
+            // "SVG" (`append_menu_item_add_svg`) likewise.
+            // "SVG (Split)" makes parts only.
+            GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [[t('Text'), () => this.addText(kind, copy, x, y)], ...this.drawings(kind, copy, x, y)] : [],
+          ),
+        }]);
+      adding.push([t('Add precise seam'), null, { items: adding.splice(5) }]);
+      return adding;
+    },
+
+    // "Edit cut..." and "Copy cut to...", for an object a cut kept
+    // editable made (GUI_Factories.cpp `append_menu_item_edit_cut`,
+    // `append_menu_item_copy_cut`).
+    cutRows(object, copy) {
+      if (!object || !object.cut_recipe || !GL.cutter) return [];
+      const data = this.data();
+      const targets = data.objects.map((target, at) => {
+        const placing = data.placings.find((held) => held.object === at);
+        if (!placing) return null;
+        // The object's name and, for one of several parts, theirs
+        // (CutRecipe.cpp `cut_target_label`).
+        const names = (target.part_list || []).filter((part) => part.kind === 'part').map((part) => part.name || 'part');
+        let label = target.name || 'Object';
+        if (names.length > 1) label += ` (${names.slice(0, 3).join(', ')}${names.length > 3 ? `, +${names.length - 3} more` : ''})`;
+        if (target === object) label += t(' (this object)');
+        return [`${at + 1}. ${label}`, () => GL.cutter.copyCut(copy.id, placing.id), { title: t("Open the Cut gizmo on this object with the selected object's cut - plane, surface and connectors - applied in this object's own model space") }];
+      }).filter(Boolean);
+      return [
+        [t('Edit cut...'), () => GL.cutter.editCut(copy.id), { title: t('Edit the cut that produced this object') }],
+        [t('Copy cut to...'), null, { title: t('Set this cut up on an object, ready to cut it the same way'), items: targets }],
+      ];
+    },
+
+    // The menu of the objects selected (GUI_Factories.cpp
+    // `create_extra_object_menu`, `object_menu`, `multi_selection_menu`),
+    // in groups of our own: what only this object has; the object as a
+    // whole; how it prints; where it stands and its shape; how it is shown
+    // and its files; "Delete". What can never apply to what is selected is
+    // left out; what could, but not now, is off and says why.
     async menu(x, y) {
       const data = this.data();
       const selection = this.stage.selection();
       if (!data || !selection.size) return;
       const copies = data.placings.filter((placing) => selection.has(placing.id));
+      const objects = [...new Set(copies.map((copy) => data.objects[copy.object]))];
+      // The object, where the copies are of one, and the copy, where it is one.
+      const object = objects.length === 1 ? objects[0] : null;
+      const one = copies.length === 1 ? copies[0] : null;
+      const ids = copies.map((copy) => copy.id);
       const printable = copies.every((copy) => copy.printable);
       const drops = this.autoDrop({ copies });
       const box = copies.reduce((all, copy) => (copy.box ? M.union(all, copy.box) : all), null);
-      // Plater.cpp `can_mirror`: what is selected is of one instance.
-      const one = copies.length === 1 ? copies[0] : null;
-      const mirror = (axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis });
       const target = this.splitTarget();
-      const painted = Boolean(target && target.part_list.some((one) => one.painted));
-      // "Add part", "Add negative part" and the rest (GUI_Factories.cpp
-      // `append_menu_items_add_volume`), for one object: from a file
-      // ("Load...") or a generic shape (shapes.js).
-      const object = one ? data.objects[one.object] : null;
-      const flushing = object && this.hasPrinter() ? await this.flushOptions(object).catch(() => null) : null;
-      const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer'],
-        ...GL.SEAMS.map(([label, seam]) => [label, 'precise_seam', { seam }])]
-        .map(([label, kind, more = {}]) => [label, null, {
-          disabled: !object,
-          items: [
-            [t('Load...'), () => this.addPart(object, one, kind, more)],
-            null,
-            ...window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, ...more, shape, size }, { part: true }), !this.hasPrinter()),
-            // "Text" (`append_menu_item_add_text`), where the menu was
-            // opened, for a part, a negative part and a modifier.
-            // "SVG" (`append_menu_item_add_svg`) likewise.
-            // "SVG (Split)" makes parts only.
-            ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], ...this.drawings(kind, one, x, y)] : []),
-          ],
-        }]);
-      adding.push([t('Add precise seam'), null, { disabled: !object, items: adding.splice(5) }]);
-      const printed = object && object.part_list.find((part) => part.kind === 'part');
-      const items = [
-        [t('Split'), null, {
-          disabled: !target || !(target.split.objects || painted),
-          title: t('Split the selected object'),
-          items: [
-            [t('To objects'), () => this.split(true), { disabled: !target || !target.split.objects, title: t('Split the selected object into multiple objects') }],
-            [t('To parts'), () => this.split(false), { disabled: !target || !target.split.parts, title: t('Split the selected object into multiple parts') }],
-            [t('By painted colour'), () => window.LayingOut.splitByColour({ object: target.id }), { disabled: !painted, title: t('Split the painted colours off as separate parts') }],
-          ],
-        }],
-        [t('Mirror'), null, {
-          disabled: !one,
-          title: t('Mirror object'),
-          items: [
-            [t('Along X axis'), mirror('x'), { title: t('Mirror along the X axis') }],
-            [t('Along Y axis'), mirror('y'), { title: t('Mirror along the Y axis') }],
-            [t('Along Z axis'), mirror('z'), { title: t('Mirror along the Z axis') }],
-          ],
-        }],
-        // GUI_Factories.cpp `append_menu_item_drop`.
-        [t('Drop'), () => this.dropDown({ copies }), { disabled: !this.canDrop({ box }) }],
-        [`${t('Delete')} Del`, () => this.remove()],
-        null,
-        // An object of one part never shows the part menu, and one of several
-        // has its first part filled from here (`Plater::apply_image_fill`).
-        this.imageFill(object && object.id, printed && printed.id, Boolean(printed)),
-        // GUI_Factories.cpp `append_menu_item_merge_parts_to_single_part`
-        // (`create_extra_object_menu`; the part menu shown,
-        // `create_bbl_part_menu`, has none).
-        [t('Mesh boolean'), () => this.commit({ op: 'mesh_boolean_object', object: object.id }), { disabled: !object || !object.split.objects, title: t('Mesh boolean operations including union and subtraction') }],
-        // GUI_Factories.cpp `create_object_menu`, after "Simplify Model".
-        [t('Split to fit the printer...'), () => { if (this.tool !== 'fit') this.setTool('fit'); }, { disabled: !this.usable('fit'), title: t('Cut this object into parts that each fit the printer') }],
-        // GUI_Factories.cpp `create_extra_object_menu`: bake.js.
-        [t('Bake stabilizers...'), () => attempt(() => window.Baking.show(object.id, 'stabilizers')), { disabled: !object, title: t('Turn this object\'s side stabilizers into real geometry, as a separate object or a part, so they print in any slicer') }],
-        [t('Bake fins...'), () => attempt(() => window.Baking.show(object.id, 'fins')), { disabled: !object, title: t('Turn this object\'s support fins, fin walls and brim fins into real geometry, as a part of the object or a separate object, so they print in any slicer') }],
-        ...adding,
-        // GUI_Factories.cpp `append_menu_item_layers_editing`, and "Edit
-        // Process Settings" (`append_menu_item_edit_process`): objsettings.js.
-        [window.ObjectSettings.WORDS.heightRange, () => window.ObjectSettings.heightRange(object.id, copies.filter((copy) => copy.object === one.object).map((copy) => copy.id)), { disabled: !object }],
-        // With it (`append_menu_item_layers_editing`), for the objects selected.
-        [t('Color Pattern...'), () => window.ColorPattern.show([...new Set(copies.map((copy) => data.objects[copy.object].id))]), { title: t('Color bands of the object by height: start, band height, gap, repeat and a filament sequence') }],
-        null,
-        [`${t('Clone')} Ctrl+K`, () => window.LayingOut.clone([...selection])],
-        // GUI_Factories.cpp `append_menu_item_instance_to_object`, for
-        // copies of an object that has more than one.
-        ...this.apart(copies),
-        // GUI_Factories.cpp `append_menu_item_fill_bed`.
-        [t('Fill bed with copies'), () => window.attempt(() => window.LayingOut.fill()), { disabled: window.LayingOut.fillable() === null, title: t('Fill the remaining area of bed with copies of the selected object') }],
-        [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
-        // GUI_Factories.cpp `append_menu_item_auto_drop`: checked when it
-        // is on for all of them; a click sets all to the other.
-        [t('Auto-Drop'), () => this.setAutoDrop({ copies }, !drops), { checked: drops, title: t('Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.') }],
-        // `append_menu_item_merge_to_multipart_object`.
-        ...(copies.length > 1 ? [[t('Assemble'), () => this.commit({ op: 'assemble', copies: [...selection] }, { select: true }), { title: t('Assemble the selected objects to an object with multiple parts') }]] : []),
-        // GUI_Factories.cpp `create_extra_object_menu`.
-        [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
-        [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
-        ...this.units([...new Set(copies.map((copy) => data.objects[copy.object]))].map((held) => ({ id: held.id, parts: held.part_list }))),
-        ...this.files([...new Set(copies.map((copy) => data.objects[copy.object]))], null),
-        // GUI_Factories.cpp `append_menu_item_per_object_settings`.
-        [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
-        ...(flushing ? [flushing] : []),
-        ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
-        null,
-        this.visibility([...new Set(copies.map((copy) => `object ${data.objects[copy.object].id}`))]),
-        // GUI_Factories.cpp `append_menu_item_scale_selection_to_fit_print_volume`.
-        [`${t('Scale to build volume')}...`, () => attempt(() => window.LayingOut.scaleToVolume(copies.map((copy) => copy.id))), {
-          disabled: !this.hasPrinter() || copies.some((copy) => data.objects[copy.object].cut), title: t('Scale an object to fit the build volume'),
-        }],
-        // GUI_Factories.cpp `append_menu_item_export_stl`.
-        // `append_menu_item_save_custom_model`.
-        [`${t('Save to Custom Models')}...`, () => attempt(() => window.CustomModels.save(this.wholeObjects())), window.CustomModels.saves(copies)],
-        [`${t('Export as one STL')}...`, () => attempt(() => Menu.exportStl({ copies: copies.map((copy) => copy.id) }))],
-        ...(copies.length > 1 ? [[`${t('Export as STLs')}...`, () => attempt(() => Menu.exportStls({ copies: copies.map((copy) => copy.id) }))]] : []),
-      ];
-      // An object of one drawing is edited as a whole.
-      if (GL.svger && GL.svger.selected()) items.push([t('Edit SVG'), () => this.setTool('svg')]);
-      const raised = copies.length === 1 && object ? object.part_list : [];
-      if (raised.length === 1 && (raised[0].svg || raised[0].text)) items.push(window.ImageTrace.outlineItem(object.id, raised[0].id, copies[0].id));
-      const traced = raised.find((part) => part.trace);
-      if (traced) items.push([`${t('Edit image trace')}...`, () => window.ImageTrace.edit(object.id, traced.id, copies[0]), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }]);
-      if (object && object.image_recipe && copies.length === 1) items.push([`${t('Edit image object')}...`, () => window.ImageObject.edit(object.id), { title: t('Change the settings this object was made with from its image') }]);
-      if (copies.length === 1 && GL.objects) items.push([t('Rename'), () => GL.objects.rename(data.objects[copies[0].object].id)]);
-      // "Edit cut..." and "Copy cut to...", for an object a cut kept
-      // editable made (GUI_Factories.cpp `append_menu_item_edit_cut`,
-      // `append_menu_item_copy_cut`).
-      if (object && object.cut_recipe && GL.cutter) {
-        items.push(null, [t('Edit cut...'), () => GL.cutter.editCut(one.id), { title: t('Edit the cut that produced this object') }]);
-        const targets = data.objects.map((target, at) => {
-          const placing = data.placings.find((held) => held.object === at);
-          if (!placing) return null;
-          // The object's name and, for one of several parts, theirs
-          // (CutRecipe.cpp `cut_target_label`).
-          const names = (target.part_list || []).filter((part) => part.kind === 'part').map((part) => part.name || 'part');
-          let label = target.name || 'Object';
-          if (names.length > 1) label += ` (${names.slice(0, 3).join(', ')}${names.length > 3 ? `, +${names.length - 3} more` : ''})`;
-          if (target === object) label += t(' (this object)');
-          return [`${at + 1}. ${label}`, () => GL.cutter.copyCut(one.id, placing.id), { title: t("Open the Cut gizmo on this object with the selected object's cut - plane, surface and connectors - applied in this object's own model space") }];
-        }).filter(Boolean);
-        items.push([t('Copy cut to...'), null, { title: t('Set this cut up on an object, ready to cut it the same way'), items: targets }]);
-      }
-      this.host.menu(x, y, items);
+      const painted = Boolean(target && target.part_list.some((part) => part.painted));
+      const flushing = object && this.hasPrinter() ? await this.flushOptions(object).catch(() => []) : [];
+      const parts = object ? object.part_list : [];
+      const printed = parts.find((part) => part.kind === 'part');
+      const traced = parts.find((part) => part.trace);
+      const { ObjectSettings, LayingOut, ImageTrace } = window;
+      this.host.menu(x, y, menuGroups(
+        [
+          // An object of one drawing is edited as a whole.
+          one && GL.svger && GL.svger.selected() && [t('Edit SVG'), () => this.setTool('svg')],
+          one && traced && [`${t('Edit image trace')}...`, () => ImageTrace.edit(object.id, traced.id, one), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }],
+          one && object.image_recipe && [`${t('Edit image object')}...`, () => window.ImageObject.edit(object.id), { title: t('Change the settings this object was made with from its image') }],
+          ...(one ? this.cutRows(object, one) : []),
+        ],
+        [
+          // `append_menu_item_merge_to_multipart_object`.
+          copies.length > 1 && [t('Assemble'), () => this.commit({ op: 'assemble', copies: ids }, { select: true }), { title: t('Assemble the selected objects to an object with multiple parts') }],
+          object && GL.objects && [t('Rename'), () => GL.objects.rename(object.id)],
+          [t('Clone'), () => LayingOut.clone([...selection]), { key: Menu.keyOf('edit.clone') }],
+          // `append_menu_item_fill_bed`.
+          object && [t('Fill bed with copies'), () => attempt(() => LayingOut.fill()), {
+            disabled: LayingOut.fillable() === null,
+            why: t('Needs a printer, and an object that was not cut and is printable in all its copies'),
+            title: t('Fill the remaining area of bed with copies of the selected object'),
+          }],
+          // `append_menu_item_instance_to_object`, for copies of an object
+          // that has more than one.
+          ...this.apart(copies),
+        ],
+        [
+          menuSub(t('Print settings'), [
+            [
+              // `append_menu_item_per_object_process`, `append_menu_item_per_object_settings`,
+              // `append_menu_item_layers_editing`: objsettings.js.
+              [ObjectSettings.WORDS.editProcess, () => ObjectSettings.editProcess()],
+              object && [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { title: t('Edit print parameters for a single object') }],
+              object && [ObjectSettings.WORDS.heightRange, () => ObjectSettings.heightRange(object.id, ids)],
+              object && [t('Support groups...'), () => window.SupportGroups.show(object.id), { title: t('Name and edit this object\'s support groups') }],
+            ],
+            [
+              printed && t('Color'),
+              [t('Color Pattern...'), () => window.ColorPattern.show(objects.map((held) => held.id)), { title: t('Color bands of the object by height: start, band height, gap, repeat and a filament sequence') }],
+              // An object of one part never shows the part menu, and one of
+              // several has its first part filled from here
+              // (`Plater::apply_image_fill`).
+              printed && this.imageFill(object.id, printed.id),
+            ],
+            flushing,
+          ]),
+          [t('Printable'), () => this.commit({ op: 'printable', copies: ids, value: !printable }), { checked: printable }],
+        ],
+        [
+          menuSub(t('Position'), [[
+            // `append_menu_item_drop`.
+            [t('Drop'), () => this.dropDown({ copies }), { disabled: !this.canDrop({ box }), why: t('It stands on the plate already') }],
+            // `append_menu_item_auto_drop`: checked when it is on for all of
+            // them; a click sets all to the other.
+            [t('Auto-Drop'), () => this.setAutoDrop({ copies }, !drops), { checked: drops, title: t('Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.') }],
+            // `append_menu_item_scale_selection_to_fit_print_volume`.
+            [`${t('Scale to build volume')}...`, () => attempt(() => LayingOut.scaleToVolume(ids)), {
+              disabled: !this.hasPrinter() || objects.some((held) => held.cut),
+              why: t('Needs a printer, and objects that were not cut'),
+              title: t('Scale an object to fit the build volume'),
+            }],
+          ]]),
+          // Plater.cpp `can_mirror`: what is selected is of one instance.
+          object && this.mirrorMenu((axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis }), { disabled: !one, why: t('Mirrors one copy at a time') }),
+          object && menuSub(t('Split'), [[
+            [t('To objects'), () => this.split(true), { disabled: !target || !target.split.objects, why: t('It is in one piece'), title: t('Split the selected object into multiple objects') }],
+            [t('To parts'), () => this.split(false), { disabled: !target || !target.split.parts, why: t('It is in one piece'), title: t('Split the selected object into multiple parts') }],
+            [t('By painted colour'), () => LayingOut.splitByColour({ object: target.id }), { disabled: !painted, why: t('No colours are painted on it'), title: t('Split the painted colours off as separate parts') }],
+            // `create_extra_object_menu`, after "Simplify Model".
+            [t('Split to fit the printer...'), () => { if (this.tool !== 'fit') this.setTool('fit'); }, { disabled: !this.usable('fit'), why: t('Cuts one copy at a time'), title: t('Cut this object into parts that each fit the printer') }],
+          ]], { title: t('Split the selected object') }),
+          menuSub(t('Shape'), [
+            [
+              // `append_menu_item_merge_parts_to_single_part`.
+              object && [t('Mesh boolean'), () => this.commit({ op: 'mesh_boolean_object', object: object.id }), { disabled: !object.split.objects, why: t('It is in one piece'), title: t('Mesh boolean operations including union and subtraction') }],
+              ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
+            ],
+            // `create_extra_object_menu`: bake.js.
+            object ? [
+              [t('Bake stabilizers...'), () => attempt(() => window.Baking.show(object.id, 'stabilizers')), { title: t('Turn this object\'s side stabilizers into real geometry, as a separate object or a part, so they print in any slicer') }],
+              [t('Bake fins...'), () => attempt(() => window.Baking.show(object.id, 'fins')), { title: t('Turn this object\'s support fins, fin walls and brim fins into real geometry, as a part of the object or a separate object, so they print in any slicer') }],
+            ] : [],
+            this.units(objects.map((held) => ({ id: held.id, parts: held.part_list }))),
+          ]),
+          object && [t('Add'), null, { items: this.addingTo(object, copies[0], x, y) }],
+        ],
+        [
+          this.visibility(objects.map((held) => `object ${held.id}`)),
+          this.fileMenu(objects, null, [
+            [`${t('Export as one STL')}...`, () => attempt(() => Menu.exportStl({ copies: ids }))],
+            copies.length > 1 && [`${t('Export as STLs')}...`, () => attempt(() => Menu.exportStls({ copies: ids }))],
+            one && parts.length === 1 && (parts[0].svg || parts[0].text) && ImageTrace.outlineItem(object.id, parts[0].id, one.id),
+            // `append_menu_item_save_custom_model`.
+            [`${t('Save to Custom Models')}...`, () => attempt(() => window.CustomModels.save(this.wholeObjects())), window.CustomModels.saves(copies)],
+          ]),
+        ],
+        [this.deleteRow()],
+      ));
     },
 
     // A generic shape is sized by the printer's bed.
@@ -1111,9 +1157,9 @@
 
     // "Apply image fill..." of a part (GUI_Factories.cpp
     // `append_menu_item_image_fill`; the window is image-fill.js).
-    imageFill(object, part, on) {
+    imageFill(object, part) {
       return [t('Apply image fill...'), () => attempt(() => ImageFills.open(this.host.project().id, object, part)), {
-        disabled: !on || !this.filamentCount(),
+        disabled: !this.filamentCount(),
         title: t('Put an image or a gradient on this part, printed with the filaments you allow'),
       }];
     },
@@ -1139,83 +1185,75 @@
       const middle = plate && plate.box ? [(plate.box[0] + plate.box[2]) / 2, (plate.box[1] + plate.box[3]) / 2] : null;
       const centre = box ? M.centre(box) : null;
       const centred = !middle || !centre || (Math.abs(centre[0] - middle[0]) < 1e-6 && Math.abs(centre[1] - middle[1]) < 1e-6);
-      const mirror = (axis) => () => this.commit({ op: 'part_mirror', copy: items[0].copy.id, parts: ids, axis });
       const part = this.splitPart();
-      const painted = items.length === 1 && items[0].part.painted;
       // "Change type": the reference asks in a dialog ("Choose part type");
       // here the same choices are a sub-menu.
       const types = [[t('Part'), 'part'], [t('Negative Part'), 'negative'], [t('Modifier'), 'modifier'], [t('Support Blocker'), 'support_blocker'], [t('Support Enforcer'), 'support_enforcer'], [t('Precise Seam'), 'precise_seam']];
-      const filaments = this.filamentCount();
       const own = items.length === 1 ? items[0].part.own : undefined;
-      const menu = [
-        [`${t('Delete')} Del`, () => this.remove(), { title: t('Delete the selected object') }],
-        // "Edit text" (`append_menu_item_edit_text`), for one text part.
-        ...(items.length === 1 && items[0].part.text ? [[t('Edit text'), () => this.setTool('text')]] : []),
-        // "Edit SVG" (`append_menu_item_edit_svg`), for one of a drawing.
-        ...(items.length === 1 && items[0].part.svg ? [[t('Edit SVG'), () => this.setTool('svg')]] : []),
-        // Of a traced picture, "Edit trace..." without its panel first.
-        ...(items.length === 1 && items[0].part.trace ? [[`${t('Edit image trace')}...`, () => window.ImageTrace.edit(object, ids[0], items[0].copy), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }]] : []),
-        // `append_menu_item_export_dxf`.
-        ...(items.length === 1 && (items[0].part.svg || items[0].part.text) ? [window.ImageTrace.outlineItem(object, ids[0], items[0].copy.id)] : []),
-        ...(GL.meshTools ? GL.meshTools.partItems(object, ids) : []),
-        [t('Center'), shift(centre && middle ? [middle[0] - centre[0], middle[1] - centre[1], 0] : [0, 0, 0]), { disabled: centred }],
-        [t('Drop'), () => this.dropDown({ copies: items }), { disabled: !this.canDrop({ box }) }],
-        [t('Mirror'), null, {
-          title: t('Mirror object'),
-          items: [
-            [t('Along X axis'), mirror('x'), { title: t('Mirror along the X axis') }],
-            [t('Along Y axis'), mirror('y'), { title: t('Mirror along the Y axis') }],
-            [t('Along Z axis'), mirror('z'), { title: t('Mirror along the Z axis') }],
-          ],
-        }],
-        // "Separate", and for several "Assemble Separately" (GUI_Factories.cpp
-        // `append_menu_item_assemble_separately`): not all the printed ones.
-        [items.length === 1 ? t('Separate') : t('Assemble Separately'), () => this.commit({ op: 'part_separate', object, parts: ids }, { select: true }), {
-          disabled: !this.separates(data.objects[items[0].object], ids),
-          title: items.length === 1 ? t('Move this part into a new object, keeping its position in space') : t('Move the selected parts into a new assembly, keeping their position in space'),
-        }],
-        [t('Split'), null, {
-          disabled: !part && !painted,
-          title: t('Split the selected object'),
-          items: [
-            [t('To objects'), null, { disabled: true, title: t('Split the selected object into multiple objects') }],
-            [t('To parts'), () => this.split(false), { disabled: !part, title: t('Split the selected object into multiple parts') }],
-            [t('By painted colour'), () => window.LayingOut.splitByColour({ object, part: ids[0] }), { disabled: !painted, title: t('Split the painted colours off as separate parts') }],
-          ],
-        }],
-        this.imageFill(object, ids[0], items.length === 1 && items[0].part.kind === 'part'),
-        null,
-        [t('Change type'), null, {
-          disabled: items.length !== 1,
-          items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: kinds.size === 1 && kinds.has(kind) }]),
-        }],
-        // `append_menu_item_precise_seam_type`, for such parts alone.
-        ...(kinds.size === 1 && kinds.has('precise_seam') ? [[t('Precise Seam Type'), null, {
-          title: t('Choose precise seam subtype'),
-          items: GL.SEAMS.map(([label, seam]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind: 'precise_seam', seam }), { checked: items.some((item) => item.part.seam === seam) }]),
-        }]] : []),
-        ...this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
-        ...this.files([data.objects[items[0].object]], items.map((item) => item.part)),
-        [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { disabled: items.length !== 1, title: t('Edit print parameters for a single object') }],
-        this.visibility(ids.map((id) => `part ${id}`)),
-        // GUI_Factories.cpp `append_menu_item_export_stl_part`.
-        [`${t('Export part as STL')}...`, () => attempt(() => Menu.exportStl({ copies: [items[0].copy.id], part: ids[0] })), { disabled: items.length !== 1, title: t('Export only the selected part as an STL file, positioned as it sits on the plate') }],
-      ];
-      // "Change Filament", for parts and modifiers, when there is more
-      // than one filament (`append_menu_item_change_filament`).
-      if (filaments > 1 && [...kinds].every((kind) => kind === 'part' || kind === 'modifier')) {
-        const names = this.filamentNames();
-        const set = (filament) => () => this.commit({ op: 'part_filament', object, parts: ids, filament });
-        menu.push([items.length === 1 ? t('Change Filament') : t('Set Filament for selected items'), null, {
-          title: t('Change Filament'),
-          items: [
-            [t('Default'), set(0), { checked: own === null }],
-            ...Array.from({ length: filaments }, (_, at) => [names[at] || fmt(t('Filament %d'), at + 1), set(at + 1), { checked: own === at + 1 }]),
-          ],
-        }]);
-      }
-      menu.push(...window.SupportGroups.menuItem(object, items, sets));
-      this.host.menu(x, y, menu);
+      // What is of one part alone, and its rows.
+      const [{ part: only, copy }] = items;
+      const one = items.length === 1;
+      const drawn = one && (only.svg || only.text);
+      // The object menu's groups, in its order.
+      this.host.menu(x, y, menuGroups(
+        [
+          // `append_menu_item_edit_text`, `append_menu_item_edit_svg`.
+          one && only.text && [t('Edit text'), () => this.setTool('text')],
+          one && only.svg && [t('Edit SVG'), () => this.setTool('svg')],
+          // Of a traced picture, "Edit trace..." without its panel first.
+          one && only.trace && [`${t('Edit image trace')}...`, () => window.ImageTrace.edit(object, ids[0], copy), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }],
+        ],
+        [
+          one && [t('Change type'), null, { items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: only.kind === kind }]) }],
+          // `append_menu_item_precise_seam_type`, for such parts alone.
+          kinds.size === 1 && kinds.has('precise_seam') && [t('Precise Seam Type'), null, {
+            title: t('Choose precise seam subtype'),
+            items: GL.SEAMS.map(([label, seam]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind: 'precise_seam', seam }), { checked: items.some((item) => item.part.seam === seam) }]),
+          }],
+          // "Separate", and for several "Assemble Separately" (GUI_Factories.cpp
+          // `append_menu_item_assemble_separately`): not all the printed ones.
+          kinds.has('part') && [one ? t('Separate') : t('Assemble Separately'), () => this.commit({ op: 'part_separate', object, parts: ids }, { select: true }), {
+            disabled: !this.separates(data.objects[items[0].object], ids),
+            why: t('Takes some of the printed parts out of an object that was not cut, never all of them'),
+            title: one ? t('Move this part into a new object, keeping its position in space') : t('Move the selected parts into a new assembly, keeping their position in space'),
+          }],
+        ],
+        [
+          // "Change Filament", for parts and modifiers, when there is more
+          // than one filament (`append_menu_item_change_filament`).
+          [...kinds].every((kind) => kind === 'part' || kind === 'modifier') && this.filamentMenu(one, own === null ? 0 : own, (filament) => this.commit({ op: 'part_filament', object, parts: ids, filament })),
+          menuSub(t('Print settings'), [[
+            one && [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { title: t('Edit print parameters for a single object') }],
+            ...window.SupportGroups.menuItem(object, items, sets),
+            one && only.kind === 'part' && this.imageFill(object, ids[0]),
+          ]]),
+        ],
+        [
+          menuSub(t('Position'), [[
+            [t('Center'), shift(centre && middle ? [middle[0] - centre[0], middle[1] - centre[1], 0] : [0, 0, 0]), { disabled: centred, why: t('It is in the middle of the plate already') }],
+            [t('Drop'), () => this.dropDown({ copies: items }), { disabled: !this.canDrop({ box }), why: t('It stands on the plate already') }],
+          ]]),
+          this.mirrorMenu((axis) => () => this.commit({ op: 'part_mirror', copy: copy.id, parts: ids, axis })),
+          one && menuSub(t('Split'), [[
+            [t('To parts'), () => this.split(false), { disabled: !part, why: t('It is in one piece'), title: t('Split the selected object into multiple parts') }],
+            [t('By painted colour'), () => window.LayingOut.splitByColour({ object, part: ids[0] }), { disabled: !only.painted, why: t('No colours are painted on it'), title: t('Split the painted colours off as separate parts') }],
+          ]], { title: t('Split the selected object') }),
+          menuSub(t('Shape'), [
+            GL.meshTools ? GL.meshTools.partItems(object, ids) : [],
+            this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
+          ]),
+        ],
+        [
+          this.visibility(ids.map((id) => `part ${id}`)),
+          this.fileMenu([data.objects[items[0].object]], items.map((item) => item.part), [
+            // `append_menu_item_export_stl_part`.
+            one && [`${t('Export part as STL')}...`, () => attempt(() => Menu.exportStl({ copies: [copy.id], part: ids[0] })), { title: t('Export only the selected part as an STL file, positioned as it sits on the plate') }],
+            // `append_menu_item_export_dxf`.
+            drawn && window.ImageTrace.outlineItem(object, ids[0], copy.id),
+          ]),
+        ],
+        [this.deleteRow()],
+      ));
     },
 
     // Copies of one object made an object of their own, or, all of them,
@@ -1252,16 +1290,20 @@
       return !object.cut && out > 0 && out < printed.length;
     },
 
-    // "Reload from disk" and "Replace with STL" (GUI_Factories.cpp
-    // `append_menu_item_reload_from_disk` and its fellow): for the objects,
-    // or for `parts` of the one. A mesh is replaced for one part at a time.
-    files(objects, parts) {
+    // "File": "Reload from disk" and "Replace with STL" (GUI_Factories.cpp
+    // `append_menu_item_reload_from_disk` and its fellow), for the objects,
+    // or for `parts` of the one, then what writes files. A mesh is replaced
+    // for one part at a time.
+    fileMenu(objects, parts, writing) {
       const among = parts || objects.flatMap((object) => object.part_list);
       const which = parts ? { object: objects[0].id, parts: parts.map((part) => part.id) } : { objects: objects.map((object) => object.id) };
-      return [
-        [t('Reload from disk'), () => attempt(() => this.reload(which)), { disabled: !among.some((part) => part.file), title: t('Reload the selected parts from disk') }],
-        [t('Replace with STL'), () => attempt(() => this.replace(objects[0].id, among[0])), { disabled: among.length !== 1 || objects.some((object) => object.cut), title: t('Replace the selected part with new STL') }],
-      ];
+      return menuSub(t('File'), [
+        [
+          [t('Reload from disk'), () => attempt(() => this.reload(which)), { disabled: !among.some((part) => part.file), why: t('It did not come from a file'), title: t('Reload the selected parts from disk') }],
+          among.length === 1 && [t('Replace with STL'), () => attempt(() => this.replace(objects[0].id, among[0])), { disabled: objects.some((object) => object.cut), why: t('Not for an object that was cut'), title: t('Replace the selected part with new STL') }],
+        ],
+        writing,
+      ]);
     },
 
     // Reads parts from their files again (reloading.rs). Each file that is
@@ -1306,6 +1348,27 @@
       const project = this.host.project();
       const choices = project.choices || {};
       return (choices.source === 'presets' ? choices.filaments : (project.saved || {}).filaments) || [];
+    },
+
+    // "Change Filament" of one thing or several (GUI_Factories.cpp
+    // `append_menu_item_change_filament`): each by its number, colour and
+    // name, the one of now (`own`; 0 the default) marked. Nothing to choose
+    // from, nothing shown.
+    filamentMenu(one, own, set) {
+      const count = this.filamentCount();
+      if (count < 2) return null;
+      const names = this.filamentNames();
+      const colours = this.host.project().colours || [];
+      return [one ? t('Change Filament') : t('Set Filament for selected items'), null, {
+        title: t('Change Filament'),
+        items: [
+          [t('Default'), () => set(0), { checked: own === 0 }],
+          null,
+          ...Array.from({ length: count }, (_, at) => [`${at + 1} ${names[at] || fmt(t('Filament %d'), at + 1)}`, () => set(at + 1), {
+            checked: own === at + 1, ...(/^#[0-9a-f]{6}/i.test(colours[at] || '') ? { swatch: colours[at].slice(0, 7) } : {}),
+          }]),
+        ],
+      }];
     },
 
     // The menu of a plate (GUI_Factories.cpp `create_plate_menu`): see

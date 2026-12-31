@@ -847,7 +847,13 @@ const Menu = (() => {
     return Prefs.show();
   }
 
-  return { refresh, run, pageState, exportSliced, exportStl, exportStls, showFolder, get tree() { return tree; } };
+  // How an entry's key is shown ("⌘K"), for the menus at a point; nothing where it has none.
+  function keyOf(id) {
+    const item = find(id);
+    return (item && item.key) || '';
+  }
+
+  return { refresh, run, keyOf, pageState, exportSliced, exportStl, exportStls, showFolder, get tree() { return tree; } };
 })();
 
 // The first menu, and again as the session changes (app.js `tick` calls
