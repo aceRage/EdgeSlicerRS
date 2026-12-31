@@ -68,7 +68,7 @@ const Presets = (() => {
     };
     mark($('process'), on('process'));
     for (const select of $('filaments').querySelectorAll('select')) mark(select, on('filament', Number(select.dataset.filament)));
-    if (typeof showPrinterBlock === 'function' && state.printers) showPrinterBlock();
+    if (typeof showPrinterBlock === 'function' && state.project && state.printers) showPrinterBlock();
   }
 
   // ---- what each kind is on ----
@@ -345,7 +345,7 @@ const Presets = (() => {
           const option = data.options[row.key.split('#')[0]];
           const label = option ? option.label : t(row.label);
           // A process's value for one nozzle flow says which.
-          const name = row.flow ? `${label} (${t(row.flow)}${row.nozzle ? `, T${row.nozzle}` : ''})` : label;
+          const name = row.flow ? `${label} (${t(row.flow)}${row.size ? `, ${row.size} mm` : row.nozzle ? `, T${row.nozzle}` : ''})` : label;
           const [old, now] = await Promise.all([valueShown(kind, row.key, row.old), valueShown(kind, row.key, row.new)]);
           const cells = [
             el('td', { textContent: name, title: row.key }),

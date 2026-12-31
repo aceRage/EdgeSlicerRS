@@ -693,8 +693,8 @@ pub(super) struct Basis {
     /// The person's processes chosen for single nozzles, and those kept
     /// inside the project.
     pub(super) own_processes: Vec<(String, Settings)>,
-    /// The process's settings "Edit nozzles separately" or "Link nozzles"
-    /// laid out anew ([`flows::switched`]).
+    /// The process's settings "Edit nozzles separately", "Edit by nozzle
+    /// size" or their links laid out anew ([`flows::switched`]).
     pub(super) relaid: Vec<String>,
     /// The printer has its nozzles as they are set by hand
     /// ([`extruder_count::laid`]): what its preset itself has there, by the
@@ -922,7 +922,7 @@ impl Session {
             were
         });
         let mut relaid = Vec::new();
-        if choices.over.contains_key(flows::SEPARATE) {
+        if choices.over.keys().any(|name| flows::is_switch(name)) {
             let printer = (chosen.machine.as_ref().map(|(_, printer)| printer))
                 .or(project.as_deref())
                 .map_or(1, printer_rules::extruders);
@@ -1083,10 +1083,20 @@ impl Session {
         } else if let Some(separate) =
             (args.get("separate").and_then(Value::as_bool)).filter(|_| book == Book::Process)
         {
+            let how = (Apart::Nozzles, separate);
             let question =
-                self.nozzles_apart(args, separate, asked, &mut choices, &basis, file.as_deref())?;
+                self.set_apart(args, how, asked, &mut choices, &basis, file.as_deref())?;
             if let Some(question) = question {
                 return Ok(json!({ "question": question.json(flows::SEPARATE) }));
+            }
+        } else if let Some(by_size) =
+            (args.get("by_size").and_then(Value::as_bool)).filter(|_| book == Book::Process)
+        {
+            let how = (Apart::Sizes, by_size);
+            let question =
+                self.set_apart(args, how, asked, &mut choices, &basis, file.as_deref())?;
+            if let Some(question) = question {
+                return Ok(json!({ "question": question.json(flows::SIZES) }));
             }
         } else if let Some(from) = (book == Book::Process)
             .then(|| flows::copy_from(args))
@@ -1119,7 +1129,12 @@ impl Session {
             // One value by the name it is set under (`preset_transfer`).
             if let (Book::Process, (key, Some(place))) = (book, flows::split(name)) {
                 if !layout.takes(name, process) {
-                    return Err(format!("the process has no value of its own for {name}"));
+                    return Err(match place.nozzle.size() {
+                        Some(size) => format!(
+                            "{key}: the process has no values of its own for {size} mm nozzles (\"Edit by nozzle size\" on the Speed page gives it some)"
+                        ),
+                        None => format!("the process has no value of its own for {name}"),
+                    });
                 }
                 asked.view = View::at(place);
                 name = key;
@@ -1407,21 +1422,32 @@ impl Session {
         Ok(described(id, asked, &choices, &basis, filaments))
     }
 
-    /// "Edit nozzles separately" (`separate`): every nozzle gets values of
-    /// its own in the plate's process, those it prints with now. "Link
-    /// nozzles": all go on with the values of the nozzle shown, asked first
-    /// where another's would be lost (Tab.cpp `on_apply_nozzle_to_all`).
-    fn nozzles_apart(
+    /// "Edit nozzles separately": every nozzle gets values of its own in
+    /// the plate's process, those it prints with now. "Link nozzles": all go
+    /// on with the values of the nozzle shown, asked first where another's
+    /// would be lost (Tab.cpp `on_apply_nozzle_to_all`). The same for the
+    /// nozzle sizes, "Edit by nozzle size" and "Link nozzle sizes"
+    /// (`on_split_by_nozzle_size`).
+    fn set_apart(
         &self,
         args: &Value,
-        separate: bool,
+        (apart, on): (Apart, bool),
         asked: Asked,
         choices: &mut Choices,
         basis: &Basis,
         file: Option<&File>,
     ) -> Result<Option<needs::Question>, String> {
         let (process, layout) = basis.flows();
-        if edge_engine::nozzles_split(process) == separate {
+        let (split, by_size) = (
+            edge_engine::nozzles_split(process),
+            edge_engine::split_by_size(process),
+        );
+        if on
+            == match apart {
+                Apart::Nozzles => split,
+                Apart::Sizes => by_size,
+            }
+        {
             return Ok(None);
         }
         let mut settled = edge_config::reference_defaults().clone();
@@ -1432,30 +1458,52 @@ impl Session {
         );
         settled.overlay(&now.map_err(|failed| failed.to_string())?);
         let nozzles = printer_rules::extruders(&settled);
-        if separate && nozzles < 2 {
-            return Err("the printer has one nozzle".into());
-        }
-        if separate && edge_engine::split_by_size(process) {
-            return Err(by_size());
-        }
-        let from = match separate {
-            true => 0,
-            false => asked.view.nozzle().min(nozzles.saturating_sub(1)),
+        let sizes = edge_engine::nozzle_sizes(&settled);
+        let refused = match apart {
+            _ if !on => None,
+            Apart::Nozzles if nozzles < 2 => Some("the printer has one nozzle".into()),
+            Apart::Nozzles => by_size.then(sizes_first),
+            Apart::Sizes if sizes.len() < 2 => {
+                Some("the printer's nozzles are all of one size".into())
+            }
+            Apart::Sizes => split.then(nozzles_first),
         };
-        if !separate && edge_engine::nozzles_differ(&settled) {
+        if let Some(refused) = refused {
+            return Err(refused);
+        }
+        let from = match on {
+            true => layout.first(),
+            false => layout.shown(asked.view),
+        };
+        let lost = !on
+            && match apart {
+                Apart::Nozzles => edge_engine::nozzles_differ(&settled),
+                Apart::Sizes => edge_engine::sizes_differ(&settled),
+            };
+        if lost {
             match needs::answers(args)?.first() {
                 Some(true) => {}
                 Some(false) => return Ok(None),
                 None => {
-                    let nozzle = flows::nozzle_label(&settled, from, nozzles);
-                    return Ok(Some(needs::Question {
-                        title: tr("Link nozzles"),
-                        text: fill(
-                            &tr(
+                    let (title, text, of) = match apart {
+                        Apart::Nozzles => (
+                            tr("Link nozzles"),
+                            tr(
                                 "Use the %1% values for all nozzles? The other nozzles' own values will be discarded.",
                             ),
-                            &[&nozzle],
+                            flows::nozzle_label(&settled, layout.number(asked.view), nozzles),
                         ),
+                        Apart::Sizes => (
+                            tr("Link nozzle sizes"),
+                            tr(
+                                "Use the %1% mm values for all nozzle sizes? The other sizes' own values will be discarded.",
+                            ),
+                            from.size().unwrap_or_default(),
+                        ),
+                    };
+                    return Ok(Some(needs::Question {
+                        title,
+                        text: fill(&text, &[&of]),
                         yes: tr("Yes"),
                         no: Some(tr("No")),
                     }));
@@ -1466,9 +1514,13 @@ impl Session {
             .over
             .retain(|name, _| flows::split(name).1.is_none());
         // Back to how the preset has it, or away from that.
-        if choices.over.remove(flows::SEPARATE).is_none() {
-            let to = if separate { "1" } else { "0" };
-            choices.over.insert(flows::SEPARATE.into(), to.into());
+        let (switch, to) = match apart {
+            Apart::Nozzles => (flows::SEPARATE, "1".to_owned()),
+            Apart::Sizes => (flows::SIZES, flows::sizes_text(&sizes)),
+        };
+        if choices.over.remove(switch).is_none() {
+            let to = if on { to } else { "0".to_owned() };
+            choices.over.insert(switch.into(), to);
         }
         let next = self.basis(choices, file)?;
         let (under, places) = next.flows();
@@ -1483,9 +1535,30 @@ impl Session {
     }
 }
 
+/// What a process can have values of its own for each of; not for both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Apart {
+    Nozzles,
+    Sizes,
+}
+
 /// Why a process with values for each nozzle size has none for each nozzle.
-fn by_size() -> String {
+fn sizes_first() -> String {
     tr("The process is edited by nozzle size. Link the sizes first to edit nozzles separately.")
+}
+
+/// And the other way round.
+fn nozzles_first() -> String {
+    tr("The nozzles are edited separately. Link them first to edit by nozzle size.")
+}
+
+/// The process of its own a nozzle prints with now, where it has one.
+fn own_process(plate: &Settings, basis: &Basis, nozzle: usize) -> Option<String> {
+    let mut complete = edge_config::reference_defaults().clone();
+    complete.overlay(plate);
+    let (profiles, own) = (basis.profiles.as_deref(), &basis.own_processes);
+    let process = edge_engine::NozzleProcess::of(&complete, profiles, own, nozzle);
+    process.ok()?.name
 }
 
 /// What the page's switch between one set of speeds and one for each
@@ -1497,19 +1570,12 @@ fn separate_json(plate: &Settings, basis: &Basis, view: View) -> Value {
     if nozzles < 2 {
         return Value::Null;
     }
-    let (process, _) = basis.flows();
+    let (process, layout) = basis.flows();
     let on = edge_engine::nozzles_split(process);
-    let own = on
-        .then(|| {
-            let mut complete = edge_config::reference_defaults().clone();
-            complete.overlay(plate);
-            let (profiles, own) = (basis.profiles.as_deref(), &basis.own_processes);
-            edge_engine::NozzleProcess::of(&complete, profiles, own, view.nozzle()).ok()
-        })
-        .flatten()
-        .and_then(|process| process.name);
+    let shown = layout.number(view);
+    let own = on.then(|| own_process(plate, basis, shown)).flatten();
     let note = own.map(|name| {
-        let nozzle = flows::nozzle_label(plate, view.nozzle(), nozzles);
+        let nozzle = flows::nozzle_label(plate, shown, nozzles);
         fill(
             &tr(
                 "%1% takes its speeds, accelerations, jerk and its wall, infill, top surface, support and first-layer line widths from \"%2%\". Layer height, walls and infill settings come from this process.",
@@ -1519,8 +1585,60 @@ fn separate_json(plate: &Settings, basis: &Basis, view: View) -> Value {
     });
     json!({
         "on": on,
-        "refused": (!on && edge_engine::split_by_size(process)).then(by_size),
+        "refused": (!on && edge_engine::split_by_size(process)).then(sizes_first),
         "note": note,
+    })
+}
+
+/// The same of the switch to one set of speeds for each nozzle size
+/// (Tab.cpp `refresh_nozzle_controls`): null where the nozzles are of one
+/// size and the process has none by size. The `notes` also say what the
+/// reference leaves unsaid: a nozzle of the size shown that prints with a
+/// process of its own now, and a size the process has no values for.
+fn by_size_json(plate: &Settings, basis: &Basis, view: View) -> Value {
+    let (process, layout) = basis.flows();
+    let on = edge_engine::split_by_size(process);
+    let sizes = edge_engine::nozzle_sizes(plate);
+    if !on && sizes.len() < 2 {
+        return Value::Null;
+    }
+    let mut notes = Vec::new();
+    if let Some(shown) = layout.shown(view).size().filter(|_| on) {
+        notes.push(fill(
+            &tr(
+                "Edited by nozzle size: the fields below are the %1% mm nozzles'. A nozzle with its own process (Speeds from) uses that process instead. Line widths per nozzle size are set on the Quality page (Line widths per nozzle).",
+            ),
+            &[&shown],
+        ));
+        let nozzles = printer_rules::extruders(plate);
+        for nozzle in 0..nozzles {
+            if flows::nozzle_size(plate, nozzle).as_ref() == Some(&shown)
+                && let Some(name) = own_process(plate, basis, nozzle)
+            {
+                notes.push(fill(
+                    &tr("%1% prints with \"%2%\" now, not with these values."),
+                    &[&flows::nozzle_label(plate, nozzle, nozzles), &name],
+                ));
+            }
+        }
+        let has = layout.sizes();
+        for size in sizes.iter().map(f64::to_string) {
+            if !has.contains(&size)
+                && let Some(first) = has.first()
+            {
+                notes.push(fill(
+                    &tr(
+                        "There are no values for %1% mm nozzles here: they print with those for %2% mm. Link the nozzle sizes and edit by nozzle size again to add them.",
+                    ),
+                    &[&size, first],
+                ));
+            }
+        }
+    }
+    json!({
+        "on": on,
+        "refused": (!on && edge_engine::nozzles_split(process)).then(nozzles_first),
+        "notes": notes,
     })
 }
 
@@ -2110,6 +2228,11 @@ fn worked_out(
             Some(_) => Value::Null,
         };
         answer.insert("separate".into(), separate);
+        let by_size = match asked.tool {
+            None => by_size_json(&plate, basis, asked.view),
+            Some(_) => Value::Null,
+        };
+        answer.insert("by_size".into(), by_size);
         // Where the prime tower can be put to Bambu Studio's defaults.
         let bambu = match choices.from_presets {
             true => choices.vendor.as_deref() == Some("BBL"),

@@ -11,7 +11,7 @@ use edge_config::{Settings, Value as Setting};
 use serde_json::{Value, json};
 
 use super::super::i18n::{fill, tr};
-use super::flows::{Layout, PLACES, SEPARATE, View, split};
+use super::flows::{Layout, PLACES, Place, SEPARATE, View, split};
 use super::{
     Asked, Book, Session, address, extruder_count, for_nozzles, held, lock, over_of, pages,
     preset_values, printer_rules, unescaped, values_in,
@@ -288,7 +288,8 @@ fn by_page(
                                 json!({
                                     "key": row.key, "label": label, "old": row.old, "new": row.new,
                                     "flow": place.map(|place| place.flow.label()),
-                                    "nozzle": place.map(|place| place.nozzle + 1).filter(|n| *n > 1),
+                                    "nozzle": place.and_then(|place| place.nozzle.number()).filter(|n| *n > 1),
+                                    "size": place.and_then(|place| place.nozzle.size()),
                                 })
                             })
                             .collect::<Vec<_>>(),
@@ -317,7 +318,7 @@ fn with_count(listed: Value, was: Option<&String>, now: Option<&String>) -> Valu
     if was != now {
         let row = json!({
             "key": extruder_count::COUNT, "label": "Extruders count", "old": was, "new": now,
-            "flow": null, "nozzle": null,
+            "flow": null, "nozzle": null, "size": null,
         });
         let group = json!({ "title": "Capabilities", "rows": [row] });
         let page = json!({ "title": "General", "extruder": null, "groups": [group] });
@@ -362,13 +363,44 @@ pub(in crate::api) fn differences(book: Book, left: &Settings, right: &Settings)
     let (old, new) = (values_in(asked, Some(left)), values_in(asked, Some(right)));
     let extruders = printer_rules::extruders(left).max(printer_rules::extruders(right));
     let pages_kind = pages(book);
+    let layouts = [left, right].map(|preset| match book {
+        Book::Process => Layout::of(preset),
+        _ => Layout::default(),
+    });
     // Told apart where both have a value for each flow; else by the first.
+    // Where only one has values for each nozzle or size, or both have them
+    // for others: by each of those, against what the other has for it.
+    let alike = layouts[0].whose() == layouts[1].whose();
     let told = |key: &str| -> Vec<String> {
-        (old.keys())
-            .filter(|name| book == Book::Process && split(name).1.is_some())
-            .filter(|name| address(name).0 == key && new.contains_key(*name))
-            .cloned()
-            .collect()
+        let of = |values: &BTreeMap<String, String>| -> BTreeSet<String> {
+            (values.keys())
+                .filter(|name| book == Book::Process && split(name).1.is_some())
+                .filter(|name| address(name).0 == key)
+                .cloned()
+                .collect()
+        };
+        let (old, new) = (of(&old), of(&new));
+        if alike {
+            return old.intersection(&new).cloned().collect();
+        }
+        let mut names = BTreeSet::new();
+        for (layout, own) in layouts.iter().zip([old, new]) {
+            if !layout.whose().is_empty() {
+                names.extend(own);
+            }
+        }
+        names.into_iter().collect()
+    };
+    let shared = |values: &BTreeMap<String, String>, layout: &Layout, name: &str| {
+        let own = values.get(name).cloned();
+        own.or_else(|| {
+            let (key, place) = split(name);
+            let place = Place {
+                nozzle: layout.first(),
+                ..place?
+            };
+            values.get(&place.name(key)).or(values.get(key)).cloned()
+        })
     };
     let count = extruder_count::COUNT;
     let listed = by_page(book, extruders, told, |name| {
@@ -376,14 +408,9 @@ pub(in crate::api) fn differences(book: Book, left: &Settings, right: &Settings)
             .options
             .get(address(name).0)
             .filter(|_| name != count)?;
-        let (a, b) = (old.get(name), new.get(name));
-        if a == b {
-            return None;
-        }
-        Some((
-            a.cloned().unwrap_or_default(),
-            b.cloned().unwrap_or_default(),
-        ))
+        let a = shared(&old, &layouts[0], name);
+        let b = shared(&new, &layouts[1], name);
+        (a != b).then(|| (a.unwrap_or_default(), b.unwrap_or_default()))
     });
     with_count(listed, old.get(count), new.get(count))
 }
