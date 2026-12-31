@@ -74,8 +74,8 @@ const MobileHub = (() => {
       parts.remoteSaid.append(' ', el('span', { className: 'error', textContent: remote.left }));
     }
     // What did not work is tried again by the hub itself.
-    const rests = !remote.left && ['off', 'serving'].includes(remote.state);
-    if (!rests && dialog.open) {
+    const tries = remote.left || (remote.on && !['off', 'serving'].includes(remote.state));
+    if ((waits || tries) && dialog.open) {
       looking = setTimeout(() => act('hub_state'), waits ? 1000 : 5000);
     }
   }

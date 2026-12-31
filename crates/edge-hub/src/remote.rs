@@ -792,6 +792,9 @@ impl Remote {
         };
         if !turns_on && !is_on {
             self.shut(door);
+            // Written down first: Tailscale may take its time, and the
+            // program may end meanwhile. Told below when it cannot be.
+            let _ = self.save();
             self.withdraw(port);
             {
                 let mut now = lock(&self.now);
