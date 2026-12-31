@@ -20,7 +20,12 @@ fn row(state: &str, percent: i64, left: i64) -> Value {
 /// An activity the app has registered.
 fn registered() -> Track {
     let mut track = Track::default();
-    track.register("ab".repeat(40), job_key(&row("printing", 0, 0)), T0);
+    track.register(
+        "ab".repeat(40),
+        job_key(&row("printing", 0, 0)),
+        Some(T0),
+        T0,
+    );
     track
 }
 
@@ -164,7 +169,7 @@ fn a_print_the_phone_has_nothing_of_is_started_once() {
     assert_eq!(told(&mut track, &on, T0 + 30 * S), start);
     assert_eq!(told(&mut track, &on, T0 + 3000 * S), None);
     // The app names no job: it is the one it was started for.
-    track.register("cd".repeat(40), String::new(), T0 + 31 * S);
+    track.register("cd".repeat(40), String::new(), None, T0 + 31 * S);
     assert_eq!(track.job, job_key(&on));
     assert_eq!(told(&mut track, &on, T0 + 40 * S), ROUTINE);
     // Its person takes it away: not again for this print, but for the next
@@ -258,4 +263,80 @@ fn what_is_kept_is_read_again() {
     let kept = track.kept("p1").unwrap();
     assert_eq!(Track::read(&kept), Some(("p1".to_owned(), track)));
     assert_eq!(Track::default().kept("p1"), None);
+}
+
+/// A printer that is switched off, or a network that is down.
+#[test]
+fn a_printer_out_of_reach_is_told_of_once_and_ends_after_an_hour() {
+    let gone = |left: i64| {
+        let mut row = row("printing", 40, 3000);
+        (row["online"], row["age_s"]) = (json!(false), json!(left));
+        row
+    };
+    let mut track = registered();
+    assert_eq!(told(&mut track, &row("printing", 40, 3000), T0), ROUTINE);
+    assert_eq!(told(&mut track, &gone(60), T0 + 60 * S), ROUTINE);
+    for at in [120, 600, 3599] {
+        assert_eq!(told(&mut track, &gone(at), T0 + at * S), None, "{at}");
+    }
+    // Nor is it started again, whatever Apple's eight hours say.
+    let mut old = track.clone();
+    old.started = T0 - RESTART_MS;
+    assert_eq!(told(&mut old, &gone(700), T0 + 700 * S), None);
+    let end = track.next(Some(&gone(3600)), false, true, T0 + 3600 * S);
+    let end = end.unwrap();
+    assert_eq!((end.what, end.gone), (Do::End, T0 / 1000 + 3600));
+    track.done(&end, Some(&gone(3600)), false, T0 + 3600 * S);
+    assert_eq!(told(&mut track, &gone(4000), T0 + 4000 * S), None);
+    // It answers again, and still prints.
+    let back = told(&mut track, &row("printing", 90, 300), T0 + 5000 * S);
+    assert_eq!(back, Some((Do::Start, true)));
+
+    // Android: once it has ended there, it stays so until then.
+    let mut track = Track::default();
+    let mut ask = |row: &Value, at: i64| {
+        let step = track.next(Some(row), true, false, T0 + at * S)?;
+        track.done(&step, Some(row), true, T0 + at * S);
+        Some(step.what)
+    };
+    assert_eq!(ask(&gone(10), 10), None);
+    assert_eq!(ask(&row("printing", 40, 3000), 20), Some(Do::Update));
+    assert_eq!(ask(&gone(60), 80), Some(Do::Update));
+    assert_eq!(ask(&gone(3600), 3620), Some(Do::End));
+    assert_eq!(ask(&gone(3700), 3720), None);
+}
+
+#[test]
+fn a_start_nobody_answered_is_not_sent_again_at_once() {
+    let on = row("printing", 5, 3000);
+    let mut track = Track::default();
+    track.under_way_since(T0 - GRACE_MS);
+    assert_eq!(
+        track.next(Some(&on), false, true, T0).unwrap().what,
+        Do::Start
+    );
+    track.unclear(Some(&on), T0);
+    // Also not by a hub that was started again meanwhile.
+    let (_, mut again) = Track::read(&track.kept("p1").unwrap()).unwrap();
+    again.under_way_since(T0 - GRACE_MS);
+    for track in [&mut track, &mut again] {
+        let before = track.next(Some(&on), false, true, T0 + UNCLEAR_MS - 1);
+        assert_eq!(before, None);
+        let after = track.next(Some(&on), false, true, T0 + UNCLEAR_MS);
+        assert_eq!(after.unwrap().what, Do::Start);
+    }
+    // The phone had it after all.
+    track.register("cd".repeat(40), String::new(), None, T0 + 60 * S);
+    assert_eq!(track.job, job_key(&on));
+    assert_eq!(told(&mut track, &on, T0 + 70 * S), ROUTINE);
+}
+
+#[test]
+fn what_the_app_says_again_changes_nothing() {
+    let mut track = registered();
+    let before = track.kept("p1");
+    track.register("ab".repeat(40), track.job.clone(), None, T0 + 60 * S);
+    assert_eq!(track.kept("p1"), before);
+    track.register("cd".repeat(40), String::new(), None, T0 + 60 * S);
+    assert_eq!(track.started, T0 + 60 * S);
 }

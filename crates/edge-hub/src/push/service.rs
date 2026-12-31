@@ -32,6 +32,8 @@ const LIMIT: u64 = 64 * 1024;
 /// Notifications waiting for the service, and for how long at most.
 pub const WAITING: usize = 32;
 const GIVE_UP_MS: i64 = 30 * 60 * 1000;
+/// How long a service that suspended this hub is left alone.
+const SUSPENDED_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Who the hub is to the service.
 pub struct Identity {
@@ -362,7 +364,9 @@ impl Queue {
 struct Told {
     /// Its clock less this one's, in seconds.
     ahead: i64,
-    suspended: Option<String>,
+    /// Why it takes nothing from this hub, and until when it is not asked
+    /// again.
+    suspended: Option<(String, i64)>,
     /// Nothing more today: until when, and in its words. The service counts
     /// progress for itself, so that never keeps a notification back.
     spent: [Option<(i64, String)>; 2],
@@ -424,6 +428,13 @@ fn over_the_web(agent: &ureq::Agent, address: &str, headers: &[(&str, &str)], bo
     }
 }
 
+fn suspension(why: &str) -> String {
+    match why {
+        "" => "The push service has suspended this hub.".to_owned(),
+        why => format!("The push service has suspended this hub: {why}"),
+    }
+}
+
 /// A "Retry-After", within a day like the one in the answer itself.
 fn seconds(text: &str) -> Option<i64> {
     Some(text.trim().parse::<i64>().ok()?.clamp(0, 86400))
@@ -472,18 +483,19 @@ impl Service {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Why it takes nothing from this hub, if it does not.
-    pub fn closed(&self) -> Option<String> {
+    /// Why it takes nothing from this hub now, if it does not. A day later
+    /// it is asked again (the C++ client asks when somebody looks at it).
+    pub fn closed(&self, now: i64) -> Option<String> {
         let told = self.told();
-        told.suspended.as_ref().map(|why| match why.as_str() {
-            "" => "The push service has suspended this hub.".to_owned(),
-            why => format!("The push service has suspended this hub: {why}"),
-        })
+        let suspended = told.suspended.as_ref();
+        (suspended.filter(|(_, until)| *until > now)).map(|(why, _)| suspension(why))
     }
 
     /// What a person should know of, or nothing.
     pub fn trouble(&self) -> String {
-        self.closed().unwrap_or_else(|| self.told().trouble.clone())
+        let told = self.told();
+        // Also when it may be asked again: nobody has heard better yet.
+        (told.suspended.as_ref()).map_or_else(|| told.trouble.clone(), |(why, _)| suspension(why))
     }
 
     /// One signed request, with a time and a number of its own: one sent
@@ -529,7 +541,7 @@ impl Service {
             host: host_of(&self.address).to_owned(),
             ..Answer::default()
         };
-        if let Some(why) = self.closed() {
+        if let Some(why) = self.closed(now()) {
             return refused(403, why);
         }
         let share = usize::from(message.live != Live::No);
@@ -563,11 +575,12 @@ impl Service {
         match answer.next() {
             Next::Done => {
                 told.trouble.clear();
+                told.suspended = None;
                 told.spent[share] = None;
             }
             Next::Suspended => {
                 let why = answer.error.split_once(": ").map_or("", |(_, why)| why);
-                told.suspended = Some(why.to_owned());
+                told.suspended = Some((why.to_owned(), now + SUSPENDED_MS));
             }
             Next::Quota => {
                 told.trouble.clone_from(&answer.error);

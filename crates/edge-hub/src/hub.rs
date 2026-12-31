@@ -355,7 +355,7 @@ impl Inner {
         Board::start(self.config.printers.clone(), move |news| {
             let event = match news {
                 News::Event(event) => event,
-                News::Row(row) => return push.progress(&row),
+                News::Row(row, claim) => return push.progress(&row, &claim),
                 News::List(ids) => return push.printers(ids),
             };
             let mut events = lock(&events);
@@ -718,14 +718,20 @@ impl Inner {
             "/push/activity" if matches!(request.method.as_str(), "POST" | "DELETE") => {
                 match object(body) {
                     _ if !request.is_json() => not_json().into(),
-                    said if request.method == "DELETE" => {
-                        self.push.end_activity(&said.unwrap_or_default());
-                        Answer::json(200, &json!({ "ok": true })).into()
-                    }
-                    Some(said) => {
-                        let (status, answer) = self.push.activity(&said);
-                        Answer::json(status, &answer).into()
-                    }
+                    said if request.method == "DELETE" => match self.linked(link) {
+                        Ok(_link) => {
+                            self.push.end_activity(&said.unwrap_or_default());
+                            Answer::json(200, &json!({ "ok": true })).into()
+                        }
+                        Err(refused) => refused.into(),
+                    },
+                    Some(said) => match self.linked(link) {
+                        Ok(_link) => {
+                            let (status, answer) = self.push.activity(&said);
+                            Answer::json(status, &answer).into()
+                        }
+                        Err(refused) => refused.into(),
+                    },
                     None => Answer::error(400, "the body must be a JSON object").into(),
                 }
             }

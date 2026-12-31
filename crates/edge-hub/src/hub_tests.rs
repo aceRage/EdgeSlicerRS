@@ -940,6 +940,14 @@ fn a_new_link_counts_for_requests_under_way() {
         assert_eq!(ask("DELETE", route, body, link), 404, "{route}");
         assert_ne!(lists(), (0, 0), "{route}");
     }
+    // An activity is looked at only while the link holds.
+    let activity = json!({ "platform": "fcm" });
+    assert_eq!(ask("POST", "/push/activity", &activity, number()), 400);
+    assert_eq!(ask("DELETE", "/push/activity", &activity, number()), 200);
+    let link = number();
+    hub.new_link(true).unwrap();
+    assert_eq!(ask("POST", "/push/activity", &activity, link), 404);
+    assert_eq!(ask("DELETE", "/push/activity", &activity, link), 404);
     hub.new_link(true).unwrap();
     assert_eq!(lists(), (0, 0));
 }

@@ -32,6 +32,12 @@ const RESTART_MS: i64 = (7 * 60 + 20) * 60 * 1000;
 /// How long a print must have been seen before the hub starts one: the app
 /// may be about to.
 const GRACE_MS: i64 = 30_000;
+/// How long a printer may be out of reach before what was told of it ends:
+/// a network that is down for a while stops no print.
+const AWAY_S: i64 = 60 * 60;
+/// Whether a start got through is not always known. The phone has this long
+/// to say so before another is sent: two would stand side by side.
+const UNCLEAR_MS: i64 = 5 * 60 * 1000;
 /// How long a finished one stays on the lock screen.
 const SHOWN_S: i64 = 10 * 60;
 
@@ -49,7 +55,7 @@ pub enum Phase {
 
 impl Phase {
     /// Of the state in a row of `/summary`.
-    fn of(state: &str) -> Self {
+    pub fn of(state: &str) -> Self {
         match state {
             "printing" => Self::Printing,
             "preparing" => Self::Preparing,
@@ -227,6 +233,8 @@ pub struct Track {
     seen: i64,
     /// The job an activity was asked to start for.
     asked: Option<String>,
+    /// When to ask once more, if it is not known that one got through.
+    retry: i64,
     /// One is on its way.
     pub busy: bool,
     /// The last one did not get through: nothing more before then.
@@ -256,12 +264,16 @@ pub struct Step {
 
 impl Track {
     /// The activity the app says it has.
-    pub fn register(&mut self, token: String, job: String, started: i64) {
+    /// `started` is none when it does not say since when.
+    pub fn register(&mut self, token: String, job: String, started: Option<i64>, now: i64) {
         let job = match job.is_empty() {
             // One this hub started: the app does not know of which file.
             true => self.asked.clone().unwrap_or_default(),
             false => job,
         };
+        // It says so again at each start of the app.
+        let before = Some(self.started).filter(|at| *at > 0 && self.token == token);
+        let started = started.or(before).unwrap_or(now);
         *self = Self {
             token,
             job,
@@ -279,7 +291,7 @@ impl Track {
         any.then(|| {
             json!({
                 "printer": printer, "token": self.token, "job": self.job, "started": self.started,
-                "dismissed": self.dismissed, "asked": self.asked,
+                "dismissed": self.dismissed, "asked": self.asked, "retry": self.retry,
             })
         })
     }
@@ -295,6 +307,7 @@ impl Track {
             started: kept["started"].as_i64().unwrap_or(0),
             dismissed: text("dismissed"),
             asked: kept["asked"].as_str().map(str::to_owned),
+            retry: kept["retry"].as_i64().unwrap_or(0),
             ..Self::default()
         };
         Some((kept["printer"].as_str()?.to_owned(), track))
@@ -308,6 +321,11 @@ impl Track {
         self.token.clear();
         self.last = None;
         self.started = 0;
+    }
+
+    #[cfg(test)]
+    pub fn under_way_since(&mut self, at: i64) {
+        self.seen = at;
     }
 
     /// Whether there is anything to keep of it.
@@ -361,11 +379,25 @@ impl Track {
             };
         };
         let job = row.map(job_key).unwrap_or_default();
+        // Nobody knows how the print goes on: nothing is started of it, and
+        // what was told gets old, once, and then ends.
+        let away = row.is_some_and(|row| row["online"] == false);
         if !there {
-            let asked = self.asked.as_ref() == Some(&job);
+            let waits = self.retry == 0 || now < self.retry;
+            let asked = self.asked.as_ref() == Some(&job) && waits;
             let dismissed = !job.is_empty() && self.dismissed == job;
-            let start = on && can_start && !asked && !dismissed && now - self.seen >= GRACE_MS;
+            let may = on && !away && can_start && !asked && !dismissed;
+            let start = may && now - self.seen >= GRACE_MS;
             return start.then(|| step(Do::Start, true, content)).flatten();
+        }
+        if away && on {
+            let over = now / 1000 - content.read >= AWAY_S;
+            return match &self.last {
+                None if android => None,
+                last if over => step(Do::End, true, last.as_ref().unwrap_or(content)),
+                Some(last) if last.stale => None,
+                _ => step(Do::Update, false, content),
+            };
         }
         let Some(last) = &self.last else {
             // The first: nothing to an Android phone before a print is on.
@@ -444,6 +476,7 @@ impl Track {
             }
             Do::End => {
                 self.end(false);
+                self.asked = None;
                 (self.again, self.sent, self.urgent) = (false, 0, now);
                 self.job.clear();
             }
@@ -453,8 +486,25 @@ impl Track {
                 (self.again, self.sent, self.urgent) = (false, now, now);
                 self.job.clone_from(&job);
                 self.asked = Some(job);
+                self.retry = 0;
             }
         }
+    }
+
+    /// An activity may have been started at `now`: the phone says so if it
+    /// was.
+    pub fn unclear(&mut self, row: Option<&Value>, now: i64) {
+        self.asked = Some(row.map(job_key).unwrap_or_default());
+        self.retry = now + UNCLEAR_MS;
+    }
+
+    /// The phone had it, and said so, before the service had answered.
+    pub fn answered_late(&mut self, row: Option<&Value>) {
+        let job = row.map(job_key).unwrap_or_default();
+        if self.job.is_empty() {
+            self.job.clone_from(&job);
+        }
+        self.asked = Some(job);
     }
 }
 
