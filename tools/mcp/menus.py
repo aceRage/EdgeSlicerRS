@@ -49,15 +49,15 @@ def lonely(entries):
     return [path for path in menus if sum(1 for one in entries if one["path"].rpartition(">")[0] == path) < 2]
 
 
-OBJECT = ["Rename", "Clone", "Fill bed with copies", "Print settings", "Printable", "Position", "Mirror", "Split", "Shape", "Add", "Visibility", "File", "Delete"]
+OBJECT = ["Rename", "Clone", "Fill bed with copies", "Change Filament", "Print settings", "Printable", "Position", "Mirror", "Split", "Shape", "Add", "Visibility", "File", "Delete"]
 WANTED = {
     "object": OBJECT,
-    "copies of one object": [row for row in ["Assemble", *OBJECT[:3], "Set as individual objects", *OBJECT[3:]]],
-    "several objects": ["Assemble", "Clone", "Print settings", "Printable", "Position", "Shape", "Visibility", "File", "Delete"],
+    "copies of one object": [row for row in ["Assemble", *OBJECT[:3], "Set as individual objects", *OBJECT[3:]] if row != "Mirror"],
+    "several objects": ["Assemble", "Clone", "Set Filament for selected items", "Print settings", "Printable", "Position", "Shape", "Visibility", "File", "Delete"],
     "part": ["Change type", "Separate", "Change Filament", "Print settings", "Position", "Mirror", "Split", "Shape", "Visibility", "File", "Delete"],
-    "modifier": ["Change type", "Change Filament", "Print settings", "Position", "Mirror", "Split", "Shape", "Visibility", "File", "Delete"],
-    "several parts": ["Assemble Separately", "Set Filament for selected items", "Support group", "Position", "Mirror", "Shape", "Visibility", "Reload from disk", "Delete"],
-    "empty bed": ["Add Models", "Add Primitive", "Add Handy models", "Add Custom Models", "Image to object..."],
+    "modifier": ["Change type", "Change Filament", "Override paint", "Print settings", "Position", "Mirror", "Split", "Shape", "Visibility", "File", "Delete"],
+    "several parts": ["Change type", "Assemble Separately", "Merge into Single Part", "Set Filament for selected items", "Support group", "Position", "Mirror", "Shape", "Visibility", "Reload from disk", "Delete"],
+    "empty bed": ["Add Models", "Add Primitive", "Add Handy models", "Add Custom Models", "Image to object...", "Show Labels"],
     "plate": ["Add", "Select All", "Arrange", "Auto Rotate", "Reload All", "Delete All", "Edit Plate Name", "Customize current plate", "Lock",
               "Move plate to the front", "Duplicate Current Plate", "Print history", "Delete Plate"],
 }
@@ -179,6 +179,26 @@ def main():
         after = {one["path"]: one for one in call("object_menu", {"object": 1})["entries"]}
         held("picked rows did what they say", after["Print settings>Flush into this object"]["checked"] and not after["Printable"]["checked"] and any(path.startswith("Shape>Restore to") for path in after),
              [one for path, one in after.items() if path.startswith(("Shape>", "Print")) and one["enabled"]])
+        # What the rows of paint, filaments and joined parts do.
+        def picked(place, path):
+            call("object_menu_click", {**place, "path": path})
+            call("app_wait", {"for": "idle"})
+
+        def rows(place):
+            return {one["path"]: one for one in call("object_menu", place)["entries"]}
+
+        modifier = {"object": 0, "part": 3}
+        held("paint is not overridden without a filament", not rows(modifier)["Override paint"]["enabled"])
+        chosen = next(path for path in rows(modifier) if path.startswith("Change Filament>2 "))
+        picked(modifier, chosen)
+        picked(modifier, "Override paint")
+        after = rows(modifier)
+        held("a modifier overrides paint in its filament", after["Override paint"]["checked"] and after[chosen]["checked"])
+        picked({"object": 1}, chosen)
+        held("an object takes a filament", rows({"object": 1})[chosen]["checked"])
+        held("an object is put in the middle", rows({"object": 1})["Position>Center"]["enabled"])
+        picked({"object": 1}, "Position>Center")
+        held("and is there then", not rows({"object": 1})["Position>Center"]["enabled"])
         file = Path(folder) / "twins.3mf"
         twins(file)
         call("project_import", {"path": str(file)})

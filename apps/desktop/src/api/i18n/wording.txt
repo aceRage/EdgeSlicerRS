@@ -666,7 +666,6 @@ It stands on the plate already
 It is in the middle of the plate already
 It is in one piece
 No colours are painted on it
-Mirrors one copy at a time
 Cuts one copy at a time
 Needs a printer, and an object that was not cut and is printable in all its copies
 Needs a printer, and objects that were not cut
@@ -678,3 +677,6 @@ Nothing stands on this plate
 It is the first plate
 It is the only plate
 Choose a printer first
+The modifier needs a filament of its own first
+Merges parts of one type, of an object that was not cut
+Its pieces become objects like any other: the cut can no longer be edited

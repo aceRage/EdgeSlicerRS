@@ -4046,3 +4046,54 @@ fn a_face_put_on_another_object_keeps_the_copy_there() {
     let back = placing(&undone["scene"], &first);
     assert_eq!(numbers(&back["box"][0])[2], 0.0);
 }
+
+/// "Merge into Single Part", "Override paint" and "Invalidate cut info", a
+/// step each, with what the menus ask of the scene.
+#[test]
+fn parts_are_merged_and_a_modifier_overrides_paint() {
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(&dir.path().join("a.stl"), &[([0.0; 3], [5.0, 5.0, 5.0])]);
+    open(&session, &reference("tests/data/override_paint_off.3mf"));
+    let scene = ask(&session, "scene", json!({}));
+    let object = scene["objects"][0]["id"].clone();
+    let parts = part_list(&scene);
+    assert_eq!(parts[0]["override_paint"], Value::Null);
+    let [name, on] = ["names_filament", "override_paint"].map(|key| parts[1][key].clone());
+    assert_eq!((name, on), (json!(true), json!(false)));
+    let over = |part: &Value, value: bool| json!({ "op": "override_paint", "object": object, "parts": [part["id"]], "value": value });
+    refused(&session, "scene_edit", over(&parts[0], true));
+
+    let answer = edit(&session, over(&parts[1], true));
+    assert_eq!(answer["done"], "Override paint on");
+    assert_eq!(part_list(&answer["scene"])[1]["override_paint"], true);
+    let answer = edit(&session, over(&parts[1], false));
+    assert_eq!(answer["done"], "Override paint off");
+    assert_eq!(part_list(&answer["scene"])[1]["override_paint"], false);
+
+    let merge = |parts: &[&Value]| {
+        let ids: Vec<&Value> = parts.iter().map(|part| &part["id"]).collect();
+        json!({ "op": "part_merge", "object": object, "parts": ids })
+    };
+    refused(&session, "scene_edit", merge(&[&parts[0], &parts[1]]));
+    let answer = edit(
+        &session,
+        json!({ "op": "part_add", "object": object, "kind": "modifier", "path": path }),
+    );
+    let listed = part_list(&answer["scene"]);
+    let answer = edit(&session, merge(&[&listed[1], &listed[2]]));
+    assert_eq!(answer["done"], "Merge");
+    let listed = part_list(&answer["scene"]);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[1]["id"], answer["part"]);
+    assert_eq!(listed[1]["name"], "Merged Parts");
+    assert_eq!(listed[1]["kind"], "modifier");
+    let undone = ask(&session, "undo", json!({}));
+    assert_eq!(part_list(&undone["scene"]).len(), 3);
+
+    refused(
+        &session,
+        "scene_edit",
+        json!({ "op": "cut_forget", "object": object }),
+    );
+}

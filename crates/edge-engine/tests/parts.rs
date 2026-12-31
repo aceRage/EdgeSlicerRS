@@ -408,3 +408,103 @@ fn a_part_is_renamed_and_a_cube_added_beside_the_object() {
     assert!(after[0][2].abs() < 1e-9);
     assert_eq!(round(after[1][2]), 20.0);
 }
+
+/// "Merge into Single Part": the meshes side by side where they stood, each
+/// with its paint, printing as the last of them did.
+#[test]
+fn parts_are_merged_where_they_stand() {
+    use edge_engine::PaintKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_parts(dir.path());
+    let (object, copy, parts) = ids(&model);
+    let bed = Some(&BED);
+    model
+        .set_part_filament(bed, object, &[parts[1]], Some(2))
+        .unwrap();
+    // The first part's third triangle and the second's fifth are painted.
+    for (part, triangle) in [(parts[0], 2), (parts[1], 4)] {
+        let codes = vec![(triangle, "8".to_owned())];
+        model
+            .set_paint(bed, object, PaintKind::Color, &[(part, codes)])
+            .unwrap();
+    }
+    let before = reach(&model, copy);
+    let corners = |model: &Model| {
+        let placed = model.place(Some(1)).unwrap();
+        let mut corners: Vec<[i64; 3]> = (placed.bodies.iter())
+            .flat_map(|body| &body.solid.vertices)
+            .map(|vertex| vertex.map(|v| (f64::from(v) * 1e3).round() as i64))
+            .collect();
+        corners.sort_unstable();
+        corners
+    };
+    let stood = corners(&model);
+
+    // One alone is not merged.
+    assert!(!model.merges(object, &parts[..1]).unwrap());
+    let made = model.merge_parts(bed, object, &parts).unwrap();
+    let held = &model.objects()[0];
+    assert_eq!(held.id(), object);
+    assert_eq!(held.shape().part_ids(), [made]);
+    let part = &held.shape().parts()[0];
+    assert_eq!(part.name.as_deref(), Some("Merged Parts"));
+    // It is alone, so its filament is the object's.
+    assert_eq!((held.filament(), part.filament), (Some(2), 2));
+    assert_eq!(part.mesh.triangles.len(), 24);
+    let painted: Vec<u32> = (part.paint_codes(PaintKind::Color).iter())
+        .map(|(triangle, _)| *triangle)
+        .collect();
+    assert_eq!(painted, [2, 12 + 4]);
+    assert_eq!(
+        reach(&model, copy).map(|v| v.map(round)),
+        before.map(|v| v.map(round))
+    );
+    assert_eq!(corners(&model), stood);
+}
+
+/// Of three, two are merged and stand before the one left, as the
+/// reference has them; a modifier does not go with printed parts, and is
+/// asked what it says of paint.
+#[test]
+fn only_parts_of_one_type_are_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = [0.0, 20.0, 40.0].map(|x| ([x, 0.0, 0.0], [10.0, 10.0, 10.0 + x / 10.0]));
+    let mut model = Model::open(&boxes(dir.path(), "three.stl", &file)).unwrap();
+    let bed = Some(&BED);
+    let (object, ..) = ids(&model);
+    model.split_to_parts(bed, object).unwrap();
+    let (_, _, parts) = ids(&model);
+    model
+        .set_part_kind(bed, object, &[parts[1]], PartKind::Modifier)
+        .unwrap();
+    let list = |model: &Model| -> Vec<(PartKind, usize)> {
+        (model.objects()[0].shape().parts().iter())
+            .map(|part| (part.kind, part.mesh.triangles.len()))
+            .collect()
+    };
+    assert!(!model.merges(object, &parts[..2]).unwrap());
+    assert!(model.merge_parts(bed, object, &parts[..2]).is_err());
+    assert_eq!(model.objects()[0].overrides_paint(0), None);
+    // Split off, it was given the filament it printed in.
+    assert_eq!(model.objects()[0].overrides_paint(1), Some((true, false)));
+    let (plain, two) = (Some((false, false)), Some((true, false)));
+    for (filament, says) in [(None, plain), (Some(2), two)] {
+        model
+            .set_part_filament(bed, object, &[parts[1]], filament)
+            .unwrap();
+        assert_eq!(model.objects()[0].overrides_paint(1), says);
+    }
+    let on = [("override_paint".to_owned(), Some("1".to_owned()))];
+    model.set_part_settings(bed, object, parts[1], &on).unwrap();
+    assert_eq!(model.objects()[0].overrides_paint(1), Some((true, true)));
+
+    model
+        .set_part_kind(bed, object, &[parts[1]], PartKind::Normal)
+        .unwrap();
+    let made = model.merge_parts(bed, object, &parts[1..]).unwrap();
+    assert_eq!(
+        list(&model),
+        [(PartKind::Normal, 24), (PartKind::Normal, 12)]
+    );
+    assert_eq!(model.objects()[0].shape().part_ids(), [made, parts[0]]);
+}

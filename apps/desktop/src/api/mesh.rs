@@ -72,6 +72,25 @@ struct Held {
     filament: u8,
 }
 
+/// The meshes a "Repair" is for, each with its object and its part.
+fn repair_targets(
+    model: &edge_engine::Model,
+    args: &Value,
+) -> Result<Vec<(u64, u64, Arc<edge_engine::Mesh>)>, String> {
+    let (objects, parts) = match args.get("objects").and_then(Value::as_array) {
+        Some(list) => (list.iter().filter_map(Value::as_u64).collect(), Vec::new()),
+        None => (vec![whole(args, "object")?], part_ids(args)),
+    };
+    let mut found = Vec::new();
+    for object in objects {
+        let meshes = model
+            .printed_meshes(object, &parts)
+            .map_err(|error| error.to_string())?;
+        found.extend(meshes.into_iter().map(|(part, mesh)| (object, part, mesh)));
+    }
+    Ok(found)
+}
+
 /// The parts a call names (`parts`), none for all.
 fn part_ids(args: &Value) -> Vec<u64> {
     args.get("parts")
@@ -284,17 +303,14 @@ impl Session {
     }
 
     /// The parts a "Repair" is for (`object`, `parts`: none for every
-    /// printed part of it), and what its dialog shows of the first
+    /// printed part of it; or `objects`, every printed part of each), and what its dialog shows of the first
     /// (`repair_by_remesh`): `{ parts, auto_voxel, triangles, area }`, the
     /// voxel size chosen for it, its triangles and its surface's area in mm².
     fn mesh_repair_info(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let file = stage.file.clone().ok_or("the project has no model")?;
-        let targets = file
-            .model
-            .printed_meshes(whole(args, "object")?, &part_ids(args))
-            .map_err(|error| error.to_string())?;
-        let Some((_, first)) = targets.first() else {
+        let targets = repair_targets(&file.model, args)?;
+        let Some((_, _, first)) = targets.first() else {
             return Ok(json!({ "parts": 0, "auto_voxel": 0.1, "triangles": 0, "area": 0.0 }));
         };
         Ok(json!({
@@ -315,11 +331,7 @@ impl Session {
     fn mesh_repair(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let file = stage.file.clone().ok_or("the project has no model")?;
-        let object = whole(args, "object")?;
-        let targets = file
-            .model
-            .printed_meshes(object, &part_ids(args))
-            .map_err(|error| error.to_string())?;
+        let targets = repair_targets(&file.model, args)?;
         if targets.is_empty() {
             return Err("there is no printed part to repair".into());
         }
@@ -340,17 +352,18 @@ impl Session {
                 .clamp(remesh::ANGLE_MIN, remesh::ANGLE_MAX),
         };
         // A voxel size left at the first part's own is each part's own.
-        if (options.voxel_size - remesh::auto_voxel_size(&targets[0].1)).abs() < 1e-9 {
+        if (options.voxel_size - remesh::auto_voxel_size(&targets[0].2)).abs() < 1e-9 {
             options.voxel_size = 0.0;
         }
         let (id, cancel, progress) = self.mesh_start();
-        let mut made = Vec::new();
+        // What is made of each object's parts, in the order named.
+        let mut made: Vec<(u64, Vec<Remade>)> = Vec::new();
         let (mut before, mut after, mut failed, mut declined) = (0usize, 0usize, 0usize, 0usize);
-        for (at, (part, old)) in targets.iter().enumerate() {
+        for (at, (object, part, old)) in targets.iter().enumerate() {
             progress.store((at * 100 / targets.len()) as i32, Ordering::Relaxed);
             let bed = file
                 .model
-                .part_bed_direction(object, *part)
+                .part_bed_direction(*object, *part)
                 .map_err(|error| error.to_string())?;
             match remesh::remesh_with_options(old, &options, bed, &|| {
                 cancel.load(Ordering::Relaxed)
@@ -366,12 +379,16 @@ impl Session {
                         size if size > 0.0 => size,
                         _ => remesh::auto_voxel_size(old),
                     };
-                    made.push(Remade {
+                    let remade = Remade {
                         part: *part,
                         mesh,
                         stat: MeshStat::default(),
                         apart: 3.0 * voxel,
-                    });
+                    };
+                    match made.last_mut().filter(|(held, _)| held == object) {
+                        Some((_, list)) => list.push(remade),
+                        None => made.push((*object, vec![remade])),
+                    }
                 }
                 Ok(None) => failed += 1,
                 Err(_) => {
@@ -384,7 +401,7 @@ impl Session {
         if cancel.load(Ordering::Relaxed) {
             return Err("stopped".into());
         }
-        let repaired = made.len();
+        let repaired: usize = made.iter().map(|(_, list)| list.len()).sum();
         // GUI_ObjectList.cpp `repair_by_remesh`, the notification.
         let mut note = if failed == 0 {
             fill(&tr("Repaired %1% part(s) by remeshing."), &[&repaired])
@@ -409,9 +426,12 @@ impl Session {
             return Err(note);
         }
         let mut model = file.model.clone();
-        let lost = model
-            .set_part_meshes(stage.bed().as_ref(), object, made)
-            .map_err(|error| error.to_string())?;
+        let mut lost = false;
+        for (object, list) in made {
+            lost |= model
+                .set_part_meshes(stage.bed().as_ref(), object, list)
+                .map_err(|error| error.to_string())?;
+        }
         let step = "Repair by remeshing";
         {
             let mut state = lock(&self.state);

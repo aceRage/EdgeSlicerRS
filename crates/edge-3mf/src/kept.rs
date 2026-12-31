@@ -746,6 +746,14 @@ impl PartKept {
         part
     }
 
+    /// The part as one that is no cut's connector.
+    pub fn without_connector(&self) -> PartKept {
+        PartKept {
+            connector: None,
+            ..self.clone()
+        }
+    }
+
     /// The part without its settings: what is left of it once they are
     /// given to its object.
     pub fn without_settings(&self) -> PartKept {

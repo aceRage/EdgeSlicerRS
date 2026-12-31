@@ -1149,6 +1149,30 @@ fn connectors_make_plugs_holes_and_dowels_that_fit_by_their_tolerances() {
     assert_eq!(model.objects().len(), 3);
     let kinds_read = kinds(&model.objects()[0]);
     assert_eq!(kinds_read[2], negative("Connector-2_A"));
+    // "Invalidate cut info", asked of one, is for all three: plain objects
+    // of the same parts, also once saved and read.
+    let mut plain = model.clone();
+    let dowel = plain.objects()[2].id();
+    plain.forget_cut(dowel).unwrap();
+    assert!(plain.forget_cut(dowel).is_err());
+    let again = dir.path().join("plain.3mf");
+    plain
+        .save(&again, &edge_engine::Saving::None, Some(&BED))
+        .unwrap();
+    for plain in [plain, Model::open(&again).unwrap()] {
+        assert_eq!(plain.objects().len(), 3);
+        for (now, was) in plain.objects().iter().zip(model.objects()) {
+            assert!(was.is_cut() && !now.is_cut());
+            assert!(now.cut_recipe().is_none());
+            assert_eq!(kinds(now), kinds(was));
+            let connector = |part: &edge_3mf::Part| {
+                part.kept
+                    .as_deref()
+                    .is_some_and(|kept| kept.connector().is_some())
+            };
+            assert!(!now.shape().parts().iter().any(connector));
+        }
+    }
     let half = model.objects()[0].copies()[0].id();
     let edit = model.cut_edit(Some(&BED), half).unwrap();
     assert_eq!(model.objects().len(), 1);

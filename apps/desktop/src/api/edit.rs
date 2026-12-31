@@ -1829,6 +1829,40 @@ impl Session {
                 outcome.made = made;
                 outcome.name = "Assemble Separately".into();
             }
+            // "Merge into Single Part": the part made is the one to select.
+            "part_merge" => {
+                let (object, parts) = (whole(args, "object")?, ids(args, "parts")?);
+                outcome.part = Some(model.merge_parts(bed, object, &parts).map_err(failed)?);
+                outcome.name = "Merge".into();
+            }
+            // "Override paint": inside these modifiers their filament takes
+            // the place of what is painted (GUI_Factories.cpp
+            // `toggle_override_paint`).
+            "override_paint" => {
+                let object = whole(args, "object")?;
+                let on =
+                    (args.get("value").and_then(Value::as_bool)).ok_or("value was not given")?;
+                let change = [("override_paint".to_owned(), on.then(|| "1".to_owned()))];
+                for part in ids(args, "parts")? {
+                    let modifier = (model.objects().iter())
+                        .find(|held| held.id() == object)
+                        .and_then(|held| {
+                            let at = held.shape().part_ids().iter().position(|id| *id == part)?;
+                            held.shape().parts().get(at)
+                        })
+                        .is_some_and(|part| part.kind == PartKind::Modifier);
+                    if !modifier {
+                        return Err("only a modifier overrides paint".into());
+                    }
+                    (model.set_part_settings(bed, object, part, &change)).map_err(failed)?;
+                }
+                let name = if on {
+                    "Override paint on"
+                } else {
+                    "Override paint off"
+                };
+                outcome.name = name.into();
+            }
             "part_transform" => {
                 let name = text(args, "name").unwrap_or("Move Object");
                 if !TRANSFORMS.contains(&name) {
@@ -2049,6 +2083,11 @@ impl Session {
                     });
                 }
                 outcome.name = "Cut by Plane".into();
+            }
+            // "Invalidate cut info", for every piece of the object's cut.
+            "cut_forget" => {
+                model.forget_cut(whole(args, "object")?).map_err(failed)?;
+                outcome.name = "Invalidate cut info".into();
             }
             "cut_edit" => {
                 let edit = model

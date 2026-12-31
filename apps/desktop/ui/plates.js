@@ -147,7 +147,8 @@
     async defaultMenu(x, y) {
       if (!this.edit() || !this.edit().editing() || this.edit().busy) return;
       await window.CustomModels.refresh();
-      this.host.menu(x, y, this.adding(null));
+      const { prefs } = this.host.stage;
+      this.host.menu(x, y, menuGroups(this.adding(null), [[t('Show Labels'), () => Menu.run('view.labels'), { checked: Boolean(prefs.labels) }]]));
     },
 
     // The menu from the keys, under what has them (Shift+F10, the menu key).

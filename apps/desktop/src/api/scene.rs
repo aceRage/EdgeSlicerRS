@@ -898,6 +898,10 @@ impl Session {
                             "trace": (part.svg.as_deref())
                                 .is_some_and(|svg| edge_outline::levels::is_level(&svg.data)),
                             "settings": own_count(&part.settings(), ItemKind::Part),
+                            // Of a modifier: whether it names a filament, which can take the
+                            // place of paint in it, and whether it does ("Override paint").
+                            "names_filament": object.overrides_paint(at).map(|(names, _)| names),
+                            "override_paint": object.overrides_paint(at).map(|(_, on)| on),
                             // Its support group, shown after its name.
                             "group": super::settings::support_groups::group_of(part.kind, &part.settings()),
                             "errors": super::mesh::errors_json(&object.shape().part_errors()[at]),
