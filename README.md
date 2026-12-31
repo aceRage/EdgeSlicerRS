@@ -411,7 +411,9 @@ edge-hub link                                     # in another terminal: the cod
 
 The H.264 of a camera (Bambu Lab X1, H2, P2, X2D) goes to the phones as the printer coded it, only packed anew, so it needs no `ffmpeg` and little of the computer. The bridge plays one Bambu Lab camera at a time: a second one is refused, in plain words, until the first is left.
 
-Not there yet: the pages for a browser, slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, and skipping objects. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
+The link opened in a browser, and the Stream tab of the phone apps, show all cameras on one page.
+
+Not there yet: slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, and skipping objects. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
 
 ## Status
 

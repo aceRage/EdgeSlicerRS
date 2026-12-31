@@ -275,6 +275,16 @@ impl Answer {
             )
     }
 
+    /// The page with all cameras: as [`Self::page`], with a script of its
+    /// own, and what it shows from this hub alone.
+    pub fn cameras(html: &str) -> Self {
+        Self::new(200, "text/html; charset=utf-8", html)
+            .with("X-Frame-Options: DENY")
+            .with(
+                "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            )
+    }
+
     /// The page that plays one camera, in the frame the apps or this hub's
     /// own page give it. Its script is its own and it reaches this hub
     /// alone.

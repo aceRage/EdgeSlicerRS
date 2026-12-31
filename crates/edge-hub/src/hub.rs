@@ -646,19 +646,12 @@ impl Inner {
         }
     }
 
-    /// What a browser shows of the link. The Stream and Slice pages of the
-    /// C++ hub are a later stage.
+    /// The cameras on one page: what the phone apps show in their Stream
+    /// tab, and a browser of the link. It asks `/state` itself.
     fn page(&self) -> Answer {
         let settings = lock(&self.settings);
         let name = escaped(&settings.shown_name(&self.host));
-        let html = page(
-            &name,
-            "<p>Add this hub in the EdgeSlicer app on your phone: scan the code shown in \
-             EdgeSlicer on the computer, or open this link in the app.</p>\
-             <p class=\"note\">The app shows the printers, their cameras and what happened. This \
-             hub has no pages of its own for a browser yet.</p>",
-        );
-        Answer::page(200, &html)
+        Answer::cameras(&include_str!("page.html").replacen("{{name}}", &name, 1))
     }
 
     /// The key a phone comes back with (section 4.5 of the document).
