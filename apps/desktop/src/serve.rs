@@ -451,3 +451,6 @@ pub fn run(session: Arc<Session>, port: u16, mcp: Option<&Arc<Mcp>>) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

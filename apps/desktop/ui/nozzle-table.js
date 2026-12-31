@@ -20,14 +20,14 @@
     let nodes = [];
     let now = first;
     let turn = 0;
-    const dialog = el('dialog', { className: 'nozzle-dialog' });
+    const dialog = el('dialog', { className: 'pernozzle-dialog' });
     dialog.setAttribute('aria-label', option.label);
     const ok = el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') });
     const cancel = el('button', { type: 'button', textContent: t('Cancel') });
     const add = el('button', { type: 'button', textContent: t('Add row') });
-    const none = el('p', { className: 'nozzle-none', textContent: t('No values per nozzle yet. Add a row to set one.') });
-    const heads = el('div', { className: 'nozzle-row nozzle-heads' }, ...names().map((name) => el('span', { textContent: name })));
-    const list = el('div', { className: 'nozzle-rows' });
+    const none = el('p', { className: 'pernozzle-none', textContent: t('No values per nozzle yet. Add a row to set one.') });
+    const heads = el('div', { className: 'pernozzle-row pernozzle-heads' }, ...names().map((name) => el('span', { textContent: name })));
+    const list = el('div', { className: 'pernozzle-rows' });
 
     // Says what is wrong with each line as it stands.
     function put(answer) {
@@ -80,16 +80,16 @@
     function build(focus = null) {
       const [tool, size, flow, setting] = names();
       nodes = rows.map((row, at) => {
-        const place = el('span', { className: 'nozzle-value' }, valueField(row, at));
+        const place = el('span', { className: 'pernozzle-value' }, valueField(row, at));
         const remove = el('button', { type: 'button', className: 'icon', title: t('Remove'), ariaLabel: `${t('Remove')} ${at + 1}` }, svg(CROSS));
         remove.addEventListener('click', () => {
           rows.splice(at, 1);
           build(Math.min(at, rows.length - 1));
           check();
         });
-        const error = el('p', { className: 'nozzle-error', hidden: true });
+        const error = el('p', { className: 'pernozzle-error', hidden: true });
         error.setAttribute('role', 'status');
-        const node = el('div', { className: 'nozzle-row' },
+        const node = el('div', { className: 'pernozzle-row' },
           pick(row, at, tool, [['', t('Any tool')], ...first.tools.map((label, index) => [String(index + 1), label])], row.tool === null ? '' : String(row.tool),
             (value) => { row.tool = value === '' ? null : Number(value); }, t('The tool as the printer numbers it (T1 to Tn). The G-code counts from 0: T1 here is T0 in the G-code.')),
           pick(row, at, size, [['', t('Any size')], ...first.sizes.map((each) => [String(each.size), each.label])], row.size === null ? '' : String(row.size),
@@ -122,7 +122,7 @@
       nodes[nodes.length - 1].node.querySelector('.lb-trigger').focus();
     });
     cancel.addEventListener('click', () => dialog.close('cancel'));
-    const dropped = first.dropped.length === 0 ? [] : [el('p', { className: 'nozzle-dropped set-note warns' },
+    const dropped = first.dropped.length === 0 ? [] : [el('p', { className: 'pernozzle-dropped set-note warns' },
       t('These parts of the stored values could not be read and will be dropped when you press OK:'),
       ...first.dropped.map((part) => el('span', { textContent: part })))];
     dialog.append(el('form', { method: 'dialog' },
@@ -130,7 +130,7 @@
       el('p', { textContent: t('Values this filament takes on particular nozzles. A row applies when the filament prints on a nozzle that matches all of its choices; the more specific row wins (tool, then nozzle size, then flow type).') }),
       el('p', { textContent: t('Tools are numbered as on the printer, T1 to Tn. The G-code counts the same tools from 0, so T1 here is T0 in the G-code.') }),
       ...dropped,
-      el('div', { className: 'nozzle-scroll' }, heads, list, none),
+      el('div', { className: 'pernozzle-scroll' }, heads, list, none),
       el('div', { className: 'row' }, add),
       el('div', { className: 'row end' }, ok, cancel)));
     document.body.append(dialog);
@@ -150,7 +150,7 @@
   // which nozzles, and the button that opens the table.
   function control(book, option, id, commit) {
     const where = () => ({ project: activeId(), filament: book.filament });
-    const said = el('div', { className: 'nozzle-said' });
+    const said = el('div', { className: 'pernozzle-said' });
     const input = el('button', {
       type: 'button',
       id,
@@ -172,7 +172,7 @@
       for (const why of answer.unused) lines.push(el('p', { className: 'set-note warns', textContent: `${t('Not used')}: ${why}` }));
       said.replaceChildren(...lines);
     });
-    return { field: el('span', { className: 'opt-field wide nozzle-field' }, said, input), input, show };
+    return { field: el('span', { className: 'opt-field wide pernozzle-field' }, said, input), input, show };
   }
 
   window.NozzleTable = {
