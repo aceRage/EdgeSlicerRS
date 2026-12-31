@@ -60,7 +60,7 @@ fn however_many_look_the_printer_is_asked_once_and_let_go_after_the_last() {
     let mut phones = Vec::new();
     for _ in 0..4 {
         let viewer = cameras
-            .watch("a", str::to_owned, || Ok(at(&printer)))
+            .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
             .unwrap();
         let (phone, hub) = pair();
         std::thread::spawn(move || viewer.play(hub, 0));
@@ -95,7 +95,7 @@ fn a_phone_that_takes_nothing_holds_up_no_other() {
     let mut all = Vec::new();
     for _ in 0..2 {
         let viewer = cameras
-            .watch("a", str::to_owned, || Ok(at(&printer)))
+            .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
             .unwrap();
         let (phone, hub) = pair();
         std::thread::spawn(move || viewer.play(hub, 0));
@@ -110,7 +110,7 @@ fn a_camera_that_does_not_play_says_so() {
     let printer = Stream::start(Video::Full);
     let cameras = Cameras::default();
     let viewer = cameras
-        .watch("a", str::to_owned, || Ok(at(&printer)))
+        .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
         .unwrap();
     let (mut phone, hub) = pair();
     std::thread::spawn(move || viewer.play(hub, 0));
@@ -124,7 +124,9 @@ fn a_camera_that_does_not_play_says_so() {
     // Not a second connection for one that cannot be had at all.
     assert!(
         cameras
-            .watch("b", str::to_owned, || Err("no such printer".into()))
+            .watch("b", Way::default(), str::to_owned, || Err(
+                "no such printer".into()
+            ))
             .is_err()
     );
     assert!(!lock(&cameras.0).contains_key("b"));
@@ -135,7 +137,7 @@ fn a_wall_of_phones_can_ask_for_fewer_pictures() {
     let printer = Stream::start(Video::Plays);
     let cameras = Cameras::default();
     let viewer = cameras
-        .watch("a", str::to_owned, || Ok(at(&printer)))
+        .watch("a", Way::default(), str::to_owned, || Ok(at(&printer)))
         .unwrap();
     let (mut phone, hub) = pair();
     std::thread::spawn(move || viewer.play(hub, 5));
@@ -159,7 +161,7 @@ fn only_a_stream_of_the_printers_own_is_opened() {
             camera: Some(url.into()),
             ..Reading::default()
         };
-        kind(&caps, &reading, "192.0.2.7")
+        kind(&caps, &reading, "192.0.2.7", "")
     };
     assert_eq!(of("http://192.0.2.7:8080/?action=stream"), Some("p1"));
     assert_eq!(of("http://192.0.2.8/webcam"), None);
@@ -171,9 +173,9 @@ fn only_a_stream_of_the_printers_own_is_opened() {
         ..Caps::default()
     };
     assert_eq!(
-        kind(&frames("elegoo"), &Reading::default(), ""),
+        kind(&frames("elegoo"), &Reading::default(), "", ""),
         Some("elegoo")
     );
-    assert_eq!(kind(&frames("u1"), &Reading::default(), ""), Some("p1"));
-    assert_eq!(kind(&Caps::default(), &Reading::default(), ""), None);
+    assert_eq!(kind(&frames("u1"), &Reading::default(), "", ""), Some("p1"));
+    assert_eq!(kind(&Caps::default(), &Reading::default(), "", ""), None);
 }

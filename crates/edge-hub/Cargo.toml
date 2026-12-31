@@ -14,6 +14,9 @@ ring = "0.17"
 serde_json.workspace = true
 # The multicast socket the hub is announced on (`src/announce.rs`).
 socket2 = { version = "0.6", features = ["all"] }
+# A camera's video goes to the apps over a WebSocket (`src/video.rs`), as
+# the device library speaks to printers. MIT OR Apache-2.0.
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 [target.'cfg(unix)'.dependencies]
 # This computer's addresses and name, without `unsafe` here. MIT.

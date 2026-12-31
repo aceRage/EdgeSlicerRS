@@ -409,7 +409,9 @@ edge-hub link                                     # in another terminal: the cod
 
 `edge-hub help` lists the other commands. Its files are in `~/.local/share/edge-hub` (macOS: `~/Library/Application Support/edge-hub`), readable by you alone; the printers' keys are in one of them, as such a computer has no keychain. Service files for systemd and launchd are in `apps/hub/service`.
 
-Not there yet: the pages for a browser, slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, skipping objects, and cameras that send H.264. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
+The H.264 of a camera (Bambu Lab X1, H2, P2, X2D) goes to the phones as the printer coded it, only packed anew, so it needs no `ffmpeg` and little of the computer. The bridge plays one Bambu Lab camera at a time: a second one is refused, in plain words, until the first is left.
+
+Not there yet: the pages for a browser, slicing and reprinting from the phone, push notifications, reaching the hub from outside your network, and skipping objects. Bambu Lab printers need the separate UltraNet bridge and are shown by the desktop app's hub alone.
 
 ## Status
 
