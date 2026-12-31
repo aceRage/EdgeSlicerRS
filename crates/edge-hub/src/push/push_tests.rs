@@ -94,20 +94,24 @@ pub(crate) fn taken(_: usize) -> (u16, Value) {
     (200, said)
 }
 
-fn open(folder: &std::path::Path, address: &str) -> Push {
+fn identity(folder: &std::path::Path) -> Identity {
     let settings = crate::settings::Settings::open(folder).unwrap();
-    let identity = Identity {
+    Identity {
         hubid: settings.hubid.clone(),
         public_key: settings.public_key.clone(),
         pair: settings.pair().unwrap(),
-    };
+    }
+}
+
+fn open(folder: &std::path::Path, address: &str) -> Push {
     let file = folder.join("push.json");
-    Push::open(file, folder.join("claims"), Some(address), Some(identity)).unwrap()
+    let own = Some(identity(folder));
+    Push::open(file, folder.join("claims"), Some(address), own).unwrap()
 }
 
 fn event(kind: &str, severity: &str) -> Value {
     json!({
-        "id": 7, "time": 1_789_000_000_000_i64, "uid": "me-7", "instance": 1, "kind": kind,
+        "id": 7, "time": now(), "uid": "me-7", "instance": 1, "kind": kind,
         "severity": severity, "title": "Left finished", "job": "cube.gcode",
         "text": "Left finished the print \u{2022} cube.gcode.",
         "printer": { "id": "p1", "name": "Left", "kind": "printhost" },
@@ -133,7 +137,8 @@ fn a_phone_reads_what_happened_and_the_service_does_not() {
     for phone in [&apple, &google] {
         assert_eq!(push.register(&phone.said).0, 200);
     }
-    push.event(&event("finished", "info"), || "one.lock".into());
+    let happened = event("finished", "info");
+    push.event(&happened, || "one.lock".into());
     let one = got.recv_timeout(SOON).unwrap();
     let two = got.recv_timeout(SOON).unwrap();
     assert_eq!(
@@ -168,7 +173,7 @@ fn a_phone_reads_what_happened_and_the_service_does_not() {
         json!({
             "title": "Left finished", "body": "Left finished the print \u{2022} cube.gcode.",
             "kind": "finished", "severity": "info", "printer": "Left", "printer_id": "p1",
-            "tag": "p1:finished", "id": 7, "time": 1_789_000_000_000_i64, "uid": "me-7",
+            "tag": "p1:finished", "id": 7, "time": happened["time"], "uid": "me-7",
         })
     );
     until(&push, |state| {
@@ -225,10 +230,10 @@ fn a_phone_is_one_row_however_often_it_says_so() {
         assert_eq!(push.register(&new.said).0, 200);
     }
     assert_eq!(push.register(&phone("fcm", "one-more").said).0, 429);
-    assert!(push.unregister(&json!({ "token": "nobody" })).is_none());
+    assert!(push.unregister(&json!({ "token": "nobody" })).0.is_none());
     let gone = push.unregister(&json!({ "platform": "apns", "token": "second" }));
-    assert_eq!(gone, Some(b64url(&other.point)));
-    push.forget(None);
+    assert_eq!(gone, (Some(b64url(&other.point)), Ok(())));
+    push.forget(None).unwrap();
     assert_eq!(push.state()["phones"], json!([]));
 }
 
@@ -291,7 +296,7 @@ fn what_waits_goes_with_the_phone_and_with_the_switch() {
     until(&push, |state| state["waiting"] == 1);
     assert_ne!(push.state()["phones"][0]["error"], "");
     assert_ne!(push.state()["trouble"], "");
-    push.forget(Some(&b64url(&one.point)));
+    push.forget(Some(&b64url(&one.point))).unwrap();
     assert_eq!(push.state()["waiting"], 0);
 
     push.register(&one.said);
@@ -313,7 +318,7 @@ fn one_under_way_is_not_kept_for_a_phone_that_went() {
     let push = open(folder.path(), ADDRESS);
     push.register(&phone("fcm", "a-token").said);
     let id = push.0.lock().devices[0].id.clone();
-    push.forget(None);
+    push.forget(None).unwrap();
     (push.0).settle(&id, "a-token", &Answer::default(), || unreachable!());
     assert_eq!(push.state()["waiting"], 0);
     // It is there with another token: the old one's end is not its own.
@@ -587,4 +592,89 @@ fn an_activity_that_cannot_be_used_is_refused() {
         assert_eq!(push.activity(&said).0, 200);
     }
     assert_eq!(push.activity(&good).0, 429);
+}
+
+#[test]
+fn phones_that_went_are_told_nothing_more_also_when_it_cannot_be_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let push = open(folder.path(), ADDRESS);
+    push.register(&phone("fcm", "a-token").said);
+    // Nothing can be put in the place of a folder that is not empty.
+    let (file, aside) = (folder.path().join("push.json"), folder.path().join("aside"));
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    assert!(push.forget(None).is_err());
+    assert_eq!(push.state()["phones"], json!([]));
+    assert!(push.forget(None).is_err(), "it still has them");
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    push.forget(None).unwrap();
+    drop(push);
+    let again = open(folder.path(), ADDRESS);
+    assert_eq!(again.state()["phones"], json!([]));
+}
+
+/// A printer may answer after the hub's door was closed.
+#[test]
+fn a_hub_that_is_closed_tells_nothing_and_claims_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let (address, got) = service(taken);
+    let push = open(folder.path(), &address);
+    push.register(&phone("fcm", "a-token").said);
+    push.hush();
+    push.event(&event("finished", "info"), || unreachable!());
+    assert!(got.recv_timeout(Duration::from_millis(50)).is_err());
+    push.wake();
+    push.event(&event("finished", "info"), String::new);
+    got.recv_timeout(SOON).unwrap();
+}
+
+#[test]
+fn what_is_too_old_is_not_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let (address, got) = service(taken);
+    let push = open(folder.path(), &address);
+    push.register(&phone("fcm", "a-token").said);
+    let mut old = event("started", "info");
+    old["time"] = json!(now() - lasts("started") * 1000);
+    push.event(&old, String::new);
+    until(&push, |state| state["phones"][0]["error"] != "");
+    assert!(got.recv_timeout(Duration::from_millis(50)).is_err());
+}
+
+/// The service of this test breaks once.
+#[test]
+fn a_thread_that_breaks_is_followed_by_another() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut push = open(folder.path(), ADDRESS);
+    let (send, got) = channel();
+    let send = Mutex::new(send);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let post = move |_: &str, _: &[(&str, &str)], _: &str| {
+        let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(call % 2 == 1, "on purpose");
+        send.lock().unwrap().send(()).unwrap();
+        service::Reply {
+            status: 200,
+            body: taken(0).1.to_string(),
+            retry_after: None,
+        }
+    };
+    Arc::get_mut(&mut push.0).unwrap().service = Service::through(
+        "https://push.example.test/",
+        identity(folder.path()),
+        Box::new(post),
+    );
+    push.register(&phone("fcm", "a-token").said);
+    push.event(&event("finished", "info"), String::new);
+    until(&push, |_| !push.0.lock().working);
+    push.event(&event("finished", "info"), String::new);
+    got.recv_timeout(SOON).unwrap();
+    // A test that breaks does not stand in the way of the next one.
+    until(&push, |_| !push.0.lock().working);
+    let ask = json!({ "token": "a-token" });
+    let broke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| push.test(&ask)));
+    assert!(broke.is_err());
+    push.0.lock().tested = 0;
+    assert_eq!(push.test(&ask).0, 200);
 }

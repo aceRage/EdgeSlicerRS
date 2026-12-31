@@ -356,6 +356,11 @@ struct State {
     testing: bool,
     tested: i64,
     closing: bool,
+    /// The hub's door is closed: an answer of a printer that was under way
+    /// is not told, nor claimed.
+    asleep: bool,
+    /// Phones went, and the file still has them.
+    unwritten: bool,
 }
 
 struct Inner {
@@ -430,6 +435,8 @@ impl Push {
             testing: false,
             tested: 0,
             closing: false,
+            asleep: false,
+            unwritten: false,
         };
         state.prune();
         Ok(Self(Arc::new(Inner {
@@ -460,9 +467,16 @@ impl Push {
         Ok(())
     }
 
-    /// Nothing more of what has happened so far; the phones stay.
+    /// Nothing more, of what has happened so far or happens, until
+    /// [`Push::wake`]; the phones stay.
     pub fn hush(&self) {
-        self.0.lock().quiet();
+        let mut state = self.0.lock();
+        state.asleep = true;
+        state.quiet();
+    }
+
+    pub fn wake(&self) {
+        self.0.lock().asleep = false;
     }
 
     /// Whether a phone that registers now will be told.
@@ -554,23 +568,27 @@ impl Push {
     }
 
     /// `DELETE /push/device`, by the app: the key of the phone that was
-    /// there. Whether one was is not told to who asks.
-    pub fn unregister(&self, said: &Value) -> Option<String> {
+    /// there. Whether one was is not told to who asks, but whether the list
+    /// could be written is.
+    pub fn unregister(&self, said: &Value) -> (Option<String>, Result<(), String>) {
         let text = |key: &str| said[key].as_str().unwrap_or_default().trim();
         let (platform, token) = (text("platform"), text("token"));
         let is_it =
             |d: &Device| d.token == token && (platform.is_empty() || d.platform == platform);
-        self.remove(is_it).pop()
+        let (mut gone, kept) = self.remove(is_it);
+        (gone.pop(), kept)
     }
 
     /// The person at this computer lets a phone go; all of them for none,
-    /// as a new link does.
-    pub fn forget(&self, key: Option<&str>) {
-        self.remove(|device| key.is_none_or(|key| device.p256dh == key));
+    /// as a new link does. They are told nothing more also when that could
+    /// not be written, but then would be again after a restart.
+    pub fn forget(&self, key: Option<&str>) -> Result<(), String> {
+        let is_it = |device: &Device| key.is_none_or(|key| device.p256dh == key);
+        self.remove(is_it).1
     }
 
     /// The keys of those that went.
-    fn remove(&self, is_it: impl Fn(&Device) -> bool) -> Vec<String> {
+    fn remove(&self, is_it: impl Fn(&Device) -> bool) -> (Vec<String>, Result<(), String>) {
         let mut state = self.0.lock();
         let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut state.devices)
             .into_iter()
@@ -584,18 +602,19 @@ impl Push {
         if state.devices.is_empty() {
             state.quiet();
         }
-        if !gone.is_empty() {
-            // They are told nothing more either way; the next change of the
-            // list writes it.
-            let _ = self.0.save(&state);
-        }
-        gone.into_iter().map(|device| device.p256dh).collect()
+        let kept = match gone.is_empty() && !state.unwritten {
+            true => Ok(()),
+            false => self.0.save(&state),
+        };
+        // Asked again, it is written again.
+        state.unwritten = kept.is_err();
+        (gone.into_iter().map(|device| device.p256dh).collect(), kept)
     }
 
     /// Something happened on a printer, as `/events` tells it. `claim` is
     /// the printer's name between the hubs of this computer.
     pub fn event(&self, event: &Value, claim: impl FnOnce() -> String) {
-        let wanted = |state: &State| state.on && !state.devices.is_empty();
+        let wanted = |state: &State| state.tells() && !state.devices.is_empty();
         if self.0.service.is_err() || !wanted(&self.0.lock()) {
             return;
         }
@@ -750,20 +769,41 @@ impl Push {
             return refused(429, "one test at a time; try again in a few seconds");
         }
         state.testing = true;
+        let _testing = Testing(&self.0);
         let (state, _) = (self.0.changed)
             .wait_timeout_while(state, wait, |state| !state.closing)
             .unwrap_or_else(PoisonError::into_inner);
-        let (closing, on) = (state.closing, state.on);
+        let (closing, on) = (state.closing || state.asleep, state.on);
         let there = state.devices.iter().any(|d| d.id == device.id);
         drop(state);
-        let answer = if closing {
-            refused(503, "the hub is stopping")
-        } else {
-            (200, self.0.tried(&device, kind, on && there))
-        };
+        if closing {
+            return refused(503, "the hub is stopping");
+        }
+        (200, self.0.tried(&device, kind, on && there))
+    }
+}
+
+/// A test under way, over however it ends.
+struct Testing<'a>(&'a Inner);
+
+impl Drop for Testing<'_> {
+    fn drop(&mut self) {
         let mut state = self.0.lock();
         (state.testing, state.tested) = (false, now());
-        answer
+    }
+}
+
+/// The thread that sends. Should it break, the next thing to tell starts
+/// another; what it had in hand is lost with it.
+struct Working<'a>(&'a Inner);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        // Ended as it should, it has said so itself, with the lock held in
+        // which it saw that nothing waits.
+        if std::thread::panicking() {
+            self.0.lock().working = false;
+        }
     }
 }
 
@@ -777,6 +817,11 @@ impl Drop for Push {
 }
 
 impl State {
+    /// Whether phones are told of anything now.
+    fn tells(&self) -> bool {
+        self.on && !self.closing && !self.asleep
+    }
+
     /// Nothing more of what has not been sent, and other hubs may tell.
     fn quiet(&mut self) {
         self.news.clear();
@@ -1002,6 +1047,7 @@ impl Inner {
     }
 
     fn run(&self) {
+        let _working = Working(self);
         let mut state = self.lock();
         loop {
             if state.closing {
@@ -1051,16 +1097,21 @@ impl Inner {
             {
                 // It may have gone while another was told.
                 let state = self.lock();
-                if state.closing || !state.on || !state.devices.iter().any(|d| d.id == device.id) {
+                if !state.tells() || !state.devices.iter().any(|d| d.id == device.id) {
                     continue;
                 }
             }
+            // Its time runs from when it happened, not from when it is told:
+            // others may have been in the way.
+            let since = event["time"].as_i64().unwrap_or(i64::MAX).min(now());
             match device.message(event, &text, ids) {
+                Ok(message) if since + message.ttl * 1000 <= now() => {
+                    self.lock().told(&device.id, "Too late to be told.");
+                }
                 Ok(message) => {
-                    let first = now();
                     let answer = self.send(&message);
                     self.settle(&device.id, &device.token, &answer, || {
-                        Waiting::after(&device.id, message, first, now(), &answer)
+                        Waiting::after(&device.id, message, since, now(), &answer)
                     });
                 }
                 Err(error) => self.lock().told(&device.id, &error),
@@ -1087,7 +1138,7 @@ impl Inner {
     ) {
         let mut state = self.lock();
         let there = |d: &Device| d.id == id && d.token == token;
-        if !state.on || !state.devices.iter().any(there) {
+        if !state.tells() || !state.devices.iter().any(there) {
             return;
         }
         match answer.next() {

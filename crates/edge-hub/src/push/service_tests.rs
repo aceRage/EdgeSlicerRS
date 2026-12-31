@@ -320,3 +320,10 @@ fn what_waits_is_tried_until_it_is_no_news_any_more() {
     queue.clear();
     assert_eq!(queue.next(), None);
 }
+
+#[test]
+fn the_wait_a_service_asks_for_is_a_day_at_most() {
+    let of = |text| seconds(text);
+    assert_eq!((of(" 30 "), of("-5"), of("x")), (Some(30), Some(0), None));
+    assert_eq!(of("9223372036854775807"), Some(86400));
+}

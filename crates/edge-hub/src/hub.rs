@@ -160,6 +160,7 @@ impl Hub {
         let serve = Arc::new(Route(Arc::downgrade(inner)));
         match server::start(inner.config.ports, inner.config.reach, before, serve) {
             Ok(listening) => {
+                inner.push.wake();
                 let mut settings = lock(&inner.settings);
                 if inner.config.ports == Ports::Usual && settings.port != Some(listening.port) {
                     settings.port = Some(listening.port);
@@ -181,21 +182,25 @@ impl Hub {
 
     /// "Phone access" on or off. Off closes the door and every connection.
     pub fn turn(&self, on: bool) -> Result<(), String> {
-        {
+        let kept = {
             let mut settings = lock(&self.0.settings);
-            if settings.phone != on {
-                settings.phone = on;
-                settings.save()?;
+            match std::mem::replace(&mut settings.phone, on) == on {
+                true => Ok(()),
+                false => settings.save(),
             }
-        }
+        };
         if on {
+            kept?;
             return self.open_door();
         }
-        *lock(&self.0.door) = Door::default();
+        // Closed all the same when that could not be written.
+        let mut door = lock(&self.0.door);
+        *door = Door::default();
         lock(&self.0.requests).drop_all();
         // The printers are not watched now: another hub may tell of them.
         self.0.push.hush();
-        Ok(())
+        drop(door);
+        kept
     }
 
     /// "New link": every phone paired by the one before is out. `forget`
@@ -220,11 +225,9 @@ impl Hub {
             }
             None => settings.known.forget_all(),
         }
-        settings.save()?;
-        drop(settings);
+        let kept = settings.save();
         // Nor is it told any more what happens here.
-        self.0.push.forget(key);
-        Ok(())
+        kept.and(self.0.push.forget(key))
     }
 
     /// "Notifications on the phones" on or off.
@@ -290,20 +293,21 @@ impl Inner {
     /// "New link": every phone paired by the one before is out. `forget`
     /// also the ones that could come back by themselves, first.
     fn new_link(&self, forget: bool, asked_by: Option<SocketAddr>) -> Result<(), String> {
-        {
+        let kept = {
             let mut settings = lock(&self.settings);
             if forget {
                 settings.known.forget_all();
             }
-            settings.new_link()?;
-        }
-        lock(&self.requests).drop_all();
-        // Whoever had the old link is told nothing more either.
-        self.push.forget(None);
+            let kept = settings.new_link();
+            lock(&self.requests).drop_all();
+            // Whoever had the old link is told nothing more either. What
+            // could not be written holds until the hub ends all the same.
+            kept.and(self.push.forget(None))
+        };
         if let Some(listening) = &lock(&self.door).listening {
             listening.cut_all(asked_by);
         }
-        Ok(())
+        kept
     }
 
     /// The person's word on a phone that asks to be paired. False when it
@@ -382,6 +386,18 @@ impl Inner {
         let link = request.path.strip_prefix("/r/").unwrap_or_default();
         let token = link.split('/').next().unwrap_or_default();
         pairing::same(&lock(&self.settings).token, token)
+    }
+
+    /// The settings, while the link a request came by is still the one.
+    /// What a request writes for its phone it writes while it holds these:
+    /// else a new link could be made after the request was let in and before
+    /// it writes, and the phone be back in the lists that were just emptied.
+    fn linked(&self, link: u64) -> Result<MutexGuard<'_, Settings>, Answer> {
+        let settings = lock(&self.settings);
+        match settings.token_version == link {
+            true => Ok(settings),
+            false => Err(Answer::error(404, "that link was replaced")),
+        }
     }
 
     fn announce(&self, door: &mut Door) {
@@ -668,8 +684,9 @@ impl Inner {
         }
     }
 
-    /// What is under the link, for a request whose token was right.
-    fn phone(&self, request: &Request, rest: &str, body: &[u8]) -> Reply {
+    /// What is under the link, for a request whose token was right; `link`
+    /// is the number the link had then.
+    fn phone(&self, request: &Request, rest: &str, body: &[u8], link: u64) -> Reply {
         let get = matches!(request.method.as_str(), "GET" | "HEAD");
         if !get && foreign(request) {
             return Answer::error(403, "that came from another site").into();
@@ -693,10 +710,10 @@ impl Inner {
                 }
             }
             "/known-device" if matches!(request.method.as_str(), "POST" | "DELETE") => {
-                self.known_device(request, body).into()
+                self.known_device(request, body, link).into()
             }
             "/push/device" if matches!(request.method.as_str(), "POST" | "DELETE") => {
-                self.push_device(request, body).into()
+                self.push_device(request, body, link).into()
             }
             "/push/activity" if matches!(request.method.as_str(), "POST" | "DELETE") => {
                 match object(body) {
@@ -748,18 +765,21 @@ impl Inner {
 
     /// A phone that wants to be told what happens, or does not any more
     /// (`AppPush::register_device`, `forget_device`).
-    fn push_device(&self, request: &Request, body: &[u8]) -> Answer {
+    fn push_device(&self, request: &Request, body: &[u8], link: u64) -> Answer {
         if !request.is_json() {
             return not_json();
         }
         let said = object(body);
+        let mut settings = match self.linked(link) {
+            Ok(settings) => settings,
+            Err(refused) => return refused,
+        };
         if request.method == "DELETE" {
+            let (key, kept) = self.push.unregister(&said.unwrap_or_default());
             // It leaves: nor does it come back by itself.
-            if let Some(key) = said.and_then(|said| self.push.unregister(&said)) {
-                let mut settings = lock(&self.settings);
-                if settings.known.forget(&key) && settings.save().is_err() {
-                    return Answer::error(500, "the hub could not write its settings");
-                }
+            let known = key.is_some_and(|key| settings.known.forget(&key));
+            if kept.is_err() || known && settings.save().is_err() {
+                return Answer::error(500, "the hub could not write its settings");
             }
             return Answer::json(200, &json!({ "ok": true }));
         }
@@ -770,35 +790,17 @@ impl Inner {
         if let Some(registered) = registered {
             // The same key brings the phone back after a new link.
             if let Some(before) = registered.before {
-                lock(&self.settings).known.forget(&before);
+                settings.known.forget(&before);
             }
-            if self
-                .remember(&registered.key, Some(&registered.label))
-                .is_err()
-            {
+            if remember(&mut settings, &registered.key, Some(&registered.label)).is_err() {
                 return Answer::error(500, "the hub could not write its settings");
             }
         }
         Answer::json(status, &answer)
     }
 
-    /// Keeps the key a phone comes back with; its name as it is kept.
-    fn remember(&self, key: &str, label: Option<&str>) -> Result<String, String> {
-        let mut settings = lock(&self.settings);
-        let now = now();
-        let before = settings.known.find(key).cloned();
-        let label = settings.known.remember(key, label, now);
-        // Every start of the app says it again: only what is new, or a day
-        // old, is written.
-        let same = before.is_some_and(|b| b.label == label && now - b.seen < 24 * 60 * 60 * 1000);
-        if !same {
-            settings.save()?;
-        }
-        Ok(label)
-    }
-
     /// The key a phone comes back with (section 4.5 of the document).
-    fn known_device(&self, request: &Request, body: &[u8]) -> Answer {
+    fn known_device(&self, request: &Request, body: &[u8], link: u64) -> Answer {
         if !request.is_json() {
             return not_json();
         }
@@ -812,14 +814,17 @@ impl Inner {
         if !crate::known::is_key(key) {
             return Answer::error(400, "bad_key");
         }
+        let mut settings = match self.linked(link) {
+            Ok(settings) => settings,
+            Err(refused) => return refused,
+        };
         if request.method == "DELETE" {
-            let mut settings = lock(&self.settings);
             if settings.known.forget(key) && settings.save().is_err() {
                 return Answer::error(500, "the hub could not write its settings");
             }
             return Answer::json(200, &json!({ "ok": true }));
         }
-        let Ok(label) = self.remember(key, said["label"].as_str()) else {
+        let Ok(label) = remember(&mut settings, key, said["label"].as_str()) else {
             return Answer::error(500, "the hub could not write its settings");
         };
         Answer::json(200, &json!({ "ok": true, "known": true, "label": label }))
@@ -907,7 +912,11 @@ impl Inner {
                         &hubid,
                         now,
                     );
-                let known = (lock(&self.settings).known.find(key))
+                // Held until the request stands: a phone forgotten meanwhile
+                // must not come back by it.
+                let mut settings = lock(&self.settings);
+                let reconnect = settings.reconnect_known;
+                let known = (settings.known.find(key))
                     .filter(|_| proved && reconnect)
                     .map(|known| known.label.clone());
                 let device = known.as_deref().unwrap_or(text("device"));
@@ -923,7 +932,6 @@ impl Inner {
                     Created::Failed => say(503, "no_challenge"),
                     Created::Yes { id, code } => {
                         if known.is_some() {
-                            let mut settings = lock(&self.settings);
                             settings.known.touch(key, now);
                             let _ = settings.save();
                         }
@@ -935,7 +943,12 @@ impl Inner {
                 }
             }
             "pair/status" => {
-                let found = lock(&self.requests).poll(id, secret, now);
+                // The link it was let in for, and no newer one.
+                let (found, token, link) = {
+                    let settings = lock(&self.settings);
+                    let found = lock(&self.requests).poll(id, secret, now);
+                    (found, settings.token.clone(), settings.token_version)
+                };
                 match found {
                     None => say(404, "unknown"),
                     Some((State::Pending, left)) => Answer::json(
@@ -943,8 +956,10 @@ impl Inner {
                         &json!({ "state": "pending", "expires_in": (left + 999) / 1000, "poll_after": 2 }),
                     ),
                     Some((State::Approved, _)) => {
-                        let token = lock(&self.settings).token.clone();
                         let pair = self.pair();
+                        if pair["token_version"] != link {
+                            return say(404, "unknown");
+                        }
                         // At the address it asked at, which it can reach.
                         let url = match request.header("host").filter(|host| is_plain(host)) {
                             Some(host) => format!("http://{host}/r/{token}/"),
@@ -1001,13 +1016,17 @@ impl Inner {
             Some(at) => link.split_at(at),
             None => (link, ""),
         };
-        let (right, old) = {
+        let (right, old, number) = {
             let settings = lock(&self.settings);
             let old = settings
                 .old_tokens
                 .iter()
                 .fold(false, |old, one| old | pairing::same(one, token));
-            (pairing::same(&settings.token, token), old)
+            (
+                pairing::same(&settings.token, token),
+                old,
+                settings.token_version,
+            )
         };
         if right && rest.is_empty() {
             return Answer::text(302, "")
@@ -1015,7 +1034,7 @@ impl Inner {
                 .into();
         }
         if right {
-            return self.phone(request, rest, body);
+            return self.phone(request, rest, body, number);
         }
         if old {
             return Answer::page(404, &replaced()).into();
@@ -1103,6 +1122,20 @@ fn foreign(request: &Request) -> bool {
         }
         (Some(_), None) => true,
     }
+}
+
+/// Keeps the key a phone comes back with; its name as it is kept.
+fn remember(settings: &mut Settings, key: &str, label: Option<&str>) -> Result<String, String> {
+    let now = now();
+    let before = settings.known.find(key).cloned();
+    let label = settings.known.remember(key, label, now);
+    // Every start of the app says it again: only what is new, or a day old,
+    // is written.
+    let same = before.is_some_and(|b| b.label == label && now - b.seen < 24 * 60 * 60 * 1000);
+    if !same {
+        settings.save()?;
+    }
+    Ok(label)
 }
 
 fn object(body: &[u8]) -> Option<Value> {
