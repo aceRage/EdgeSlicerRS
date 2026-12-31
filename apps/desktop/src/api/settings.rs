@@ -1329,9 +1329,11 @@ impl Session {
                     }
                     let options = &pages(book).options;
                     let own = over_mut(&mut choices, book, asked.filament);
-                    let wanted = (held_in.iter())
-                        .map(|name| (name, &value))
-                        .chain(brought.iter().filter(|(key, _)| options.contains_key(*key)));
+                    let wanted = (held_in.iter()).map(|name| (name, &value)).chain(
+                        brought
+                            .iter()
+                            .filter(|(key, _)| options.contains_key(address(key).0)),
+                    );
                     for (name, value) in wanted {
                         give(own, &preset, name.clone(), value.clone());
                     }

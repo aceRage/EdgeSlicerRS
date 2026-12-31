@@ -119,11 +119,18 @@ fn the_number_brings_the_pages_the_lists_and_a_filament_for_each_nozzle() {
     assert_eq!(filaments(&session), 3.max(had));
 
     // A value of the third's goes with it; the filaments stay.
-    set(&session, "nozzle_diameter#2", json!(0.6));
+    // It is asked first whether the others get it too.
+    let mut third = json!({ "kind": "printer", "key": "nozzle_diameter#2", "value": 0.6 });
+    let asked = ask(&session, "settings_set", third.clone());
     assert_eq!(
-        list(&settled(&session), "nozzle_diameter"),
-        ["0.4", "0.4", "0.6"]
+        asked["question"]["yes"], "Apply 0.6 mm to all extruders",
+        "{asked}"
     );
+    let sizes = || list(&settled(&session), "nozzle_diameter");
+    assert_eq!(sizes(), ["0.4", "0.4", "0.4"]);
+    third["answers"] = json!(["no"]);
+    ask(&session, "settings_set", third);
+    assert_eq!(sizes(), ["0.4", "0.4", "0.6"]);
     let printer = set(&session, COUNT, json!(2));
     assert_eq!(extruder_pages(&printer), 2);
     assert!(over(&session).get("nozzle_diameter#2").is_none());
