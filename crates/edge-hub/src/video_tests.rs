@@ -367,8 +367,13 @@ fn what_is_kept_of_a_camera_is_bounded() {
     let taken = (1..3000).filter(|n| video.take(&unit(n * 5 + 2))).count();
     assert!(taken <= MOST_SHOTS && video.seq - before == taken as u64);
     assert!(video.next(0).is_none());
-    let large = json!({ "seq": 1, "key": false, "time": 0, "h264": encoded(&vec![7; 64]) });
+    // One picture larger than all that is kept.
+    let sets = [SPS, PPS].map(|set| [vec![0, 0, 1], bytes(set)].concat());
+    let slice = [vec![0, 0, 1, 0x65], vec![7; MOST_BYTES]].concat();
+    let data = [sets.concat(), slice].concat();
+    let large = json!({ "seq": 1, "key": true, "time": 0, "h264": encoded(&data) });
     assert!(!video.take(&large));
+    assert_eq!(video.bytes, 0);
 }
 
 #[test]
