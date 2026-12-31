@@ -95,6 +95,8 @@ const INCLUDE_SKIPPED_KEYS: [&str; 12] = [
 #[derive(Debug)]
 pub struct Vendor {
     name: String,
+    /// The index's `name` ("Bambulab" of BBL.json).
+    title: String,
     /// The index's `version` ("02.03.03.14").
     version: Option<String>,
     presets: [Section; 4],
@@ -211,6 +213,9 @@ impl Vendor {
         };
         Ok(Self {
             name: name.to_owned(),
+            title: (index.get("name").and_then(|name| name.as_str()))
+                .unwrap_or(name)
+                .to_owned(),
             version: index
                 .get("version")
                 .and_then(|version| version.as_str())
@@ -222,6 +227,12 @@ impl Vendor {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// What the vendor's index calls it, which need not be the name of its
+    /// file: "Bambulab" is in BBL.json.
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
     /// The version of the vendor's profiles as a preset made from them

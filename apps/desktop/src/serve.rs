@@ -47,7 +47,7 @@ const GL: [(&str, &str); 13] = [
 /// The files of the tools that change what stands on the plates (the
 /// painting tools among them), the list of filaments, and the settings
 /// of an object, a part or a height range.
-const EDIT: [(&str, &str); 61] = [
+const EDIT: [(&str, &str); 63] = [
     ("filaments.js", include_str!("../ui/filaments.js")),
     ("mixed.js", include_str!("../ui/mixed.js")),
     ("image-fill.js", include_str!("../ui/image-fill.js")),
@@ -60,6 +60,8 @@ const EDIT: [(&str, &str); 61] = [
     ("compare.css", include_str!("../ui/compare.css")),
     ("compare.js", include_str!("../ui/compare.js")),
     ("costs.js", include_str!("../ui/costs.js")),
+    ("costs-window.js", include_str!("../ui/costs-window.js")),
+    ("costs.css", include_str!("../ui/costs.css")),
     ("objsettings.js", include_str!("../ui/objsettings.js")),
     ("panels.js", include_str!("../ui/panels.js")),
     ("paint.js", include_str!("../ui/paint.js")),

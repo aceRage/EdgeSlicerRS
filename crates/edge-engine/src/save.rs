@@ -432,6 +432,18 @@ impl Model {
             .unwrap_or_default()
     }
 
+    /// The project's own fees and markup as its file has them, JSON of the
+    /// reference's (CostPricing.cpp).
+    pub fn pricing(&self) -> Option<&str> {
+        self.kept.as_ref()?.pricing()
+    }
+
+    /// Says what its own fees and markup are when it is saved: written in
+    /// place of those its file has, empty for none.
+    pub fn set_pricing(&mut self, text: String) {
+        self.pricing = Some(text);
+    }
+
     /// Says which presets are kept inside it when it is saved: written in
     /// place of those its file carried.
     pub fn set_inside(&mut self, presets: Vec<edge_3mf::InsidePreset>) {
@@ -517,6 +529,7 @@ impl Model {
             presets: saving.presets(),
             inside: self.inside.as_deref().map(Vec::as_slice),
             filaments,
+            pricing: self.pricing.as_deref(),
         };
         let written = edge_3mf::write_as(&save, path, layout)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -561,6 +574,7 @@ impl Model {
             presets: saving.presets(),
             inside: self.inside.as_deref().map(Vec::as_slice),
             filaments,
+            pricing: self.pricing.as_deref(),
         };
         let (written, report) = edge_3mf::write_bambu(&save, path, edge_3mf::Layout::Project)
             .map_err(|e| format!("{}: {e}", path.display()))?;

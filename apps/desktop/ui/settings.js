@@ -655,6 +655,7 @@ function buildSettingsPage(book, page) {
       }
       body.append(box);
       if (book === processPages && line.keys[0] === 'enable_prime_tower') body.append(towerDefaultsRow());
+      if ((book === filamentPages && line.keys[0] === 'filament_cost') || (book === printerPages && line.keys[0] === 'time_cost')) body.append(CostsWindow.noteRow(book));
       if (book === printerPages && line.keys[0] === 'nozzle_diameter' && page.extruder !== null) body.append(projectNozzleRow(page.extruder));
       return { node: box, rows, title, label: line.label, first: line.keys[0] };
     });
@@ -709,6 +710,7 @@ function showSettingsPage(book) {
   if (book === processPages && page.title === 'Support') SupportSets.show(Boolean(shownTool()));
   if (book === processPages && towerDefaultsNode) towerDefaultsNode.hidden = !answer.bambu_tower;
   if (book === printerPages) showProjectNozzles();
+  CostsWindow.note(book);
   // Put in only when it is another page's turn: taking a page out and in
   // again would take the keys from the field they are in.
   if (built.node.parentNode !== $(`${prefix}-page`)) $(`${prefix}-page`).replaceChildren(built.node);

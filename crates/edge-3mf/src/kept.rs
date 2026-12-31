@@ -1576,6 +1576,13 @@ pub enum Left {
 }
 
 impl Kept {
+    /// The project's own fees and markup, as the header has them.
+    pub fn pricing(&self) -> Option<&str> {
+        (self.header.iter())
+            .find(|(name, _)| name == crate::write::PRICING)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// Whether the file's brim ears are written as the reference reads
     /// them: in version 0 of their form, the only one there is.
     pub fn brim_ears_known(&self) -> bool {

@@ -229,6 +229,8 @@ struct State {
     max_flow_undo: Option<max_flow::Undo>,
     /// What "Copy" or "Cut" took last ([`clipboard`]).
     clipboard: Option<edge_engine::Copied>,
+    /// Your own prices, rates and fees ("Costs").
+    costs: costs::Held,
 }
 
 /// One open project.
@@ -244,6 +246,8 @@ struct Project {
     history: edit::History,
     /// What its plates have been through ("Print history"), outside undo.
     prints: print_history::Prints,
+    /// Its own fees and markup ("Costs"), outside undo as well.
+    pricing: costs::Kept,
     /// The plate it is on, by number; none for a file without plates.
     plate: Option<u32>,
     choices: Choices,
@@ -439,6 +443,12 @@ struct Done {
     bed_type: BedType,
     /// Of a calibration's print: Preview's view of what it varies.
     view: Option<&'static str>,
+    /// Whether its G-code says what its filament and the printer cost.
+    prices: bool,
+    /// What those are looked up by among your own costs, and what its fees
+    /// count.
+    named: costs::Named,
+    counts: costs::Counts,
 }
 
 /// One object on a plate seen from above: its outline in mm where the
@@ -761,6 +771,7 @@ impl Project {
             opened: None,
             history: edit::History::default(),
             prints: print_history::Prints::default(),
+            pricing: costs::Kept::default(),
             plate: None,
             choices: Choices {
                 from_presets: true,
@@ -799,7 +810,10 @@ impl Project {
             (None, None) => false,
             _ => true,
         };
-        edited || self.prints.unsaved() || !self.choices.settle_as(&self.baseline)
+        edited
+            || self.prints.unsaved()
+            || self.pricing.unsaved()
+            || !self.choices.settle_as(&self.baseline)
     }
 
     /// New, empty and untouched: opening a file takes its place.
@@ -901,6 +915,11 @@ impl Project {
         self.bed = file.settings.as_deref().and_then(bed_of);
         self.baseline = self.choices.clone();
         self.prints = print_history::Prints::of(&file.model);
+        // A model put into a new project leaves that its fees.
+        let own = file.model.pricing();
+        if own.is_some() || file.settings.is_some() {
+            self.pricing = costs::Kept::of(own);
+        }
         self.opened = Some(file.clone());
         self.file = Some(file);
         self.history = edit::History::default();
@@ -1261,6 +1280,7 @@ fn slice_plate(
     chosen: &Chosen,
     overrides: &Overrides,
     prices: bool,
+    named: &costs::Named,
     work: &Work,
 ) -> Result<Done, edge_engine::Failure> {
     let loaded = file.model.place_for(plate, chosen, overrides)?;
@@ -1296,6 +1316,9 @@ fn slice_plate(
         gcode,
         model: file.named(),
         bed_type,
+        prices,
+        named: named.clone(),
+        counts: costs::Counts::of(&file.model, plate),
     })
 }
 
@@ -1353,6 +1376,7 @@ impl Session {
         let snapmaker = snapmaker_account::Snapmaker::open(settings.clone());
         let mobile_hub = mobile_hub::MobileHub::new(settings.clone());
         let users = presets::Users::open(settings.as_deref());
+        let costs = costs::Held::open(settings.clone());
         let store = store::Store::open(settings);
         let backups_left = prefs::left_behind(&store);
         // The language kept; until one is (the first run), English, and
@@ -1387,6 +1411,7 @@ impl Session {
                 favorites_migrated: [false; 2],
                 max_flow_undo: None,
                 clipboard: None,
+                costs,
             }),
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
@@ -1765,12 +1790,27 @@ impl Session {
                 Ok(status_of(&state.projects[state.target(args)?]))
             }
             "summary" => {
-                let (done, plate) = match self.shown(args)? {
-                    (scene::Shown::Sliced(done), plate) => (done, plate),
-                    (scene::Shown::File(printed), plate) => return Ok(printed.summary(plate)),
+                let (shown, plate) = self.shown(args)?;
+                let (vibrates, own, project) = {
+                    let state = lock(&self.state);
+                    let project = &state.projects[state.target(args)?];
+                    (
+                        prefs::on(&state.store.data.prefs, prefs::VIBRATES),
+                        state.costs.own.clone(),
+                        project.pricing.now(),
+                    )
                 };
-                let vibrates = prefs::on(&lock(&self.state).store.data.prefs, prefs::VIBRATES);
-                Ok(summary(&done, plate, vibrates))
+                let (mut answer, counts) = match shown {
+                    scene::Shown::Sliced(done) => {
+                        (summary(&done, plate, vibrates, &own), done.counts)
+                    }
+                    // Nothing stands on the plate of a file to look at.
+                    scene::Shown::File(printed) => {
+                        (printed.summary(plate), costs::Counts::default())
+                    }
+                };
+                costs::price(&mut answer["gcode"], counts, &own, &project);
+                Ok(answer)
             }
             "layer" => {
                 let index = whole(args, "index")? as usize;
@@ -1806,6 +1846,7 @@ impl Session {
             "folder" => Ok(json!({ "path": shown(&self.folder_named(needed(args, "name")?)?) })),
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
+            name if costs::JSON.contains(&name) => self.costs_json(name, args),
             name if spoolman::JSON.contains(&name) => self.spoolman_json(name, args),
             name if reopening::JSON.contains(&name) => self.reopening_json(name),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
@@ -2804,12 +2845,17 @@ impl Session {
             &overrides,
             bed.as_ref(),
         )?;
+        // Your own costs, before they are laid over the presets'.
+        let named = self.costs_named(&choices, &basis, &overrides)?;
         overrides.calibration = calibration;
         let chosen = basis.chosen;
 
         let (work, run, prices) = {
             let mut state = lock(&self.state);
             let prices = prefs::on(&state.store.data.prefs, prefs::PRICES);
+            if prices {
+                named.lay_over(&state.costs.own, &mut overrides);
+            }
             let asks = prefs::on(&state.store.data.prefs, prefs::LOW_MEMORY);
             let at = state
                 .index_of(id)
@@ -2867,7 +2913,8 @@ impl Session {
                         progress.plate = *plate;
                         progress.at = at;
                     }
-                    let outcome = slice_plate(&file, *plate, &chosen, &overrides, prices, &work);
+                    let outcome =
+                        slice_plate(&file, *plate, &chosen, &overrides, prices, &named, &work);
                     if work.cancel.load(Ordering::Relaxed) {
                         cancelled = true;
                         break;
@@ -2982,7 +3029,7 @@ pub(crate) fn filament_of(sliced: &edge_engine::Sliced, slot: usize) -> usize {
     edge_engine::Names::new(sliced.tools.as_deref()).of(slot)
 }
 
-fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
+fn summary(done: &Done, plate: Option<u32>, vibrates: bool, own: &costs::Own) -> Value {
     let sliced = &done.sliced;
     let print = &sliced.print;
     // The features in the print, without copying a line of it.
@@ -3149,7 +3196,7 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
                 "retractions": summary.retractions,
                 "tool_changes": summary.tool_changes,
                 "slowed_layers": summary.slowed_layers,
-                "costs": costs::of_plate(summary, &sliced.settings, |slot| filament_of(sliced, slot)),
+                "costs": costs::of_plate(summary, &sliced.settings, |slot| filament_of(sliced, slot), Some((&done.named, own))),
             })
         }
     };

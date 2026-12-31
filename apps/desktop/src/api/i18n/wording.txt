@@ -293,7 +293,6 @@ not yet: 3D mice are not read
 not yet: Bambu Lab printers are not sent to
 not yet: STEP needs a CAD kernel, which the engine has not
 not yet: no network test
-not yet: no prices or rates of your own are kept
 not yet: the app follows the system's dark or light
 not yet: the app has one window
 not yet: the app keeps no logs

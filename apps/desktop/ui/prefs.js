@@ -214,6 +214,12 @@ const Prefs = (() => {
         // The page's own list, not the system's (STYLE.md).
         if (item.kind === 'choice') listbox(input, { bare: true });
       }
+      if (group.title === 'Cost') {
+        // The prices and rates themselves are in a window of their own.
+        const open = el('button', { type: 'button', id: 'prefs-costs', textContent: `${t('Costs')}…`, title: t('Open the Costs window') });
+        open.addEventListener('click', () => attempt(() => CostsWindow.show()));
+        card.append(el('div', { className: 'card-row' }, el('label', { htmlFor: 'prefs-costs', textContent: t('Your own costs'), title: t('Filament prices per kilogram and machine rates per hour that apply over the presets\' values') }), open));
+      }
       body.append(card);
     }
   }

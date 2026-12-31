@@ -1,0 +1,43 @@
+/* "Costs" (costs-window.js): a table in a large dialog, as "Spool Manager",
+   and the line under a preset's price that says which applies. */
+
+#costs-dialog { width: min(1000px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: var(--space-4); }
+#costs-dialog > form { display: flex; flex-direction: column; gap: var(--space-3); }
+#costs-dialog h2 { font-size: var(--size-title); }
+#costs-body { display: flex; flex-direction: column; gap: var(--space-3); height: min(560px, 62vh); }
+.costs-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.costs-bar input[type="search"] { flex: 1; min-width: 200px; }
+.costs-bar .grow { flex: 1; min-width: 0; }
+#costs-dialog .costs-bar label { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); }
+.costs-scroll { flex: 1; min-height: 120px; overflow: auto; border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-well); }
+.costs-scroll > p { padding: var(--space-4); text-align: center; }
+.costs-scroll .data-table { min-width: 860px; }
+.costs-scroll .data-table tbody tr { cursor: default; }
+.costs-scroll .data-table th { padding-right: var(--space-3); }
+.costs-filaments th:nth-child(1), .costs-machines th:nth-child(1) { width: 112px; }
+.costs-filaments th:nth-child(3) { width: 88px; }
+.costs-filaments th:nth-last-child(-n+3), .costs-machines th:nth-last-child(-n+3) { width: 160px; }
+.costs-filaments th:nth-last-child(2), .costs-machines th:nth-last-child(2) { width: 136px; padding-right: 36px; }
+.costs-project th:nth-child(1) { width: 184px; }
+.costs-project th:nth-child(2) { width: 104px; text-align: center; }
+.costs-project th:nth-child(3), .costs-project th:nth-child(5) { width: 152px; }
+.data-table td.cost-own { color: var(--accent); font-weight: 600; }
+.data-table td.cost-yours > span { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); }
+input.cost-amount { width: 88px; height: var(--control-m); text-align: right; font-family: var(--font-mono); font-size: var(--size-label); font-variant-numeric: tabular-nums; }
+input.cost-amount[aria-invalid="true"] { border-color: var(--danger); }
+.cost-clear { flex: none; width: 22px; height: 22px; padding: 0; }
+.costs-project input.cost-amount { margin-right: 0; }
+#costs-trouble, #cost-one-trouble { color: var(--danger); }
+
+#cost-one { width: min(520px, calc(100vw - 32px)); }
+#cost-one label.cost-one-field { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); margin-top: var(--space-3); text-align: left; }
+.cost-one-field > span:first-child { overflow-wrap: anywhere; }
+.cost-one-field input.cost-amount { width: 100%; }
+
+.cost-note { display: flex; flex-direction: column; gap: var(--space-1); padding-right: 20px; }
+.cost-note[hidden] { display: none; }
+.cost-note p { margin: 0; font-size: var(--size-small); overflow-wrap: anywhere; }
+.cost-note button { padding: 3px 10px; font-size: var(--size-label); }
+.cost-note .row { gap: var(--space-2); }
+
+.figures dd.cost-sold { font-weight: 700; }

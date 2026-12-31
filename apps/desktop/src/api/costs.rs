@@ -3,12 +3,32 @@
 //! and the machine's time at the printer's rate. The page adds plates up
 //! and writes it out (`ui/costs.js`).
 //!
-//! The prices are the profile's; the reference's own prices and rates, fees
-//! and markup ("Costs...") are not kept here.
+//! The prices and the rate are yours where you set some (`own.rs`), else
+//! the presets'; fees and a markup come on top (`pricing.rs`). "Costs..."
+//! sets them (`window.rs`).
 
 use edge_config::Settings;
 use edge_gcode::{FilamentUse, Summary};
 use serde_json::{Value, json};
+
+mod own;
+mod pricing;
+mod window;
+
+pub(super) use own::Own;
+pub(super) use pricing::{Counts, Kept, Project as OwnPricing};
+pub(super) use window::{Held, JSON};
+
+use own::{Identity, Of, Resolved};
+
+/// What a plate's filaments and its printer are looked up by among your
+/// costs, each with what its preset said when the plate was sliced.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Named {
+    /// The project's, filament 1 first.
+    filaments: Vec<(Identity, f64)>,
+    machine: (Identity, f64),
+}
 
 /// Rounds money to the cent, half away from nothing (`round_money`): the
 /// nudge keeps 0.125, held as a little less, from rounding down.
@@ -31,17 +51,31 @@ pub(super) fn grams(summary: &Summary, settings: &Settings) -> f64 {
 }
 
 /// What `summary` comes to. `number` is a slot's filament in the project,
-/// both from 1.
+/// both from 1. With `yours` it is by your costs as they are now, whenever
+/// the plate was sliced; without, by what `settings` say, as of a file that
+/// was sliced somewhere else: what they leave out is not known.
 pub(super) fn of_plate(
     summary: &Summary,
     settings: &Settings,
     number: impl Fn(usize) -> usize,
+    yours: Option<(&Named, &Own)>,
 ) -> Value {
+    let resolved = |of: Of, named: &(Identity, f64)| -> Option<Resolved> {
+        Some(yours?.1.resolve(of, &named.0, named.1))
+    };
+    let applied = |slot: usize| {
+        let named = yours?.0.filaments.get(number(slot + 1).checked_sub(1)?)?;
+        resolved(Of::Filaments, named)
+    };
     let filaments: Vec<Value> = (summary.filaments.iter().enumerate())
         .filter(|(_, used)| used.total > 0.0)
         .map(|(slot, used)| {
             let density = of(settings, "filament_density", slot).unwrap_or(0.0);
-            let price = of(settings, "filament_cost", slot).unwrap_or(0.0).max(0.0);
+            let own = applied(slot);
+            let price = (own.map(|own| own.amount))
+                .or_else(|| of(settings, "filament_cost", slot))
+                .unwrap_or(0.0)
+                .max(0.0);
             let radius = of(settings, "filament_diameter", slot).unwrap_or(1.75) / 2.0;
             let area = std::f64::consts::PI * radius * radius;
             // Metres, grams and money, each unrounded.
@@ -59,6 +93,7 @@ pub(super) fn of_plate(
                 "filament": number(slot + 1),
                 "slot": slot + 1,
                 "price": price,
+                "yours": own.is_some_and(|own| own.yours()),
                 "model": come_to((total - support - tower - flushed).max(0.0)),
                 "support": come_to(support),
                 "flushed": come_to(flushed),
@@ -67,7 +102,9 @@ pub(super) fn of_plate(
             })
         })
         .collect();
-    let rate = (settings.float("time_cost").ok().flatten())
+    let own = yours.and_then(|(named, _)| resolved(Of::Machines, &named.machine));
+    let rate = (own.map(|own| own.amount))
+        .or_else(|| settings.float("time_cost").ok().flatten())
         .unwrap_or(0.0)
         .max(0.0);
     let hours = summary.seconds / 3600.0;
@@ -80,10 +117,25 @@ pub(super) fn of_plate(
         "filaments": filaments,
         "hours": hours,
         "rate": rate,
+        "your_rate": own.is_some_and(|own| own.yours()),
+        "prices_known": yours.is_some() || settings.get("filament_cost").is_some(),
+        "rate_known": yours.is_some() || settings.get("time_cost").is_some(),
         "material": material,
         "machine": machine,
         "total": material + machine,
     })
+}
+
+/// Puts the fees and the markup of a project to what one of its plates
+/// costs, `gcode` as [`super::summary`] has it.
+pub(super) fn price(gcode: &mut Value, counts: Counts, own: &Own, project: &OwnPricing) {
+    let Some(costs) = gcode.get_mut("costs") else {
+        return;
+    };
+    let part = |key: &str| costs[key].as_f64().unwrap_or(0.0);
+    let by = own.pricing.with(project);
+    let priced = pricing::priced(part("material"), part("machine"), counts, &by);
+    costs["priced"] = priced;
 }
 
 #[cfg(test)]
@@ -126,7 +178,7 @@ mod tests {
             ],
             ..Summary::default()
         };
-        let costs = of_plate(&summary, &settings, |slot| slot + 10);
+        let costs = of_plate(&summary, &settings, |slot| slot + 10, None);
         let near = |value: &Value, expected: f64| {
             let found = value.as_f64().unwrap();
             assert!((found - expected).abs() < 1e-9, "{found} for {expected}");

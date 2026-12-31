@@ -67,7 +67,7 @@ const OWN_KEYS: [&str; 7] = [
     "texture_displacement",
     "edgeslicer_dual_nozzle_confirm",
     "edgeslicer_print_history",
-    "edgeslicer_pricing",
+    crate::write::PRICING,
 ];
 
 /// Whether an entry of the file is left out of the Bambu form.
@@ -320,6 +320,7 @@ pub fn write_bambu(
         presets: false,
         inside: None,
         filaments: save.filaments,
+        pricing: Some(""),
     };
     let form = Form {
         application: bambu::application_tag(),
