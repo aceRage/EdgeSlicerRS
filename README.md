@@ -4227,9 +4227,10 @@ supports it lays with a 0.6 mm nozzle at the width for the 0.4. Values for singl
 nozzles go the same way (`crates/edge-engine/src/nozzle_values.rs`): a
 filament's own for a nozzle size, a flow or a tool (`filament_nozzle_variants`,
 "0.6: nozzle_temperature=230 | T2: …"; "Values per nozzle" on the filament's
-page, as text), line widths set for one (`process_nozzle_line_widths`, which
+page, in a table), line widths set for one (`process_nozzle_line_widths`, which
 older projects have), and a process with values for each nozzle size or read by
-tool (`print_extruder_nozzle_diameter`, `tool_slot_model`). An entry that
+tool (`print_extruder_nozzle_diameter`, `tool_slot_model`; "Edit by nozzle
+size" over the "Speed" page makes one, `nozzle_split.rs`). An entry that
 cannot be used is left out and told of in the reference's words. On 72 random
 plates with two filaments or one (U1, H2D, X1C, Centauri Carbon; nozzles of one
 size and of 0.4 + 0.6) the plastic is as near the reference's as without them
@@ -4240,8 +4241,8 @@ reference takes a filament's values by the map of the slice before, and on a
 printer that reads its process by tool a nozzle beside one with a process of
 its own falls back to the first nozzle's values there, and it holds every
 filament's flow limit against the first filament's flow ratio. A filament on a
-rack nozzle of another size than its extruder's goes by the extruder's values
-of a process split by size, with a note. Two
+rack nozzle of another size than its extruder's prints with that size's values
+of a process that has values for each. Two
 flaws of the reference are left out: its window writes the right nozzle's
 speeds where its slice does not read them, and any change moves an H2D's
 right nozzle to the process's speeds for that nozzle, which it does not

@@ -15,10 +15,13 @@
 //!   (E3D High Flow, TPU, the H2's second extruder) are not read;
 //! - with `process_extruder_values` on, each nozzle reads its own places,
 //!   those of `print_extruder_id` with the flow `print_extruder_variant`
-//!   names.
+//!   names;
+//! - with a size at each place (`print_extruder_nozzle_diameter`), a nozzle
+//!   reads those of its size and flow, whichever it is ("Edit by nozzle
+//!   size", Tab.cpp `on_split_by_nozzle_size`).
 //!
 //! What is set by hand is named by what it is for, not by its place
-//! (`outer_wall_speed#high_flow`, `#standard@2` of nozzle 2), so that it
+//! (`outer_wall_speed#high_flow`, `#standard@2` of nozzle 2, `#standard@0.6mm` of 0.6 mm nozzles), so that it
 //! goes with the project to a process with its places in another order, as
 //! the reference matches them by name (PresetBundle.cpp
 //! `print_carry_variant_labels`). A process that has no such place leaves
@@ -54,26 +57,80 @@ pub(in crate::api) const PLACES: [&str; 3] = [
     "print_extruder_nozzle_diameter",
 ];
 
-/// The process as the switch in `own` has it; none where that changes
+/// "Edit by nozzle size" and "Link nozzle sizes" (Tab.cpp
+/// `on_split_by_nozzle_size`) the same way, under the setting that says the
+/// size each place is for: the sizes over a process with one set of values,
+/// "0" over one that has them by size.
+pub(in crate::api) const SIZES: &str = "print_extruder_nozzle_diameter";
+
+/// Whether a name of what is set by hand is one of the two switches.
+pub(in crate::api) fn is_switch(name: &str) -> bool {
+    name == SEPARATE || name == SIZES
+}
+
+/// The sizes a process has values for, as [`SIZES`] is kept.
+pub(super) fn sizes_text(sizes: &[f64]) -> String {
+    let each: Vec<String> = sizes.iter().map(f64::to_string).collect();
+    each.join(",")
+}
+
+/// The switches that give another process the places `process` has: each
+/// nozzle's, or each size's.
+pub(in crate::api) fn switches_of(process: &Settings) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if edge_engine::nozzles_split(process) {
+        out.push((SEPARATE.to_owned(), "1".to_owned()));
+    }
+    if let Some(mut sizes) = edge_config::variants::place_sizes(process) {
+        sizes.retain(|size| *size > 0.0);
+        sizes.sort_by(f64::total_cmp);
+        sizes.dedup();
+        out.push((SIZES.to_owned(), sizes_text(&sizes)));
+    }
+    out
+}
+
+/// The process as the switches in `own` have it; none where that changes
 /// nothing (another printer has one nozzle, another preset is split).
 pub(in crate::api) fn switched(
     process: &Settings,
     own: &BTreeMap<String, String>,
     nozzles: usize,
 ) -> Option<Settings> {
-    match own.get(SEPARATE)?.as_str() {
-        "1" => edge_engine::split_nozzles(process, nozzles),
-        _ => edge_engine::link_nozzles(process),
+    let switch = |key: &str| own.get(key).map(String::as_str);
+    let (separate, sizes) = (switch(SEPARATE), switch(SIZES));
+    let mut now: Option<Settings> = None;
+    let mut lay = |next: &dyn Fn(&Settings) -> Option<Settings>| {
+        if let Some(next) = next(now.as_ref().unwrap_or(process)) {
+            now = Some(next);
+        }
+    };
+    // Linked first: a process is split one way or the other.
+    if separate.is_some_and(|switch| switch != "1") {
+        lay(&edge_engine::link_nozzles);
     }
+    if sizes == Some("0") {
+        lay(&edge_engine::link_sizes);
+    }
+    if separate == Some("1") {
+        lay(&|process| edge_engine::split_nozzles(process, nozzles));
+    }
+    if let Some(sizes) = sizes.filter(|sizes| *sizes != "0") {
+        let sizes: Vec<f64> = (sizes.split(','))
+            .filter_map(|size| size.trim().parse().ok())
+            .collect();
+        lay(&|process| edge_engine::split_sizes(process, &sizes));
+    }
+    now
 }
 
 /// Every value of the settings a nozzle may have its own of, for the
-/// process laid out as `next`: each nozzle starts from what it prints with
-/// now, or (`from`, from 0) all go on with that one's.
+/// process laid out as `next`: all go on with those of the nozzle or size
+/// `from`.
 pub(super) fn relaid(
     now: (&Layout, &Settings),
     next: (&Layout, &Settings),
-    from: usize,
+    from: Whose,
 ) -> Vec<(&'static str, Place, String)> {
     let mut out = Vec::new();
     for key in PER_NOZZLE_PROCESS_KEYS {
@@ -82,7 +139,7 @@ pub(super) fn relaid(
             let source = |nozzle, flow| now.0.get(value, Place { nozzle, flow });
             let text = (source(from, place.flow))
                 .or_else(|| source(from, Flow::Standard))
-                .or_else(|| source(0, place.flow));
+                .or_else(|| source(now.0.first(), place.flow));
             if let Some(text) = text {
                 out.push((key, place, text));
             }
@@ -124,11 +181,49 @@ impl Flow {
     }
 }
 
+/// Whose values: those of the nozzle of a number (from 0), or of every
+/// nozzle of a size (in thousandths of a millimetre) where the process has
+/// them by size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(in crate::api) enum Whose {
+    Nozzle(usize),
+    Size(u32),
+}
+
+impl Default for Whose {
+    fn default() -> Self {
+        Whose::Nozzle(0)
+    }
+}
+
+impl Whose {
+    fn of_size(size: f64) -> Self {
+        Whose::Size((size * 1000.0).round() as u32)
+    }
+
+    /// The size in mm, as the reference words it.
+    pub(in crate::api) fn size(self) -> Option<String> {
+        match self {
+            Whose::Nozzle(_) => None,
+            Whose::Size(size) => Some((f64::from(size) / 1000.0).to_string()),
+        }
+    }
+
+    /// The nozzle's number, from 1.
+    pub(in crate::api) fn number(self) -> Option<usize> {
+        match self {
+            Whose::Nozzle(nozzle) => Some(nozzle + 1),
+            Whose::Size(_) => None,
+        }
+    }
+}
+
 /// What the pages show and set: the values of one flow or of both, of one
-/// nozzle (from 0) where the nozzles have their own.
+/// nozzle or size (by its number among those there are, from 0) where they
+/// have their own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(in crate::api) struct View {
-    nozzle: usize,
+    nozzle: Whose,
     shown: Shown,
 }
 
@@ -156,7 +251,10 @@ impl View {
                 .and_then(|number| number.checked_sub(1))
                 .ok_or("nozzles count from 1")?,
         };
-        Ok(Self { nozzle, shown })
+        Ok(Self {
+            nozzle: Whose::Nozzle(nozzle),
+            shown,
+        })
     }
 
     /// The one value a name of what is set by hand is of.
@@ -170,11 +268,6 @@ impl View {
         }
     }
 
-    /// The nozzle, from 0.
-    pub(super) fn nozzle(self) -> usize {
-        self.nozzle
-    }
-
     fn flows(self) -> &'static [Flow] {
         match self.shown {
             Shown::Standard => &[Flow::Standard],
@@ -184,18 +277,20 @@ impl View {
     }
 }
 
-/// Which of a setting's values: that of a flow, on a nozzle (from 0).
+/// Which of a setting's values: that of a flow, on a nozzle or a size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::api) struct Place {
-    pub(in crate::api) nozzle: usize,
+    pub(in crate::api) nozzle: Whose,
     pub(in crate::api) flow: Flow,
 }
 
 impl Place {
     pub(super) fn name(self, key: &str) -> String {
-        match self.nozzle {
-            0 => format!("{key}#{}", self.flow.name()),
-            nozzle => format!("{key}#{}@{}", self.flow.name(), nozzle + 1),
+        let flow = self.flow.name();
+        match (self.nozzle, self.nozzle.size()) {
+            (_, Some(size)) => format!("{key}#{flow}@{size}mm"),
+            (Whose::Nozzle(nozzle), _) if nozzle > 0 => format!("{key}#{flow}@{}", nozzle + 1),
+            _ => format!("{key}#{flow}"),
         }
     }
 }
@@ -204,8 +299,14 @@ impl Place {
 pub(in crate::api) fn split(name: &str) -> (&str, Option<Place>) {
     let place = |rest: &str| {
         let (flow, nozzle) = match rest.split_once('@') {
-            Some((flow, nozzle)) => (flow, nozzle.parse::<usize>().ok()?.checked_sub(1)?),
-            None => (rest, 0),
+            Some((flow, whose)) => {
+                let whose = match whose.strip_suffix("mm") {
+                    Some(size) => Whose::of_size(size.parse().ok()?),
+                    None => Whose::Nozzle(whose.parse::<usize>().ok()?.checked_sub(1)?),
+                };
+                (flow, whose)
+            }
+            None => (rest, Whose::default()),
         };
         Some(Place {
             nozzle,
@@ -218,14 +319,14 @@ pub(in crate::api) fn split(name: &str) -> (&str, Option<Place>) {
     }
 }
 
-/// How a process lays out its values for each flow and nozzle.
+/// How a process lays out its values for each flow and nozzle or size.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::api) struct Layout {
     /// The flows by column.
     columns: Vec<Option<Flow>>,
-    /// The nozzle (from 0) and flow of each place, where the nozzles have
-    /// values of their own; empty where they have not.
-    slots: Vec<(usize, Option<Flow>)>,
+    /// The nozzle or size and the flow of each place, where they have values
+    /// of their own; empty where they have not.
+    slots: Vec<(Whose, Option<Flow>)>,
 }
 
 /// The flow a process's name for a place is of (PrintConfig.cpp
@@ -275,20 +376,73 @@ impl Layout {
                         } else if nozzles == 0 || id != nozzles {
                             return None;
                         }
-                        Some((id - 1, flow_of_variant(variant)))
+                        Some((Whose::Nozzle(id - 1), flow_of_variant(variant)))
                     })
                     .collect::<Option<Vec<_>>>()
             });
             if nozzles > 1 {
                 slots = read.flatten().unwrap_or_default();
             }
+        } else if let Some(sizes) = edge_config::variants::place_sizes(process) {
+            // NozzleProcess.cpp `process_diameter_slot`: of any tool.
+            let any = |id: &String| id.trim() == "0";
+            let ids = texts("print_extruder_id");
+            slots = (sizes.iter().zip(ids).zip(variants))
+                .map(|((size, id), variant)| {
+                    let flow = flow_of_variant(variant).filter(|_| *size > 0.0 && any(id));
+                    (Whose::of_size(*size), flow)
+                })
+                .collect();
         }
         Self { columns, slots }
     }
 
-    /// How many nozzles have values of their own; none where they share.
+    /// The nozzles or sizes with values of their own; none where they share.
+    pub(super) fn whose(&self) -> Vec<Whose> {
+        let mut whose: Vec<Whose> = Vec::new();
+        for (each, flow) in &self.slots {
+            if flow.is_some() && !whose.contains(each) {
+                whose.push(*each);
+            }
+        }
+        whose
+    }
+
+    /// How many there are of them.
     fn nozzles(&self) -> usize {
-        self.slots.last().map_or(0, |(nozzle, _)| nozzle + 1)
+        self.whose().len()
+    }
+
+    /// Whose the values are that all share where a list has no others.
+    pub(super) fn first(&self) -> Whose {
+        self.whose().first().copied().unwrap_or_default()
+    }
+
+    /// The sizes with values of their own, as the reference words them.
+    pub(super) fn sizes(&self) -> Vec<String> {
+        self.whose().into_iter().filter_map(Whose::size).collect()
+    }
+
+    fn by_size(&self) -> bool {
+        matches!(self.first(), Whose::Size(_))
+    }
+
+    /// Whose values a view is of: the pages ask by number.
+    pub(super) fn shown(&self, view: View) -> Whose {
+        let whose = self.whose();
+        match view.nozzle {
+            own if whose.contains(&own) => own,
+            Whose::Nozzle(at) if self.by_size() => whose.get(at).copied().unwrap_or(whose[0]),
+            _ => self.first(),
+        }
+    }
+
+    /// The number, from 0, of what a view shows.
+    pub(super) fn number(&self, view: View) -> usize {
+        let shown = self.shown(view);
+        (self.whose().iter())
+            .position(|own| *own == shown)
+            .unwrap_or(0)
     }
 
     fn has(&self, flow: Flow) -> bool {
@@ -321,7 +475,7 @@ impl Layout {
                 .iter()
                 .position(|flow| *flow == Some(place.flow))
         };
-        (place.nozzle == 0).then(column).flatten()
+        (place.nozzle == self.first()).then(column).flatten()
     }
 
     /// A list with a value for each flow (Preset.cpp `normalize`): one
@@ -342,7 +496,11 @@ impl Layout {
     /// Every value a setting has here, by place.
     pub(in crate::api) fn places(&self, value: Option<&Setting>) -> Vec<Place> {
         let size = self.filled(value).len();
-        (0..self.nozzles().max(1))
+        let mut whose = self.whose();
+        if whose.is_empty() {
+            whose.push(Whose::default());
+        }
+        (whose.into_iter())
             .flat_map(|nozzle| Flow::ALL.map(|flow| Place { nozzle, flow }))
             .filter(|place| self.at(size, *place).is_some())
             .collect()
@@ -353,10 +511,11 @@ impl Layout {
     /// a list without a value for each nozzle, the one they share.
     pub(super) fn seen(&self, value: Option<&Setting>, view: View) -> Vec<Place> {
         let places = self.places(value);
-        let nozzle = if places.iter().any(|place| place.nozzle == view.nozzle) {
-            view.nozzle
+        let wanted = self.shown(view);
+        let nozzle = if places.iter().any(|place| place.nozzle == wanted) {
+            wanted
         } else {
-            0
+            self.first()
         };
         let own: Vec<Place> = (places.iter())
             .filter(|place| place.nozzle == nozzle)
@@ -462,7 +621,7 @@ impl Layout {
         }
         let probe = value_in(settled, "outer_wall_speed");
         let size = self.filled(probe).len();
-        let nozzle = (self.seen(probe, view).first()).map_or(0, |place| place.nozzle);
+        let nozzle = (self.seen(probe, view).first()).map_or(self.first(), |place| place.nozzle);
         // Which filaments a nozzle of its own process prints is known
         // where they are on it by hand, or each is on its own tool.
         // So is a filament's flow, where the nozzles differ in it.
@@ -470,8 +629,12 @@ impl Layout {
             settled.text("filament_map_mode"),
             Some("Manual" | "Nozzle Manual")
         );
-        let known =
-            by_hand || !shared_out(settled) && (self.slots.is_empty() || self.nozzles() > 2);
+        let tools = settled.texts("nozzle_diameter").map_or(1, <[String]>::len);
+        let several = match self.by_size() {
+            true => tools > 2,
+            false => self.nozzles() > 2,
+        };
+        let known = by_hand || !shared_out(settled) && (self.slots.is_empty() || several);
         // A nozzle given a size in the project takes the process of its size
         // (edge-engine `nozzle_process`), not these values.
         let elsewhere = |filament: usize| {
@@ -505,23 +668,28 @@ impl Layout {
                 })
             })
             .collect();
-        let nozzles: Vec<Value> = (0..self.nozzles())
-            .map(|nozzle| {
+        let whose = self.whose();
+        let nozzles: Vec<Value> = (whose.iter())
+            .map(|own| {
                 json!({
-                    "label": nozzle_label(settled, nozzle, self.nozzles()),
-                    "changed": changed.iter().any(|place| place.nozzle == nozzle),
+                    "label": match *own {
+                        Whose::Nozzle(nozzle) => nozzle_label(settled, nozzle, whose.len()),
+                        Whose::Size(_) => format!("{} mm", own.size().unwrap_or_default()),
+                    },
+                    "changed": changed.iter().any(|place| place.nozzle == *own),
                 })
             })
             .collect();
         json!({
             "flows": flows,
             "nozzles": nozzles,
+            "by_size": self.by_size(),
             "flow": match view.shown {
                 Shown::High if self.has(Flow::High) => HIGH_FLOW,
                 Shown::Both if self.has(Flow::High) => "both",
                 _ => STANDARD,
             },
-            "nozzle": nozzle + 1,
+            "nozzle": whose.iter().position(|own| *own == nozzle).unwrap_or(0) + 1,
             // Else the slice decides which filament reads which.
             "known": known,
             "differ": self.differ(settled, nozzle),
@@ -529,7 +697,7 @@ impl Layout {
     }
 
     /// Whether a nozzle's two flows have a value that is not the same.
-    fn differ(&self, settled: &Settings, nozzle: usize) -> bool {
+    fn differ(&self, settled: &Settings, nozzle: Whose) -> bool {
         PER_NOZZLE_PROCESS_KEYS.iter().any(|key| {
             let value = settled.get(key);
             let of = |flow| self.get(value, Place { nozzle, flow });
@@ -548,7 +716,7 @@ impl Layout {
         let nozzle = (self
             .seen(value_in(settled, "outer_wall_speed"), view)
             .first())
-        .map_or(0, |place| place.nozzle);
+        .map_or(self.first(), |place| place.nozzle);
         if view.shown == Shown::Both && self.differ(settled, nozzle) {
             return View {
                 shown: Shown::Standard,
@@ -573,10 +741,8 @@ pub(super) fn value_in<'a>(settings: &'a Settings, key: &str) -> Option<&'a Sett
         .or_else(|| edge_config::reference_defaults().get(key))
 }
 
-/// What a nozzle is called on the selector (Tab.cpp
-/// `nozzle_switch_labels`): its side on a Bambu printer with two, else
-/// T1, T2, ..; with its size where they differ.
-pub(super) fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> String {
+/// Which side a nozzle is on, on a Bambu printer with two.
+pub(super) fn nozzle_side(settled: &Settings, nozzle: usize, count: usize) -> Option<String> {
     let sided = count == 2
         && (settled.texts("extruder_variant_list")).is_some_and(|lists| {
             let names: BTreeSet<&str> = (lists.iter())
@@ -585,11 +751,28 @@ pub(super) fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> S
                 .collect();
             names.len() > 1
         });
-    let name = match (sided, nozzle) {
-        (true, 0) => super::tr("Left"),
-        (true, _) => super::tr("Right"),
-        _ => format!("T{}", nozzle + 1),
+    sided.then(|| match nozzle {
+        0 => super::tr("Left"),
+        _ => super::tr("Right"),
+    })
+}
+
+/// The size of a nozzle (from 0) as the project has it, in the words of
+/// [`Whose::size`].
+pub(super) fn nozzle_size(settled: &Settings, nozzle: usize) -> Option<String> {
+    let of = |key: &str| -> Option<f64> {
+        let size: f64 = settled.texts(key)?.get(nozzle)?.trim().parse().ok()?;
+        (size > 0.0).then_some(size)
     };
+    let size = of("nozzle_diameter_override").or_else(|| of("nozzle_diameter"))?;
+    Whose::of_size(size).size()
+}
+
+/// What a nozzle is called on the selector (Tab.cpp
+/// `nozzle_switch_labels`): its side on a Bambu printer with two, else
+/// T1, T2, ..; with its size where they differ.
+pub(super) fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> String {
+    let name = nozzle_side(settled, nozzle, count).unwrap_or_else(|| format!("T{}", nozzle + 1));
     let sizes: Vec<f64> = (settled.texts("nozzle_diameter").unwrap_or_default().iter())
         .filter_map(|size| size.trim().parse().ok())
         .collect();

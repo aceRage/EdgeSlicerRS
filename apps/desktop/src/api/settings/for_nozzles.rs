@@ -69,7 +69,7 @@ impl Nozzles {
 }
 
 /// The filament's "Values per nozzle" as they stand.
-fn text(asked: Asked, choices: &Choices, preset: &BTreeMap<String, String>) -> String {
+pub(super) fn text(asked: Asked, choices: &Choices, preset: &BTreeMap<String, String>) -> String {
     let own = choices.filament_over.get(asked.filament);
     own.and_then(|own| own.get(TEXT))
         .or_else(|| preset.get(TEXT))

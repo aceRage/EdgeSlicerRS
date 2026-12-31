@@ -54,7 +54,7 @@ fn changed(choices: &Choices, basis: &Basis) -> Changed {
         process: (choices.over.keys())
             .filter(|name| layout.takes(name, process))
             .map(|name| settings::flows::split(name).0)
-            .filter(|key| *key != settings::flows::SEPARATE)
+            .filter(|key| !settings::flows::is_switch(key))
             .map(str::to_owned)
             // Each nozzle's own values, or all linked: every list with them.
             .chain(basis.relaid.iter().cloned())

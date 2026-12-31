@@ -265,15 +265,119 @@ fn is_filaments(key: &str) -> bool {
 
 /// ToolSlots.cpp `value_text_valid`: whether a text is one value of `key`.
 fn is_value(key: &str, value: &str) -> bool {
-    let default = edge_config::reference_defaults().text(key).unwrap_or("");
-    if default == "nil" && value == "nil" {
+    // What a filament sets over its printer is of the printer's kind, and
+    // may be left to it.
+    let over = (key.strip_prefix("filament_"))
+        .filter(|of| edge_config::filaments::RETRACTION_OVERRIDES.contains(of));
+    let defaults = edge_config::reference_defaults();
+    let default = (defaults.texts(over.unwrap_or(key)))
+        .and_then(<[String]>::first)
+        .map_or("", String::as_str);
+    if value == "nil" && (over.is_some() || default == "nil") {
         return true;
     }
     let number = value.strip_suffix('%').unwrap_or(value);
+    if edge_config::plain_number(key) && !edge_config::float_number(key) {
+        return value.parse::<i64>().is_ok();
+    }
     if edge_config::plain_number(key) || default.ends_with('%') {
         return number.parse::<f64>().is_ok_and(f64::is_finite);
     }
+    if let Some(choice) = edge_config::choice_of(key) {
+        return choice.names.contains(&value);
+    }
+    if matches!(default, "0" | "1") {
+        return matches!(value, "0" | "1" | "true" | "false");
+    }
     !value.is_empty()
+}
+
+/// One line of the table of a filament's values for particular nozzles
+/// (FilamentNozzleValuesDialog.cpp): which nozzles, and one value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NozzleValue {
+    /// The tool, from 1; none for any.
+    pub tool: Option<usize>,
+    /// In mm.
+    pub size: Option<f64>,
+    pub high_flow: Option<bool>,
+    pub key: String,
+    pub value: String,
+}
+
+impl NozzleValue {
+    /// Whether two lines are for the same nozzles.
+    pub fn same_nozzles(&self, other: &Self) -> bool {
+        let sized = match (self.size, other.size) {
+            (Some(a), Some(b)) => same(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.tool == other.tool && sized && self.high_flow == other.high_flow
+    }
+}
+
+/// A filament's text (`filament_nozzle_variants`) as lines of the table, and
+/// what of it cannot be read.
+pub fn filament_nozzle_values(text: &str) -> (Vec<NozzleValue>, Vec<String>) {
+    let (entries, problems) = parse(text);
+    let line = |entry: &Entry, (key, value): &(String, String)| NozzleValue {
+        tool: Some(entry.tool).filter(|tool| *tool > 0),
+        size: Some(entry.size).filter(|size| *size > 0.0),
+        high_flow: entry.flow.map(|flow| flow == Mode::HighFlow),
+        key: key.clone(),
+        value: value.clone(),
+    };
+    let lines = (entries.iter())
+        .flat_map(|entry| entry.values.iter().map(move |value| line(entry, value)))
+        .collect();
+    (lines, problems)
+}
+
+/// The lines as a filament's text: those for the same nozzles in one entry,
+/// where the first of them stands (`FilamentNozzleValuesDialog::text`). One
+/// for no nozzle in particular, or without a value, says nothing.
+pub fn filament_nozzle_text(lines: &[NozzleValue]) -> String {
+    let mut entries: Vec<(&NozzleValue, Entry)> = Vec::new();
+    for line in lines {
+        let own = Entry {
+            tool: line.tool.unwrap_or(0),
+            size: line.size.unwrap_or(0.0),
+            flow: line.high_flow.map(|high| match high {
+                true => Mode::HighFlow,
+                false => Mode::Standard,
+            }),
+            values: Vec::new(),
+        };
+        if own.weight() == 0 || line.key.is_empty() || line.value.is_empty() {
+            continue;
+        }
+        let at = (entries.iter())
+            .position(|(first, _)| first.same_nozzles(line))
+            .unwrap_or_else(|| {
+                entries.push((line, own));
+                entries.len() - 1
+            });
+        let values = &mut entries[at].1.values;
+        match values.iter_mut().find(|(key, _)| *key == line.key) {
+            Some((_, value)) => value.clone_from(&line.value),
+            None => values.push((line.key.clone(), line.value.clone())),
+        }
+    }
+    let entries: Vec<Entry> = entries.into_iter().map(|(_, entry)| entry).collect();
+    written(&entries)
+}
+
+/// Whether a setting may stand in such a text at all (ToolSlots.cpp
+/// `is_filament_nozzle_variant_key`): one a filament has several of.
+pub fn is_filament_nozzle_key(key: &str) -> bool {
+    is_filaments(key)
+}
+
+/// Whether a filament's value may stand in such a text, and whether
+/// `value` is one of it (ToolSlots.cpp `validate_filament_nozzle_value`,
+/// without its limits, which are `edge_config::range_of`).
+pub fn is_filament_nozzle_value(key: &str, value: &str) -> bool {
+    is_filaments(key) && !value.contains([',', '|', ':', '\n', '\r']) && is_value(key, value)
 }
 
 /// The nozzles a filament's value is asked for or set for: of one size, of
@@ -389,9 +493,19 @@ pub fn filament_value_sizes(text: &str) -> Vec<f64> {
 }
 
 /// ToolSlots.cpp `is_filament_nozzle_size_key`: whether a filament's value
-/// can go by the nozzle; the spool's and the bed's do not.
+/// can go by the nozzle: a number, a choice or a switch; the spool's and
+/// the bed's do not.
 pub fn goes_by_nozzle(key: &str) -> bool {
-    const NOT: [&str; 14] = [
+    const NOT: [&str; 22] = [
+        // Texts: no value of one nozzle, and most hold a comma or a colon.
+        "adaptive_pressure_advance_model",
+        "filament_adaptive_flow_table",
+        "filament_change_extrusion_role_gcode",
+        "filament_end_gcode",
+        "filament_notes",
+        "filament_prime_tower_speed_factor_curve",
+        "filament_ramming_parameters",
+        "filament_start_gcode",
         "filament_cost",
         "filament_density",
         "filament_soluble",
@@ -492,26 +606,6 @@ pub(crate) fn by_size(settings: &mut Settings) -> Result<(), Failure> {
         settings.insert("process_extruder_values", Value::One("1".to_owned()));
     }
     Ok(())
-}
-
-/// A note where a filament of a rack prints from a nozzle of another size
-/// than its extruder's with a process that has values for each size: it
-/// goes by its extruder's here.
-pub(crate) fn racks_by_size(settings: &Settings) -> Option<String> {
-    edge_config::variants::place_sizes(settings)?;
-    let nozzles = settings.floats("nozzle_diameter").ok().flatten()?;
-    let racks = crate::rack::racks(settings);
-    let extruders = extruders_of(settings, nozzles.len().max(1));
-    let other = (extruders.iter().enumerate()).any(|(filament, extruder)| {
-        let own = nozzles.get(*extruder).copied().flatten();
-        own.is_some_and(|size| !same(crate::rack::filament_size(settings, &racks, filament), size))
-    });
-    other.then(|| {
-        format!(
-            "{SIZES}: a filament on a rack nozzle of another size than its extruder's prints \
-             with the extruder's values"
-        )
-    })
 }
 
 #[cfg(test)]

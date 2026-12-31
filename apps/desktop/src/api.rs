@@ -1859,6 +1859,9 @@ impl Session {
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)
             }
+            name if settings::nozzle_table::JSON.contains(&name) => {
+                self.filament_nozzle_table(args)
+            }
             name if settings::color_pattern::JSON.contains(&name) => {
                 self.color_pattern_json(name, args)
             }
