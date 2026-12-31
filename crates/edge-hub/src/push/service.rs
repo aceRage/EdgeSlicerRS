@@ -390,12 +390,17 @@ fn over_the_web(agent: &ureq::Agent, address: &str, headers: &[(&str, &str)], bo
     let after = answer.headers().get("retry-after");
     Reply {
         status: answer.status().as_u16(),
-        retry_after: after.and_then(|value| value.to_str().ok()?.trim().parse().ok()),
+        retry_after: after.and_then(|value| seconds(value.to_str().ok()?)),
         body: (answer.body_mut().with_config())
             .limit(LIMIT)
             .read_to_string()
             .unwrap_or_default(),
     }
+}
+
+/// A "Retry-After", within a day like the one in the answer itself.
+fn seconds(text: &str) -> Option<i64> {
+    Some(text.trim().parse::<i64>().ok()?.clamp(0, 86400))
 }
 
 /// The client, kept from the first request on: its list of trusted
