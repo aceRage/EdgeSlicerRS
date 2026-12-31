@@ -160,6 +160,35 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
   .edit-warning { bottom: auto; top: 48px; }
 }
 
+/* ---- "Split to Fit" (split-to-fit.js): the Cut panel's rows in groups
+   that fold, and what the plan comes to always in sight at the foot ---- */
+.fit-section { display: flex; flex-direction: column; border-top: 1px solid var(--line-1); padding-top: var(--space-2); }
+/* In a column that scrolls nothing gives up its height. */
+.fit-panel > *, .fit-section > * { flex: none; }
+.fit-section > summary { font-weight: 600; color: var(--text-1); }
+.fit-section[open] > summary { margin-bottom: var(--space-2); }
+.fit-section > :not(summary) { margin-bottom: var(--space-2); }
+.fit-section > :last-child { margin-bottom: 0; }
+.fit-panel .cut-row { grid-template-columns: 104px minmax(0, 1fr); }
+.fit-panel progress { width: 100%; accent-color: var(--accent); }
+.fit-results { flex: 1 1 100%; display: flex; flex-direction: column; gap: var(--space-1); min-height: 20px; }
+.fit-results.stale { opacity: 0.55; }
+.fit-result { margin: 0; color: var(--text-1); font-weight: 600; }
+.fit-list { max-height: 220px; overflow: auto; border: 1px solid var(--line-1); border-radius: var(--radius-m); background: var(--surface-well); }
+.fit-parts { width: 100%; border-collapse: collapse; font: var(--size-small) var(--font-mono); color: var(--text-2); }
+.fit-parts tr { cursor: pointer; }
+.fit-parts tr:hover, .fit-parts tr:focus-visible { background: var(--fill-hover); }
+.fit-parts th, .fit-parts td { padding: 3px 6px; text-align: left; white-space: nowrap; font-weight: 400; }
+.fit-parts th { color: var(--text-1); }
+.fit-parts .bad { color: var(--danger); }
+.fit-warning { display: block; width: 100%; height: auto; padding: var(--space-1) var(--space-2); text-align: left; white-space: normal; font-size: var(--size-small); color: var(--warn); }
+.fit-warning + .fit-warning { border-top: 1px solid var(--line-1); }
+.fit-warning.error { color: var(--danger); }
+.fit-warning.note { color: var(--text-2); }
+.fit-warning:disabled { cursor: default; opacity: 1; }
+.fit-tip { position: absolute; z-index: var(--z-raised); padding: 2px var(--space-2); font: var(--size-small) var(--font-mono); color: var(--text-1); pointer-events: none; white-space: nowrap; }
+.fit-tip.bad { color: var(--danger); }
+
 /* ---- "Brim Ears" (ears.js): the box ears are selected by ---- */
 
 #ears-panel .paint-foot { flex-wrap: wrap; }

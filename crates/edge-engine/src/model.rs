@@ -83,6 +83,8 @@ mod cut;
 mod mesh_boolean;
 #[path = "split_by_colour.rs"]
 mod split_by_colour;
+#[path = "split_to_fit.rs"]
+mod split_to_fit;
 
 #[path = "assembled.rs"]
 mod assembled;
@@ -153,6 +155,9 @@ pub use mesh_ops::{MeshErrors, Remade, open_edges};
 pub use orient_job::{OrientScope, Oriented};
 pub use plates::{FIRST_LATER_LAYER, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, PlateSettings};
 pub use primitives::{PRIMITIVES, primitive_size};
+pub use split_to_fit::{
+    SplitArranged, SplitDone, SplitPart, SplitWatch, printer_volume, split_plan,
+};
 
 use crate::bed_edge::Edge as BedEdge;
 use crate::{

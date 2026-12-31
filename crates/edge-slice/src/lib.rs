@@ -924,7 +924,9 @@ fn slice_layer(
 /// Whether closed contours hold what the cuts through the triangles bound,
 /// whichever way these were put together: both areas are the same sum round
 /// the outline, but for the points left out on flat faces, which lie within
-/// a unit or two of the line past them. Only debug builds ask.
+/// a few units of the line past them: each edge left out is flat to a unit,
+/// and on a curved face of very small triangles that adds up (3 units on a
+/// ball of 520 mm and two million triangles). Only debug builds ask.
 fn agrees_with_cuts(
     mesh: &Mesh,
     z: f64,
@@ -953,8 +955,8 @@ fn agrees_with_cuts(
         })
         .map(|(a, b)| under(a, b))
         .sum();
-    // Two units all along, and what contours of less than three points held.
-    (cuts - held).abs() <= 2.0 * length + 1e3
+    // Ten units all along, and what contours of less than three points held.
+    (cuts - held).abs() <= 10.0 * length + 1e3
 }
 
 /// Where a triangle that crosses the plane is cut, each point with its

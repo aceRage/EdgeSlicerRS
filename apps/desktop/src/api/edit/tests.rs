@@ -57,7 +57,7 @@ fn sliced(session: &Arc<Session>, project: u64, plate: Option<u64>) {
 }
 
 /// The U1's usual process and filament, chosen for a project.
-fn choose_presets(session: &Arc<Session>, project: u64) {
+pub(in crate::api) fn choose_presets(session: &Arc<Session>, project: u64) {
     let presets = ask(
         session,
         "presets",

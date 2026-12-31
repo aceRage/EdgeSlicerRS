@@ -1340,6 +1340,7 @@ dependencies = [
  "edge-perimeter",
  "edge-sculpt",
  "edge-slice",
+ "edge-split",
  "edge-step",
  "edge-support",
  "edge-svg",
@@ -1519,6 +1520,18 @@ dependencies = [
  "edge-mesh",
  "rayon",
  "rustc-hash",
+]
+
+[[package]]
+name = "edge-split"
+version = "0.0.0"
+dependencies = [
+ "edge-clip",
+ "edge-geom",
+ "edge-mesh",
+ "edge-slice",
+ "rustc-hash",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
