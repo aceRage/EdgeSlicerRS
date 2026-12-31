@@ -1323,6 +1323,50 @@ fn a_racks_nozzles_are_set_and_filaments_pinned_to_them() {
     assert_eq!(rack(&session)["sizes"], json!(["0.4", "0.6"]));
 }
 
+/// "Extruder settings" gives the heads and the rack's slots at once; an
+/// entry with nothing in it leaves its extruder as it is, and one that
+/// cannot be leaves them all.
+#[test]
+fn heads_and_rack_slots_are_set_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let models = json!([{ "vendor": H2C.0, "model": H2C.1 }]);
+    ask(&session, "printers_save", json!({ "models": models }));
+    let id = new_project(&session);
+    select(&session, id, H2C);
+    let set = |nozzles: Value| {
+        let args = json!({ "project": id, "nozzles": nozzles });
+        session.call("nozzle_set", &args)
+    };
+    let now = || {
+        let shown = shown(&session, id);
+        let tiles = &shown["tiles"];
+        (
+            tiles[0]["size"].clone(),
+            tiles[1]["size"].clone(),
+            tiles[1]["rack"]["sizes"].clone(),
+        )
+    };
+    set(json!([{ "size": "0.6", "flow": "Standard" }, { "rack": ["0.4", "0.4", "0.6"] }])).unwrap();
+    let both = (json!("0.6"), json!("0.4"), json!(["0.4", "0.4", "0.6"]));
+    assert_eq!(now(), both);
+    set(json!([{}, {}])).unwrap();
+    assert_eq!(now(), both);
+    // The left one has no rack, and a rack needs a nozzle.
+    for wrong in [
+        json!([{ "rack": ["0.4"] }, {}]),
+        json!([{ "size": "0.4" }, { "rack": [] }]),
+        json!([{ "size": "0.4" }]),
+    ] {
+        assert!(set(wrong.clone()).is_err(), "{wrong}");
+        assert_eq!(now(), both, "{wrong}");
+    }
+    // Without the extruder's own size in it the first is the extruder's.
+    set(json!([{ "size": "0.4" }, { "rack": ["0.6", "0.8"] }])).unwrap();
+    let other = (json!("0.4"), json!("0.6"), json!(["0.6", "0.8"]));
+    assert_eq!(now(), other);
+}
+
 /// A rack of Standard and High Flow nozzles: each place has its flow, a
 /// filament may be kept to one, and prints at that of its place. All of it
 /// is saved with the project under the reference's names.

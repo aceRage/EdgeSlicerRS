@@ -202,3 +202,37 @@ fn a_type_1_tower_needs_the_flush_in_the_change_gcode() {
         changed(&[])
     );
 }
+
+#[test]
+fn a_size_for_one_nozzle_is_offered_to_the_others() {
+    let json = |shared: &str, sizes: &str| {
+        format!(r#"{{"single_extruder_multi_material": "{shared}", "nozzle_diameter": {sizes}}}"#)
+    };
+    let mixed = r#"["0.6", "0.4", "0.4"]"#;
+    let key = "nozzle_diameter";
+    let said = printer_edit(&json("0", mixed), key, 0).unwrap_err();
+    assert!(
+        said.ends_with("applies to Extruder 1 only.\n\nApply 0.6 mm to every extruder instead?"),
+        "{said}"
+    );
+    let all = changed(&[("nozzle_diameter#1", "0.6"), ("nozzle_diameter#2", "0.6")]);
+    assert_eq!(printer_edit(&json("0", mixed), key, 1), all);
+    // One nozzle for all: every size, or none of it.
+    assert_eq!(printer_edit(&json("1", mixed), key, 1), all);
+    let answered = |shared: &str| {
+        let settled = settings(&json(shared, mixed));
+        let edit = Edit {
+            key,
+            index: 0,
+            settled: &settled,
+            vendors_start: None,
+            start: String::new(),
+        };
+        printer(edit, &[false]).map_err(|question| question.text)
+    };
+    assert_eq!(answered("0"), changed(&[]));
+    assert_eq!(answered("1"), changed(&[("nozzle_diameter#0", "0.4")]));
+    // Alike already.
+    let alike = json("0", r#"["0.6", "0.6"]"#);
+    assert_eq!(printer_edit(&alike, key, 0), changed(&[]));
+}

@@ -1501,9 +1501,10 @@ impl Session {
     /// its `flow`, or both; or its `process`, by the preset's name, "" for
     /// the one picked for its size, with `size` that of what prints from
     /// this other size in its rack. Or every nozzle's size and flow at once
-    /// (`nozzles`, a list in their order), as the "Extruder settings" window
-    /// gives them: one after another they could be all alike on the way,
-    /// which picks another preset. Answers the project.
+    /// (`nozzles`, a list in their order; the `rack` of one that has one),
+    /// as the "Extruder settings" window gives them: one after another they
+    /// could be all alike on the way, which picks another preset. Answers
+    /// the project.
     pub(super) fn nozzle_set(&self, args: &Value) -> Result<Value, String> {
         let (id, choices, file) = {
             let state = lock(&self.state);
@@ -1519,6 +1520,9 @@ impl Session {
                 .ok_or_else(|| format!("nozzles is not a list of {count}"))?;
             let mut next = choices.nozzles.clone();
             for (nozzle, change) in all.iter().enumerate() {
+                if let Some(rack) = change.get("rack") {
+                    Self::rack_put(&mut next, &mut set, &basis, nozzle, rack, false)?;
+                }
                 Self::nozzle_put(&mut next, &mut set, &basis, nozzle, change)?;
             }
             return self.nozzles_fit(id, &choices, &basis, next, &set);
