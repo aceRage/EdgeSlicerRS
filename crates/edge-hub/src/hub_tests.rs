@@ -702,3 +702,54 @@ fn a_hub_that_is_only_looked_at_writes_nothing() {
     hub.turn(true).unwrap();
     assert!(file.exists());
 }
+
+/// The slicer's preview of the file a Klipper printer is on: fetched once,
+/// when a phone shows it.
+#[test]
+fn a_phone_sees_the_picture_of_the_file_a_klipper_printer_is_on() {
+    let (printer, state) = mock::u1(mock::U1Setup {
+        state: "printing",
+        ..mock::U1Setup::default()
+    });
+    {
+        // The file it is on is on it.
+        let mut state = state.lock().unwrap();
+        state.files.push(("cube.gcode".into(), 1000));
+        state.printing = Some("cube.gcode".into());
+    }
+    let up = Up::with(
+        Mocks(vec![listed("a/b", "Left", "Snapmaker U1", &printer)]),
+        None,
+    );
+    let mut address = String::new();
+    for _ in 0..200 {
+        let summary = up.get("/summary").1;
+        if let Some(picture) = summary["printers"][0]["thumbnail"].as_str() {
+            address = picture.to_owned();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        address.contains("/printers/a%2Fb/thumbnail.png?job="),
+        "{address}"
+    );
+    let asked = |what: &str| {
+        (printer.asked().iter())
+            .filter(|path| path.contains(what))
+            .count()
+    };
+    assert_eq!(asked("/.thumbs/"), 0, "not before somebody looks");
+    for _ in 0..3 {
+        // Bytes: read as they are.
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, up.port)).unwrap();
+        write!(stream, "GET {address} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let text = String::from_utf8_lossy(&answer);
+        assert!(text.starts_with("HTTP/1.1 200 "), "{text}");
+        assert!(text.contains("Content-Type: image/png\r\n"), "{text}");
+        up.get("/summary");
+    }
+    assert_eq!(asked("/.thumbs/"), 1);
+}

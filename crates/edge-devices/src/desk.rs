@@ -23,6 +23,8 @@ pub struct Desk {
     kinds: Mutex<HashMap<String, &'static str>>,
     /// The cameras of U1s running (`u1_camera`).
     pub monitors: Arc<device::u1_camera::Monitors>,
+    /// The pictures of the files Klipper printers are on.
+    pub pictures: Arc<device::klipper_picture::Pictures>,
     /// The cameras of Centauri Carbons being read (`elegoo_camera`).
     pub relays: Arc<device::elegoo_camera::Relays>,
     /// What the CANVASes of Centauri Carbons last said (`elegoo_canvas`).
@@ -101,6 +103,7 @@ impl Desk {
                     http: Http::new(&connection, timeouts)?,
                     u1: true,
                     monitors: self.monitors.clone(),
+                    pictures: self.pictures.clone(),
                 })
             }
             "octoprint" => match self.octo_kind(&connection, timeouts)? {
@@ -108,6 +111,7 @@ impl Desk {
                     http: Http::new(&connection, timeouts)?,
                     u1: false,
                     monitors: self.monitors.clone(),
+                    pictures: self.pictures.clone(),
                 }),
                 _ => Box::new(device::octo::Octo {
                     http: Http::new(&connection, timeouts)?,

@@ -157,6 +157,7 @@ impl Session {
                     http,
                     u1: true,
                     monitors: self.devices.monitors.clone(),
+                    pictures: self.devices.pictures.clone(),
                 }),
                 key: format!("{CLOUD}{id}"),
                 name,

@@ -14,7 +14,8 @@
 use std::{
     collections::HashMap,
     io::Write,
-    net::TcpStream,
+    net::{IpAddr, TcpStream},
+    panic::AssertUnwindSafe,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -44,9 +45,12 @@ const TAKES: Duration = Duration::from_secs(10);
 const PACE: Duration = Duration::from_millis(100);
 /// How long a camera waits for the one before it to be let go.
 const LET_GO: Duration = Duration::from_secs(5);
+const BROKE: &str = "The camera broke off.";
 const ONE_AT_A_TIME: &str = "Another Bambu printer's camera is being shown, and only one can be at a time. Close that one first.";
-/// Viewers of all cameras together.
+/// Viewers of all cameras together, and from one address: one phone must
+/// not keep the others out.
 const MOST: usize = 32;
+const FROM_ONE: usize = 12;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -84,7 +88,8 @@ pub const VIDEO: &str = "go2rtc";
 
 #[derive(Default)]
 pub(crate) struct Now {
-    viewers: usize,
+    /// Where each of them looks from.
+    viewers: Vec<IpAddr>,
     left: Option<Instant>,
     pub video: Video,
     seq: u64,
@@ -118,12 +123,14 @@ pub struct Way {
 pub struct Cameras(Arc<Mutex<HashMap<String, Arc<Feed>>>>);
 
 /// One who looks. The camera is let go with the last of them.
-pub struct Viewer(pub(crate) Arc<Feed>);
+pub struct Viewer(pub(crate) Arc<Feed>, IpAddr);
 
 impl Drop for Viewer {
     fn drop(&mut self) {
         let mut now = lock(&self.0.now);
-        now.viewers -= 1;
+        if let Some(at) = now.viewers.iter().position(|from| *from == self.1) {
+            now.viewers.swap_remove(at);
+        }
         now.left = Some(Instant::now());
     }
 }
@@ -176,8 +183,18 @@ impl Pictures {
     }
 }
 
-/// Takes pictures until nobody looks.
+/// Takes pictures until nobody looks. A device library that breaks over
+/// them ends the camera alone, which is then let go as ever.
 fn pump(
+    feed: &Feed,
+    pace: Duration,
+    next: impl FnMut(Option<u64>) -> Result<Value, String>,
+) -> Result<(), String> {
+    std::panic::catch_unwind(AssertUnwindSafe(|| taken(feed, pace, next)))
+        .unwrap_or_else(|_| Err(BROKE.into()))
+}
+
+fn taken(
     feed: &Feed,
     pace: Duration,
     mut next: impl FnMut(Option<u64>) -> Result<Value, String>,
@@ -189,7 +206,7 @@ fn pump(
             if now.ended.is_some() {
                 return Ok(());
             }
-            if now.viewers == 0 && now.left.is_none_or(|at| at.elapsed() >= LINGER) {
+            if now.viewers.is_empty() && now.left.is_none_or(|at| at.elapsed() >= LINGER) {
                 // Said under the lock: who comes now begins anew.
                 now.ended = Some(String::new());
                 return Ok(());
@@ -220,23 +237,63 @@ fn pump(
     }
 }
 
+/// A camera's thread. However that ends, or if it never began, the camera
+/// is over then: one left standing would keep itself, and every other
+/// Bambu camera, from being shown again.
+struct Run<F: Fn(&str) -> String> {
+    all: Arc<Mutex<HashMap<String, Arc<Feed>>>>,
+    id: String,
+    feed: Arc<Feed>,
+    ended: Result<(), String>,
+    told: F,
+}
+
+impl<F: Fn(&str) -> String> Run<F> {
+    fn go(mut self, before: Vec<Arc<Feed>>, pictures: Pictures) {
+        for feed in before {
+            feed.let_go();
+        }
+        self.ended = pictures.run(&self.feed);
+    }
+}
+
+impl<F: Fn(&str) -> String> Drop for Run<F> {
+    fn drop(&mut self) {
+        let why = (self.ended.as_ref().err()).map_or_else(String::new, |why| (self.told)(why));
+        let mut now = lock(&self.feed.now);
+        now.done = true;
+        now.ended = Some(why);
+        now.picture = Arc::default();
+        now.video = Video::default();
+        self.feed.changed.notify_all();
+        drop(now);
+        // Only itself: another may have begun meanwhile.
+        let mut feeds = lock(&self.all);
+        if (feeds.get(&self.id)).is_some_and(|feed| Arc::ptr_eq(feed, &self.feed)) {
+            feeds.remove(&self.id);
+        }
+    }
+}
+
 impl Cameras {
-    /// One more looks at the camera of `id`: at the one that runs, or at
-    /// what `pictures` gives.
+    /// One more looks at the camera of `id`, from `from`: at the one that
+    /// runs, or at what `pictures` gives.
     pub fn watch(
         &self,
         id: &str,
+        from: IpAddr,
         way: Way,
         told: impl Fn(&str) -> String + Send + 'static,
         pictures: impl FnOnce() -> Result<Pictures, String>,
     ) -> Result<Viewer, String> {
         let mut feeds = lock(&self.0);
-        if feeds
-            .values()
-            .map(|feed| lock(&feed.now).viewers)
-            .sum::<usize>()
-            >= MOST
-        {
+        let (mut all, mut mine) = (0, 0);
+        for feed in feeds.values() {
+            let now = lock(&feed.now);
+            all += now.viewers.len();
+            mine += now.viewers.iter().filter(|other| **other == from).count();
+        }
+        if all >= MOST || mine >= FROM_ONE {
             return Err("Too many look at the cameras at once.".into());
         }
         if let Some(feed) = feeds.get(id) {
@@ -245,9 +302,9 @@ impl Cameras {
                 if feed.way != way {
                     return Err("This camera is not shown that way.".into());
                 }
-                now.viewers += 1;
+                now.viewers.push(from);
                 drop(now);
-                return Ok(Viewer(feed.clone()));
+                return Ok(Viewer(feed.clone(), from));
             }
         }
         // The one before it is let go first, or its end would be this
@@ -257,7 +314,7 @@ impl Cameras {
         for (other, feed) in feeds.iter() {
             if other == id || (way.alone && feed.way.alone) {
                 let now = lock(&feed.now);
-                if now.viewers > 0 && now.ended.is_none() {
+                if !now.viewers.is_empty() && now.ended.is_none() {
                     return Err(ONE_AT_A_TIME.into());
                 }
                 drop(now);
@@ -272,32 +329,24 @@ impl Cameras {
             way,
             ..Feed::default()
         });
-        lock(&feed.now).viewers = 1;
+        lock(&feed.now).viewers.push(from);
+        let viewer = Viewer(feed.clone(), from);
         feeds.insert(id.to_owned(), feed.clone());
-        let (all, of, runs) = (self.0.clone(), id.to_owned(), feed.clone());
+        // Not under the lock: a thread that cannot begin ends its camera.
+        drop(feeds);
+        let run = Run {
+            all: self.0.clone(),
+            id: id.to_owned(),
+            feed,
+            ended: Err(BROKE.into()),
+            told,
+        };
         std::thread::Builder::new()
             .name("hub camera".into())
             .stack_size(512 * 1024)
-            .spawn(move || {
-                for feed in before {
-                    feed.let_go();
-                }
-                let ended = pictures.run(&runs);
-                let mut now = lock(&runs.now);
-                now.done = true;
-                now.ended = Some(ended.err().map_or_else(String::new, |why| told(&why)));
-                now.picture = Arc::default();
-                now.video = Video::default();
-                runs.changed.notify_all();
-                drop(now);
-                // Only itself: another may have begun meanwhile.
-                let mut feeds = lock(&all);
-                if feeds.get(&of).is_some_and(|feed| Arc::ptr_eq(feed, &runs)) {
-                    feeds.remove(&of);
-                }
-            })
+            .spawn(move || run.go(before, pictures))
             .map_err(|error| error.to_string())?;
-        Ok(Viewer(feed))
+        Ok(viewer)
     }
 
     /// How a camera is just now (`/elegoo/status`).
@@ -401,6 +450,24 @@ mod more_tests;
 mod tests {
     use super::*;
 
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn a_camera_whose_thread_never_ran_is_over_and_gone() {
+        let cameras = Cameras::default();
+        let feed = Arc::new(Feed::default());
+        lock(&cameras.0).insert("1".into(), feed.clone());
+        drop(Run {
+            all: cameras.0.clone(),
+            id: "1".into(),
+            feed: feed.clone(),
+            ended: Err(BROKE.into()),
+            told: str::to_owned,
+        });
+        assert_eq!(lock(&feed.now).ended.as_deref(), Some(BROKE));
+        assert!(lock(&feed.now).done && lock(&cameras.0).is_empty());
+    }
+
     #[test]
     fn what_a_camera_ends_with_is_told_as_the_printer_is() {
         // A port nobody listens at any more.
@@ -410,8 +477,10 @@ mod tests {
         let target = target_of(&url, "127.0.0.1").unwrap();
         let cameras = Cameras::default();
         let told = |why: &str| format!("masked, {} bytes", why.len());
-        let viewer =
-            (cameras.watch("1", Way::default(), told, || Ok(Pictures::Stream(target)))).unwrap();
+        let viewer = (cameras.watch("1", HERE, Way::default(), told, || {
+            Ok(Pictures::Stream(target))
+        }))
+        .unwrap();
         let ended = viewer.next(0, FIRST).unwrap_err();
         assert!(ended.starts_with("masked, "), "{ended}");
     }

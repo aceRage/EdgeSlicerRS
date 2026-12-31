@@ -10,6 +10,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    net::IpAddr,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
@@ -50,6 +51,29 @@ pub struct Listed {
 /// Texts of a printer are cut to this: its job's name, and what it says.
 const JOB: usize = 200;
 const SAID: usize = 500;
+/// Stands where something was that is not told.
+const HIDDEN: &str = "********";
+
+/// `text` with the addresses in it hidden, with their port or without.
+fn without_addresses(text: &str) -> String {
+    let part = |c: char| c.is_ascii_hexdigit() || matches!(c, '.' | ':');
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(part) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let run = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
+        let word = run.trim_end_matches(['.', ':']);
+        let address =
+            word.parse::<IpAddr>().is_ok() || word.parse::<std::net::SocketAddr>().is_ok();
+        out.push_str(if address { HIDDEN } else { word });
+        out.push_str(&run[word.len()..]);
+        rest = &rest[run.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The name of a part of it, and how many heaters, fans or slots are told of.
 const NAME: usize = 64;
 const PARTS: usize = 32;
@@ -120,11 +144,22 @@ impl Listed {
         let mut from = 0;
         for (at, found) in lower.match_indices(&serial) {
             out.push_str(&text[from..at]);
-            out.push_str("********");
+            out.push_str(HIDDEN);
             from = at + found.len();
         }
         out.push_str(&text[from..]);
         clip(&out, most).to_owned()
+    }
+
+    /// What this printer, or the library about it, says went wrong: without
+    /// its address as well, which such a text may name. Its access code is
+    /// taken out where the bridge's answers come in (`Client::scrub`).
+    fn said(&self, text: &str) -> String {
+        let text = match self.ip.is_empty() {
+            true => text.to_owned(),
+            false => text.replace(&self.ip, HIDDEN),
+        };
+        self.told(&without_addresses(&text), SAID)
     }
 
     /// Its parts by names of a sane length; one with an endless id could
@@ -145,7 +180,7 @@ impl Listed {
 
     fn told_reading(&self, mut reading: Reading) -> Reading {
         reading.file = self.told(&reading.file, JOB);
-        reading.message = self.told(&reading.message, SAID);
+        reading.message = self.said(&reading.message);
         reading.slots.truncate(PARTS);
         for (_, slots) in &mut reading.slots {
             slots.truncate(PARTS);
@@ -349,8 +384,8 @@ impl Board {
     }
 
     /// One more phone looks at the camera of a printer: at its `video`, or
-    /// at pictures one after another.
-    pub fn watch(&self, id: &str, video: bool) -> Result<Viewer, String> {
+    /// at pictures one after another; `from` is where it is.
+    pub fn watch(&self, id: &str, from: IpAddr, video: bool) -> Result<Viewer, String> {
         let inner = &self.0;
         let (listed, kind) = (lock(&inner.state).known.iter())
             .find(|known| known.listed.id == id)
@@ -365,8 +400,8 @@ impl Board {
         };
         // What it ends with later is told as well.
         let of = listed.clone();
-        let told = move |why: &str| of.told(why, SAID);
-        let watched = inner.cameras.watch(id, way, told, || {
+        let told = move |why: &str| of.said(why);
+        let watched = inner.cameras.watch(id, from, way, told, || {
             let (caps, reading) = {
                 let state = lock(&inner.state);
                 let known = state.known.iter().find(|k| k.listed.id == id);
@@ -380,7 +415,7 @@ impl Board {
             Pictures::of(found, &caps, &reading, &listed.ip)
                 .ok_or_else(|| "it has no camera".into())
         });
-        watched.map_err(|error| listed.told(&error, SAID))
+        watched.map_err(|error| listed.said(&error))
     }
 
     pub fn camera_state(&self, id: &str) -> Value {
@@ -498,8 +533,8 @@ fn finish(inner: &Inner, number: u64, sent: Result<(), String>) {
     let of = (state.jobs.iter().find(|job| job.id == number)).map(|job| job.printer.clone());
     let listed = (state.known.iter()).find(|known| Some(&known.listed.id) == of.as_ref());
     let error = listed.map_or_else(
-        || clip(&error, SAID).to_owned(),
-        |known| known.listed.told(&error, SAID),
+        || without_addresses(clip(&error, SAID)),
+        |known| known.listed.said(&error),
     );
     if let Some(job) = state.jobs.iter_mut().find(|job| job.id == number) {
         job.state = if is_done { "done" } else { "error" };
@@ -646,7 +681,7 @@ fn ask(inner: &Inner, id: &str) {
         }
         Err(error) => {
             known.online = false;
-            known.error = known.listed.told(&error, SAID);
+            known.error = known.listed.said(&error);
         }
     }
     let on_job = (known.reading.as_ref()).is_some_and(|reading| is_on_job(&reading.state));

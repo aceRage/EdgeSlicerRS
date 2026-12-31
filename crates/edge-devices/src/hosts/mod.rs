@@ -203,6 +203,8 @@ pub struct Status {
     /// (temperature, target).
     pub bed: Option<(f64, f64)>,
     pub nozzles: Vec<(f64, f64)>,
+    /// Where the printer has the preview picture of the file.
+    pub picture: Option<String>,
 }
 
 /// How an upload is going, shared with whoever watches it; and the way to

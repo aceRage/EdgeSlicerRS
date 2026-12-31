@@ -216,9 +216,11 @@ pub fn status_of(status: &Value, metadata: Option<&Value>) -> Status {
         .take_while(Option::is_some)
         .flatten()
         .collect();
+    let filename = printing_file(status);
     Status {
         state,
-        filename: printing_file(status),
+        picture: metadata.and_then(|meta| thumbnail_of(meta, &filename)),
+        filename,
         message: stats["message"].as_str().unwrap_or_default().to_owned(),
         percent: (fraction * 100.0).round() as u32,
         left: left.round() as u32,

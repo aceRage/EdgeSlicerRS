@@ -20,10 +20,11 @@ use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 
+use super::klipper_picture::Pictures;
 use super::u1_camera::Monitors;
 use super::{Caps, Command, Device, FanCap, Heater, HeaterCap, JogCap, Reading, Slot, SpeedCap};
 use crate::hosts::{
-    Http, http_error, moonraker,
+    self, Http, http_error, moonraker,
     snapmaker::{encode, moonraker_status},
 };
 use crate::words::tr;
@@ -35,6 +36,8 @@ pub struct Klipper {
     pub u1: bool,
     /// The cameras running (`u1_camera`).
     pub monitors: Arc<Monitors>,
+    /// The pictures of the printers' jobs.
+    pub pictures: Arc<Pictures>,
 }
 
 /// The fork's limits for a U1 (`DeviceControls.hpp`: "U1 bed 100,
@@ -62,6 +65,12 @@ fn extruder_index(name: &str) -> Option<usize> {
 }
 
 impl Klipper {
+    /// What this printer's picture is kept under.
+    fn own(&self) -> String {
+        let serial = self.http.serial().unwrap_or_default();
+        format!("{} {serial}", self.http.address.base)
+    }
+
     fn result(&self, path: &str) -> Result<Value, String> {
         moonraker::result(&self.http, path)
     }
@@ -349,7 +358,15 @@ impl Device for Klipper {
                 .collect();
             slots.push((tr("Toolheads"), heads));
         }
+        let file = &status.filename;
+        // Through the account it is asked for by the file.
+        let path = status.picture.map(|path| match self.http.serial() {
+            Some(_) => file.clone(),
+            None => path,
+        });
+        let picture = self.pictures.of(&self.own(), file, on_job, path);
         Ok(Reading {
+            picture,
             state: state.into(),
             said: super::state_said(state),
             file: status.filename,
@@ -468,6 +485,14 @@ impl Device for Klipper {
         } else {
             Err(tr(super::NOT_HERE))
         }
+    }
+
+    fn picture(&self, number: u64) -> Option<String> {
+        self.pictures.picture(&self.own(), number, |path| {
+            let bytes = moonraker::thumbnail(&self.http, path)?;
+            let kind = hosts::picture_type(&bytes).unwrap_or("image/png");
+            Ok(format!("data:{kind};base64,{}", hosts::base64(&bytes)))
+        })
     }
 
     fn camera(&self, action: &str, _args: &Value) -> Result<Value, String> {
