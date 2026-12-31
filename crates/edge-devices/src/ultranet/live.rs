@@ -137,7 +137,7 @@ pub struct Job {
 
 impl Job {
     /// The plate its G-code names ("/data/Metadata/plate_2.gcode").
-    fn plate(&self) -> Option<u32> {
+    pub(super) fn plate(&self) -> Option<u32> {
         let name = self.gcode_file.rsplit('/').next()?;
         name.strip_prefix("plate_")?
             .strip_suffix(".gcode")?

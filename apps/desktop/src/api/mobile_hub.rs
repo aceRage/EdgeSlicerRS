@@ -16,7 +16,7 @@ use super::{Session, all_printers::BAMBU, i18n::tr, lock};
 use crate::ultranet::client::Session as Link;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 8] = [
+pub(super) const JSON: [&str; 9] = [
     "hub_state",
     "hub_asking",
     "hub_turn",
@@ -25,6 +25,7 @@ pub(super) const JSON: [&str; 8] = [
     "hub_forget",
     "hub_set",
     "hub_notify",
+    "hub_remote",
 ];
 
 /// The app's hub, opened when it is first looked at or was left on.
@@ -149,6 +150,7 @@ impl MobileHub {
                     hide: OnceLock::new(),
                 }),
                 control: None,
+                tailscale: None,
                 // A test tells nobody.
                 push: (!cfg!(test)).then(|| edge_hub::PUSH_SERVICE.to_owned()),
             })?);
@@ -214,6 +216,8 @@ impl Session {
                 }
             }
             "hub_forget" => hub.forget(text("key"))?,
+            // None looks once more at how it stands.
+            "hub_remote" => hub.remote(flag("on"))?,
             "hub_set" => hub.set(flag("lan_pairing"), flag("reconnect_known"), text("name"))?,
             "hub_notify" => hub.notify(flag("on").ok_or("on was not given")?)?,
             other => return Err(format!("there is no call {other}")),

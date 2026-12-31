@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::{
     Session,
     bambu_lan::{Status, bambu_folder},
+    bambu_objects,
     i18n::tr,
     lock, needed,
     print_history::Way,
@@ -230,6 +231,7 @@ impl Session {
             "nozzle_mapping_request": "",
             "extruder_cali_manual_mode": 0,
         });
+        let sent_name = file_name.clone();
         let way = Way {
             action: PrintAction::UploadedOnly,
             connection: "bambu_lan",
@@ -262,6 +264,11 @@ impl Session {
         let language = lock(&self.language).clone();
         std::thread::spawn(move || {
             crate::api::i18n::with(language, || {
+                let objects = bambu_objects::of_file(&plan.file, &plan.dev_id, &sent_name, false);
+                let sent = || {
+                    client.sent_jobs(objects);
+                    sent();
+                };
                 send::store(&client, plan, &progress, &cancel, sent);
             });
             let _ = std::fs::remove_dir_all(folder);

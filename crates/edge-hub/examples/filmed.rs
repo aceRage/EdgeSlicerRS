@@ -152,6 +152,7 @@ fn main() {
             file: Arc::new(pictures(&file)),
         }),
         control: None,
+        tailscale: None,
         push: None,
     })
     .expect("a hub");

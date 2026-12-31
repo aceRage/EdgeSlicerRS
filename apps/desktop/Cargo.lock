@@ -1176,6 +1176,7 @@ name = "edge-3mf"
 version = "0.0.0"
 dependencies = [
  "edge-config",
+ "edge-geom",
  "edge-mesh",
  "edge-outline",
  "md-5",
@@ -1259,6 +1260,7 @@ name = "edge-desktop"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "edge-3mf",
  "edge-config",
  "edge-devices",
  "edge-engine",

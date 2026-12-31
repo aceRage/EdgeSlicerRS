@@ -33,6 +33,8 @@ use crate::{
     hub::now,
 };
 
+pub(crate) mod skip;
+
 /// A printer that is set up here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
@@ -268,6 +270,8 @@ struct State {
     looked: Option<Instant>,
     jobs: VecDeque<Job>,
     next_job: u64,
+    lists: skip::Lists,
+    skips: skip::Told,
     /// Questions asked so far.
     questions: u64,
 }
@@ -494,18 +498,10 @@ impl Board {
                 "the printer is still busy with the last command".into(),
             ));
         }
-        state.next_job += 1;
-        let number = state.next_job;
-        state.jobs.push_back(Job {
-            id: number,
-            printer: id.to_owned(),
-            action,
-            state: "running",
-            error: String::new(),
-        });
-        while state.jobs.len() > JOBS {
-            state.jobs.pop_front();
+        if field("dry_run") == "1" {
+            return Ok(json!({ "printer": id, "action": action, "dry_run": true }));
         }
+        let number = put(&mut state, id, action);
         let (inner, printer, caps) = (self.0.clone(), id.to_owned(), caps_of(&state, id));
         drop(state);
         let spawned = std::thread::Builder::new()
@@ -534,6 +530,7 @@ impl Board {
             "pause" => ("Pausing\u{2026}", "Paused."),
             "resume" => ("Resuming\u{2026}", "Resumed."),
             "stop" => ("Stopping\u{2026}", "Stopped."),
+            skip::ACTION => ("Skipping\u{2026}", "Skipped."),
             _ => ("Setting\u{2026}", "Set."),
         };
         let text = match job.state {
@@ -547,6 +544,22 @@ impl Board {
             "result": "", "plate": -1,
         }))
     }
+}
+
+/// A command that begins: its number.
+fn put(state: &mut State, printer: &str, action: &'static str) -> u64 {
+    state.next_job += 1;
+    state.jobs.push_back(Job {
+        id: state.next_job,
+        printer: printer.to_owned(),
+        action,
+        state: "running",
+        error: String::new(),
+    });
+    while state.jobs.len() > JOBS {
+        state.jobs.pop_front();
+    }
+    state.next_job
 }
 
 fn caps_of(state: &State, id: &str) -> Option<Caps> {
@@ -602,6 +615,14 @@ fn run(held: &Weak<Inner>) {
         let others = !state.listed || before != after;
         state.listed = true;
         lock(&inner.watch).keep(|id| state.known.iter().any(|k| k.listed.id == id));
+        let State {
+            known,
+            lists,
+            skips,
+            ..
+        } = &mut *state;
+        lists.keep(|id| known.iter().any(|k| k.listed.id == id));
+        skips.keep(|id| known.iter().any(|k| k.listed.id == id));
         let under_way = (state.known.iter())
             .filter(|k| k.asked.is_some_and(|at| now - at < LOST))
             .count();
@@ -750,7 +771,7 @@ fn ask(inner: &Inner, id: &str) {
         return;
     };
     known.asked = None;
-    let mut seen = None;
+    let (mut seen, mut has_ended) = (None, false);
     match said {
         Ok((caps, reading)) => {
             let caps = known.listed.told_caps(caps);
@@ -764,6 +785,10 @@ fn ask(inner: &Inner, id: &str) {
                 message: reading.message.clone(),
                 ran_out: reading.ran_out(),
             });
+            has_ended = matches!(
+                reading.state.as_str(),
+                "finished" | "cancelled" | "error" | "idle"
+            );
             known.caps = Some(caps);
             known.reading = Some(reading);
             known.online = true;
@@ -778,6 +803,9 @@ fn ask(inner: &Inner, id: &str) {
     let on_job = (known.reading.as_ref()).is_some_and(|reading| is_on_job(&reading.state));
     known.next = at + rest(known.online, on_job, looked);
     let (row, claim) = (row(known, ""), known.listed.claim());
+    if has_ended {
+        state.skips.ended(id);
+    }
     inner.changed.notify_all();
     drop(state);
     if let Some(event) = seen.and_then(|seen| lock(&inner.watch).look(seen)) {
@@ -900,7 +928,7 @@ fn row(known: &Known, link: &str) -> Value {
         "instance": std::process::id(),
         "configured": true,
         "print_error": null,
-        "skip_objects": { "available": false, "reason": "unsupported" },
+        "skip_objects": skip::row(known),
     });
     if !listed.ip.is_empty() {
         out["ip"] = json!(listed.ip);

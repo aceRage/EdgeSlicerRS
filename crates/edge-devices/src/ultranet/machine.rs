@@ -357,6 +357,14 @@ pub struct NozzleReply {
     pub reason: String,
 }
 
+/// See [`Machine::told`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Told {
+    pub skipped: bool,
+    pub layer: bool,
+    pub total_layers: bool,
+}
+
 /// What is known of a printer (`MachineObject`).
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
@@ -386,6 +394,19 @@ pub struct Machine {
     /// From `fun` bit 29: Developer Mode off (DeviceManager.cpp
     /// `update_secured_mode_from_fun`).
     pub secured: Option<bool>,
+    /// `fun` bit 49: it can leave out objects of the running print
+    /// (`is_support_partskip`); and those it left out (`s_obj`), by their
+    /// numbers in the file.
+    pub skips: bool,
+    pub skipped: Vec<i64>,
+    /// The plate that prints (`plate_idx`), where it says so.
+    pub plate: Option<u32>,
+    /// Which print it is among all this app saw begin: two of one file have
+    /// the same names.
+    pub print: u64,
+    /// What it has said since that print began: until then the values here
+    /// are those of the one before.
+    pub told: Told,
     pub nozzle_diameter: Option<f64>,
     /// "hardened_steel", "stainless_steel", "brass".
     pub nozzle_type: Option<String>,
@@ -680,6 +701,25 @@ impl Machine {
             self.print_status.as_str(),
             "PAUSE" | "RUNNING" | "SLICING" | "PREPARE"
         )
+    }
+
+    /// What tells one print from another in the reports.
+    fn job(&self) -> (String, String, String, bool) {
+        let (subtask, file, id) = (&self.subtask, &self.gcode_file, &self.job_id);
+        (subtask.clone(), file.clone(), id.clone(), self.printing())
+    }
+
+    fn another_print(&mut self) {
+        static PRINTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.print = PRINTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.told = Told::default();
+    }
+
+    /// A session with it began: what happened meanwhile is not known, so no
+    /// object is skipped until it has said everything anew.
+    pub fn connected(&mut self) {
+        self.another_print();
+        self.skips = false;
     }
 
     /// `is_calibration_running`.
@@ -1094,6 +1134,7 @@ impl Machine {
     }
 
     fn read_status(&mut self, p: &Value) {
+        let before = self.job();
         if let Some(v) = integer(&p["cali_version"]) {
             self.cali_version = Some(v);
         }
@@ -1132,6 +1173,28 @@ impl Machine {
         if let Some(v) = text(&p["gcode_file"]) {
             self.gcode_file = v;
         }
+        // Of another print nothing stands but what this report says.
+        // A name told only now is not another name.
+        let now = self.job();
+        let other = |was: &str, is: &str| !was.is_empty() && was != is;
+        if (now.3 && !before.3)
+            || other(&before.0, &now.0)
+            || other(&before.1, &now.1)
+            || other(&before.2, &now.2)
+        {
+            self.another_print();
+            self.skipped.clear();
+            self.plate = None;
+        }
+        if let Some(plate) = integer(&p["plate_idx"]).and_then(|n| u32::try_from(n).ok()) {
+            self.plate = Some(plate).filter(|plate| *plate > 0);
+        }
+        if let Some(gone) = p["s_obj"].as_array() {
+            self.skipped = gone.iter().filter_map(integer).collect();
+            self.told.skipped = true;
+        }
+        self.told.layer |= integer(&p["layer_num"]).is_some();
+        self.told.total_layers |= integer(&p["total_layer_num"]).is_some();
         if let Some(v) = integer(&p["stg_cur"]) {
             self.stage = Some(v);
         }
@@ -1161,6 +1224,7 @@ impl Machine {
         {
             self.user_filaments |= (bits >> 11) & 1 == 1;
             self.homing = (bits >> 32) & 1 == 1;
+            self.skips = (bits >> 49) & 1 == 1;
             self.rack_told = (bits >> 60) & 1 == 1;
         }
         if let Some(fun2) = p["fun2"].as_str() {

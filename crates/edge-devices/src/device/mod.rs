@@ -34,6 +34,7 @@ pub mod elegoo_filament;
 pub mod klipper;
 pub mod klipper_picture;
 pub mod octo;
+pub mod parts;
 pub mod prusalink;
 pub mod sdcp;
 mod sealed;
@@ -229,6 +230,8 @@ pub struct Reading {
     /// The number of the job's picture (`Device::picture`), once there is
     /// one: another number, another picture.
     pub picture: Option<u64>,
+    /// Whether objects of the running print can be skipped (`parts`).
+    pub skipping: parts::Skipping,
 }
 
 impl Reading {
@@ -348,6 +351,16 @@ pub trait Device: Send + Sync {
     /// Deletes one, once the person confirmed it.
     fn delete_file(&self, _path: &str) -> Result<(), String> {
         Err(tr(NOT_HERE))
+    }
+    /// The objects of the running print, asked now.
+    fn parts(&self) -> Result<parts::Parts, parts::Cannot> {
+        Err(parts::unsupported(parts::NOT_KLIPPER))
+    }
+    /// Skips these of them, by the names `parts` gave. It cannot be undone:
+    /// called only once the person confirmed it, for the print `parts` was
+    /// just read of, and never for all that are left.
+    fn skip(&self, _ids: &[String]) -> Result<(), parts::Unskipped> {
+        Err(parts::Unskipped::Not(tr(NOT_HERE)))
     }
 }
 

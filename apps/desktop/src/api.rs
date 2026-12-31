@@ -23,6 +23,7 @@ mod bake;
 mod bambu_account;
 mod bambu_ams;
 mod bambu_lan;
+mod bambu_objects;
 mod bambu_store;
 mod bringing;
 mod calib;

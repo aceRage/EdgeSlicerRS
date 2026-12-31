@@ -70,6 +70,8 @@ pub struct Setup {
     pub unanswered: usize,
     /// `cali_version` 0, and these flow dynamics results on it.
     pub profiles: Option<Value>,
+    /// Its firmware can skip objects.
+    pub skips: bool,
 }
 
 /// A PNG's first bytes, as `plate_picture` gives them here.
@@ -158,6 +160,7 @@ impl Default for Setup {
             h264: false,
             unanswered: 0,
             profiles: None,
+            skips: true,
         }
     }
 }
@@ -173,7 +176,10 @@ pub struct Seen {
     pub job_id: u64,
     pub percent: i64,
     pub layer: i64,
+    pub total_layers: i64,
     pub subtask: String,
+    /// The objects it left out of the running print.
+    pub skipped: Vec<i64>,
     /// What the Device page set: targets, fans (0..255), speed level,
     /// lamp, homed axes (`home_flag`), and the HMS list.
     pub nozzle_target: f64,
@@ -215,6 +221,7 @@ impl Mock {
     pub fn new(setup: Setup) -> Self {
         let seen = Seen {
             state: setup.state.clone(),
+            total_layers: 120,
             nozzle_target: 220.0,
             bed_target: 55.0,
             speed: 2,
@@ -340,7 +347,7 @@ impl Mock {
             "mc_percent": seen.percent,
             "mc_remaining_time": if seen.state == "RUNNING" { 42 } else { 0 },
             "layer_num": seen.layer,
-            "total_layer_num": 120,
+            "total_layer_num": seen.total_layers,
             "subtask_name": seen.subtask,
             "gcode_file": "",
             "job_id": seen.job_id.to_string(),
@@ -359,7 +366,9 @@ impl Mock {
             "hms": seen.hms.iter().map(|(attr, code)| json!({ "attr": attr, "code": code })).collect::<Vec<_>>(),
             "chamber_temper": 31,
             "sdcard": setup.sdcard,
-            "fun": if setup.secured { "20000000" } else { "0" },
+            // Bit 49: it can skip objects; bit 29: Developer Mode off.
+            "fun": format!("{:X}", u64::from(setup.skips) << 49 | u64::from(setup.secured) << 29),
+            "s_obj": seen.skipped,
             "nozzle_diameter": setup.nozzle_diameter.to_string(),
             "nozzle_type": setup.nozzle_type,
             "ams_status": 0,
@@ -803,6 +812,12 @@ impl Mock {
             };
             return true;
         }
+        if sent["print"]["command"] == "skip_objects" {
+            let numbers = sent["print"]["obj_list"].as_array();
+            let numbers = numbers.into_iter().flatten().filter_map(Value::as_i64);
+            seen.skipped.extend(numbers);
+            return true;
+        }
         if sent["print"]["command"] == "print_speed" {
             seen.speed = sent["print"]["param"]
                 .as_str()
@@ -907,6 +922,7 @@ impl Mock {
         {
             let mut seen = lock(&self.seen);
             seen.job_id += 1;
+            seen.skipped.clear();
             seen.state = "RUNNING".into();
             seen.percent = 0;
             seen.layer = 1;

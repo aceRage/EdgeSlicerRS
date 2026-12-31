@@ -489,6 +489,13 @@ pub struct U1State {
     pub monitor: bool,
     pub camera_calls: Vec<(String, Value)>,
     pub pictures: u64,
+    /// Its `exclude_object`, where it has one; how many seconds the print
+    /// has run; and whether it takes the command and does nothing.
+    pub parts: Option<Value>,
+    pub ran: Option<f64>,
+    pub is_deaf: bool,
+    /// A script is kept for later, and answered with this instead.
+    pub script_waits: Option<u16>,
 }
 
 /// What a U1 answers its camera's calls (`resources/web/flutter_web`: what
@@ -581,6 +588,14 @@ fn run_script(u1: &mut U1State, script: &str) {
                 .insert(format!("fan_generic {fan}"), number("SPEED="));
         } else if line.starts_with("M220") {
             u1.speed_factor = number("S") / 100.0;
+        } else if let Some(name) = line.strip_prefix("EXCLUDE_OBJECT NAME=") {
+            // As Klipper: any name is taken.
+            if let Some(gone) = (u1.parts.as_mut())
+                .filter(|_| !u1.is_deaf)
+                .and_then(|parts| parts["excluded_objects"].as_array_mut())
+            {
+                gone.push(name.to_uppercase().into());
+            }
         } else if line.starts_with("SET_LED") {
             u1.led = number("WHITE=") > 0.0;
         } else if line == "G28 X Y" {
@@ -670,9 +685,10 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                         let object = object.as_str();
                         let value = match object {
                             "print_stats" => serde_json::json!({
-                                "state": u1.state, "filename": printing, "print_duration": 60.0 * u1.polls as f64,
+                                "state": u1.state, "filename": printing, "total_duration": u1.ran, "print_duration": 60.0 * u1.polls as f64,
                                 "message": "", "info": { "current_layer": u1.polls * 10, "total_layer": setup.steps * 10 },
                             }),
+                            "exclude_object" if u1.parts.is_some() => u1.parts.clone().unwrap_or_default(),
                             "virtual_sdcard" => serde_json::json!({ "file_position": position, "file_path": format!("/home/lava/printer_data/gcodes/{printing}") }),
                             "display_status" => serde_json::json!({ "progress": 0.0 }),
                             "heater_bed" => {
@@ -791,6 +807,10 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                         return (400, serde_json::json!({ "error": { "code": 400, "message": "Unknown command" } }).to_string());
                     }
                     let script = arg("script").unwrap_or_default();
+                    if let Some(status) = u1.script_waits {
+                        u1.scripts.push(script);
+                        return (status, "Klippy Request Timed Out".into());
+                    }
                     run_script(&mut u1, &script);
                     u1.scripts.push(script);
                     ok(Value::from("ok"))

@@ -70,6 +70,11 @@ pub trait Serve: Send + Sync + 'static {
     /// Whether whoever asks showed what lets them in: such a connection
     /// does not give way to others.
     fn knows(&self, request: &Request) -> bool;
+    /// Whether a program on this computer sent it on for somebody
+    /// elsewhere: such connections can be ended by themselves.
+    fn is_sent_on(&self, _: &Request) -> bool {
+        false
+    }
     fn answer(&self, request: &Request, body: &[u8]) -> Reply;
 }
 
@@ -83,6 +88,8 @@ struct Held {
     ip: IpAddr,
     /// It showed what lets it in ([`Serve::knows`]).
     known: bool,
+    /// It comes from outside ([`Serve::is_sent_on`]).
+    sent_on: bool,
 }
 
 impl Open {
@@ -235,6 +242,7 @@ fn wait(
                     stream: held,
                     ip,
                     known: false,
+                    sent_on: false,
                 },
             );
         }
@@ -295,10 +303,10 @@ fn talk(mut stream: TcpStream, serve: &dyn Serve, own: &Done) {
         Ok(request) => request,
         Err(refusal) => return refuse(&mut stream, refusal),
     };
-    if serve.knows(&request)
-        && let Some(held) = lock(&own.open).connections.get_mut(&own.id)
-    {
-        held.known = true;
+    // Before it is let in: what is cut after that finds it.
+    let (known, sent_on) = (serve.knows(&request), serve.is_sent_on(&request));
+    if let Some(held) = lock(&own.open).connections.get_mut(&own.id) {
+        (held.known, held.sent_on) = (known, sent_on);
     }
     let limit = serve.body_limit(&request);
     let body = match request.body(&mut stream, limit) {
@@ -327,6 +335,15 @@ impl Listening {
                 continue;
             }
             let _ = held.stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Ends what was sent on from elsewhere, and leaves the phones here.
+    pub fn cut_sent_on(&self) {
+        for held in lock(&self.open).connections.values() {
+            if held.sent_on {
+                let _ = held.stream.shutdown(Shutdown::Both);
+            }
         }
     }
 }

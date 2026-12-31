@@ -26,6 +26,7 @@ pub use print_history::{PRINT_HISTORY, PrintAction, PrintEntry, PrintHistory, fi
 mod resin;
 pub use placement::{Placement, Surface, lone_cut, placement};
 mod recipe;
+mod sent;
 mod sliced;
 mod svg;
 mod text;
@@ -70,6 +71,7 @@ pub use recipe::{
     CutRecipe, RECIPE_VERSION, RecipeConnector, RecipeDrawn, RecipeGroove, RecipeKind, RecipeSheet,
     mesh_blob, mesh_of_blob, sha256,
 };
+pub use sent::{SentFile, SentObject, SentPlate, sent_file};
 pub use sliced::{
     ObjectBox, Pictures, PlateBoxes, SliceFilament, SliceInfo, SliceNozzle, SlicedFile,
     SlicedPlate, gcode_md5, plate_gcodes,
