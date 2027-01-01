@@ -236,7 +236,9 @@ same row on every kind's pages):
 - `.off`: greyed out by another setting. The label in `--text-off`, the
   control disabled.
 - `.unread` / `.noted`: what the engine does with it, in `.opt-follow`: a
-  ring in `--text-3` (not read), a dot in `--warn` (followed with a note).
+  ring in `--text-3` (not followed), a dot in `--warn` (followed with a note);
+  a setting this print has no use for has neither, and says when it counts
+  in its tooltip.
   Quiet on purpose; the sentence is in the label's tooltip, where the keys
   reach it too.
 - `.wide`: a box of text takes the row under its label.

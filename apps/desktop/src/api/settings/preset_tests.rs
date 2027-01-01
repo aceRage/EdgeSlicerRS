@@ -513,7 +513,15 @@ fn the_rules_and_the_engine_answer_for_filament_and_printer() {
     ] {
         assert!(!has(&filament, "unread", key), "{key} is followed");
     }
-    assert!(has(&filament, "unread", "filament_notes"));
+    // Of no print: no mark. Nor on what this plate has no use for, which
+    // says when it counts.
+    assert!(!has(&filament, "unread", "filament_notes"));
+    assert!(!has(&filament, "unread", "eng_plate_temp"));
+    assert_eq!(
+        filament["when"]["eng_plate_temp"],
+        "Used when this plate is the bed type chosen."
+    );
+    assert_eq!(filament["unread"], json!([]));
     let printer = ask(&session, "settings", json!({ "kind": "printer" }));
     for key in ["machine_start_gcode", "retraction_length#0", "z_hop#2"] {
         assert!(!has(&printer, "unread", key), "{key} is followed");

@@ -105,7 +105,7 @@ const printerPages = settingsBook('printer', 'preset');
 const presetPanel = { book: null };
 
 // What the marks beside an option say.
-const NOT_FOLLOWED = 'Not followed: with the settings as they are the engine does not read this setting, so changing it changes nothing in the print. It is not followed yet, or is read only when another setting turns it on.';
+const NOT_FOLLOWED = 'Not followed yet: changing it changes nothing in the print.';
 const WITH_A_NOTE = 'Followed with a note';
 // The reference's own words (Tab.cpp `m_tt_value_revert`, Field.cpp `get_formatted_tooltip_text`).
 const REVERT = t('Click to drop current modify and reset to saved value.');
@@ -501,15 +501,18 @@ function showSettingsRow(book, name, { force = false, row: given = null } = {}) 
   const unread = !off && answer.unread.has(name);
   row.node.classList.toggle('unread', unread);
   row.node.classList.toggle('noted', Boolean(notes));
-  // An item's pages say why for themselves (`unread_note`, `why`).
+  // The session says why (`why`; an item's pages also `unread_note`).
   const notFollowed = answer.unread_note || (answer.why && answer.why[name]) || NOT_FOLLOWED;
+  // One that is followed and that this print has no use for has no mark;
+  // its tooltip says when it counts.
+  const when = (!off && !notes && !unread && answer.when && answer.when[name]) || '';
   const said = notes ? `${WITH_A_NOTE}: ${notes.join('\n')}` : (unread ? notFollowed : '');
   row.follow.hidden = !said;
   row.follow.title = said;
   row.follow.setAttribute('aria-label', said);
   // Some say why they are greyed out.
   const grey = (off && answer.grey && answer.grey[key]) || '';
-  const tip = [grey, said, shared ? TOOL_WORDS.shared : '', fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
+  const tip = [grey, said, when, shared ? TOOL_WORDS.shared : '', fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
   row.label.title = tip;
 }
 

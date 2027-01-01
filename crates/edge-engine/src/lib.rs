@@ -269,6 +269,7 @@ pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
 pub use step_export::{StepOf, export_step};
 pub use toolpath::{Feature, Fed, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
 pub use toolpath_obj::{write_mtl, write_obj};
+pub use unfollowed::is_not_followed;
 pub use warnings::{Grip, Motion, ThinKind, ThinNotice, Warning};
 
 /// Anything that stops the work, said in words fit to show a person.
