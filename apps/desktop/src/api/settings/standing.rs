@@ -64,10 +64,6 @@ const NOT: &[(&str, &str)] = &[
         "Not followed: post-processing scripts are not run: the file is as it was before them.",
     ),
     (
-        "overhang_totally_speed",
-        "Not followed yet: these walls print at the speed they have without it.",
-    ),
-    (
         "flush_light_wall_protection",
         "Not followed yet: no band is printed behind light walls.",
     ),

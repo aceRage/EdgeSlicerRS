@@ -69,13 +69,6 @@ const SILENT: &[Silent] = &[
     // layer time (PrintConfig.cpp `handle_legacy`): a project or preset from
     // before may still ask for it.
     silent("min_layer_time_pause", Is("0")),
-    // Speed and motion.
-    // GCode.cpp `_extrude`: the speed of a wall that hangs fully over the
-    // layer below and is not one straight line. 0 leaves it as it was.
-    Silent {
-        with: Some(("enable_overhang_speed", Is("0"))),
-        ..silent("overhang_totally_speed", Is("0"))
-    },
     // Flushing.
     // LightWallProtection.cpp: a solid band behind light walls, which
     // nothing is flushed into.

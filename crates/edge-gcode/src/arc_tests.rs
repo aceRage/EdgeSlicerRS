@@ -366,8 +366,9 @@ fn a_hole_and_a_wall_laid_clockwise_turn_the_other_way() {
 fn a_staggered_inner_seam_cuts_a_round_wall_further_round() {
     // Two round walls, the inner behind the outer. With aligned seams
     // the inner starts beside the outer wall's seam; staggered, it
-    // starts further round by its own width at least, at a place that
-    // is no corner of the wall, and the arc is cut there instead.
+    // starts its own width away at least, at a place that is no corner
+    // of the wall, and the arc is cut there instead: behind the seam
+    // where it is laid first, ahead of it where it is laid after.
     let loops = [
         round_wall(50.0, 50.0, 10.0, 0),
         round_wall(50.0, 50.0, 9.55, 1),
@@ -409,7 +410,13 @@ fn a_staggered_inner_seam_cuts_a_round_wall_further_round() {
     };
     let angle = |p: (f64, f64)| (p.1 - 50.0).atan2(p.0 - 50.0);
     let (outer, beside) = starts(&aligned);
-    let (same_outer, further) = starts(&staggered);
+    let after = PrintSettings {
+        wall_order: WallOrder::OuterInner,
+        ..staggered.clone()
+    };
+    let (same_outer, behind) = starts(&staggered);
+    assert_eq!(outer, same_outer);
+    let (same_outer, further) = starts(&after);
     assert_eq!(outer, same_outer);
     // Beside the outer seam: on the line from it to the middle.
     assert!((angle(beside) - angle(outer)).abs() < 0.03);
@@ -417,12 +424,14 @@ fn a_staggered_inner_seam_cuts_a_round_wall_further_round() {
     // more, and still on the wall.
     let on = (angle(further) - angle(outer)).rem_euclid(TAU) * 9.55;
     assert!((0.44..2.0).contains(&on), "{on} mm on round");
+    let back = (angle(outer) - angle(behind)).rem_euclid(TAU) * 9.55;
+    assert!((back - on).abs() < 0.01, "{back} mm back against {on} on");
     assert!(((further.0 - 50.0).hypot(further.1 - 50.0) - 9.55).abs() < 0.02);
 
     // Laid clockwise, the inner seam goes on round the other way.
     let clockwise = PrintSettings {
         wall_direction: WallDirection::Clockwise,
-        ..staggered
+        ..after
     };
     let (text, _) = print(&layers, &clockwise);
     let moves = laid(&text);

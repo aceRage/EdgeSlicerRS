@@ -28,7 +28,7 @@
 use std::cell::Cell;
 
 use edge_extrusion::Landing;
-use edge_geom::{ExPolygon, Point2, scaled, unscaled};
+use edge_geom::{Coord, ExPolygon, Point2, scaled, unscaled};
 
 /// The reference's `EPSILON` (libslic3r.h), in mm.
 const EPSILON: f64 = 1e-4;
@@ -582,6 +582,113 @@ pub(crate) fn stretches(below: &Below, by: f64, points: &[Point2]) -> Vec<Stretc
     (stretches_measured(below, by, points).into_iter())
         .map(|(stretch, _)| stretch)
         .collect()
+}
+
+/// A stretch of a wall loop over air, and whether what it is part of is no
+/// straight line.
+#[derive(Clone, Debug)]
+pub(crate) struct Hanging {
+    points: Vec<Point2>,
+    curved: bool,
+}
+
+/// Whether a wall over air is no straight line: longer than the line between
+/// its ends by more than a tenth of a micrometre, or `closed`
+/// (ExtrusionEntity.cpp `mark_fully_overhanging_curves`, `SCALED_EPSILON`).
+pub(crate) fn curves(points: &[Point2], closed: bool) -> bool {
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    closed || span(first, last) + 1e-4 < long(points)
+}
+
+fn span(a: Point2, b: Point2) -> f64 {
+    unscaled(a.x - b.x).hypot(unscaled(a.y - b.y))
+}
+
+fn long(points: &[Point2]) -> f64 {
+    points.windows(2).map(|pair| span(pair[0], pair[1])).sum()
+}
+
+/// The stretches over air of a closed loop that was cut all the way round
+/// from its start, each with whether the overhang it is part of is no
+/// straight line: those that touch are one, across the loop's start too, and
+/// a loop that hangs all the way round is never straight.
+pub(crate) fn curved_stretches(cut: Vec<Stretch>) -> Vec<Hanging> {
+    let all = !cut.is_empty() && cut.iter().all(|stretch| stretch.clear);
+    let across =
+        cut.first().is_some_and(|first| first.clear) && cut.last().is_some_and(|last| last.clear);
+    let mut runs: Vec<Vec<Point2>> = Vec::new();
+    let mut joined = false;
+    for stretch in cut {
+        match runs.last_mut() {
+            Some(run) if joined && stretch.clear => run.extend(&stretch.points[1..]),
+            _ if stretch.clear => runs.push(stretch.points.clone()),
+            _ => {}
+        }
+        joined = stretch.clear;
+    }
+    let mut out: Vec<Hanging> = (runs.into_iter())
+        .map(|points| Hanging {
+            curved: curves(&points, all),
+            points,
+        })
+        .collect();
+    if across && let [first, .., last] = &mut out[..] {
+        let mut whole = last.points.clone();
+        whole.extend(&first.points[1..]);
+        last.curved = curves(&whole, false);
+        first.curved = last.curved;
+    }
+    out
+}
+
+/// Whether the overhang a piece of wall over air belongs to is no straight
+/// line: the one of `of` its middle is on.
+pub(crate) fn curved_at(of: &[Hanging], piece: &[Point2]) -> bool {
+    match of {
+        [] => return curves(piece, false),
+        [first, rest @ ..] if rest.iter().all(|one| one.curved == first.curved) => {
+            return first.curved;
+        }
+        _ => {}
+    }
+    let mut left = 0.5 * long(piece);
+    let mut middle = piece[0];
+    for pair in piece.windows(2) {
+        let length = span(pair[0], pair[1]);
+        if left <= length && length > 0.0 {
+            let along = left / length;
+            middle.x = pair[0].x + (along * (pair[1].x - pair[0].x) as f64) as Coord;
+            middle.y = pair[0].y + (along * (pair[1].y - pair[0].y) as f64) as Coord;
+            break;
+        }
+        left -= length;
+    }
+    let away = |one: &Hanging| {
+        (one.points.windows(2))
+            .map(|pair| {
+                let way = (
+                    unscaled(pair[1].x - pair[0].x),
+                    unscaled(pair[1].y - pair[0].y),
+                );
+                let to = (
+                    unscaled(middle.x - pair[0].x),
+                    unscaled(middle.y - pair[0].y),
+                );
+                let square = way.0 * way.0 + way.1 * way.1;
+                let along = if square > 0.0 {
+                    ((to.0 * way.0 + to.1 * way.1) / square).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (to.0 - along * way.0).hypot(to.1 - along * way.1)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    (of.iter())
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .is_some_and(|one| one.curved)
 }
 
 /// What lies under a layer, for telling which of its walls hang over air
@@ -1321,6 +1428,43 @@ mod tests {
     /// cut, comes in two stretches as in the reference: on a U1 a block that
     /// leans out for 17 layers has 1534 moves there, 1535 here, and had 60
     /// more of 4 um.
+    #[test]
+    fn an_overhang_is_one_across_the_loops_start() {
+        let at = |x: f64, y: f64| Point2::from_mm(x, y);
+        let piece = |points: &[(f64, f64)], clear: bool| Stretch {
+            points: points.iter().map(|&(x, y)| at(x, y)).collect(),
+            clear,
+        };
+        let marks = |cut: Vec<Stretch>| -> Vec<bool> {
+            curved_stretches(cut).iter().map(|one| one.curved).collect()
+        };
+        // Both halves are straight, and so is the whole.
+        let (first, held) = (
+            piece(&[(5.0, 0.0), (10.0, 0.0)], true),
+            piece(&[(10.0, 0.0), (10.0, 9.0), (0.0, 0.0)], false),
+        );
+        let straight = piece(&[(0.0, 0.0), (5.0, 0.0)], true);
+        assert_eq!(marks(vec![first.clone(), held, straight]), [false, false]);
+        // Both halves are straight, but it goes round a corner at the start.
+        let held = piece(&[(10.0, 0.0), (10.0, 9.0), (5.0, 9.0)], false);
+        let down = piece(&[(5.0, 9.0), (5.0, 0.0)], true);
+        let cut = vec![first.clone(), held.clone(), down];
+        assert_eq!(marks(cut), [true, true]);
+        // One that hangs all the way round is no straight line.
+        let round = piece(&[(0.0, 0.0), (9.0, 0.0), (9.0, 9.0), (0.0, 0.0)], true);
+        assert_eq!(marks(vec![round]), [true]);
+        // A piece goes by the overhang it is on.
+        let two = curved_stretches(vec![
+            held.clone(),
+            first,
+            held,
+            piece(&[(0.0, 20.0), (3.0, 20.0), (3.0, 24.0)], true),
+        ]);
+        let middle = |x: f64, y: f64| [at(x - 0.5, y), at(x + 0.5, y)];
+        assert!(!curved_at(&two, &middle(7.0, 0.0)));
+        assert!(curved_at(&two, &middle(1.0, 20.0)));
+    }
+
     #[test]
     fn a_corner_just_beyond_a_cut_leaves_no_hook() {
         let below = Below::new(&[square(0.0, 0.0, 10.0)], 2.0).unwrap();

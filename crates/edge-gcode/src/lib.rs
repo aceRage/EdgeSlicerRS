@@ -2837,6 +2837,10 @@ struct Run {
     /// Whether it hangs clear but lies on support material, and is laid as
     /// the wall it is (`clear` is then not set).
     landed: bool,
+    /// Whether nothing at all holds it up, over air and not along a
+    /// straight line, and it goes at a speed of its own
+    /// (`overhang_totally_speed`).
+    curve: bool,
     /// The points it is written by, with their speeds and cover, where
     /// its speed or its fan changes on the way; empty where it is laid
     /// at one speed along its own points (GCode.cpp `_extrude`,
@@ -2846,6 +2850,16 @@ struct Run {
     /// supported that it gets the overhang fan
     /// (`path_overhang_fan_active`).
     cooled: bool,
+}
+
+/// A wall loop as a path once round from its seam, and the stretches of it
+/// that hang over air, found out when one is asked about.
+#[derive(Debug)]
+struct Round {
+    points: Vec<Point2>,
+    role: Role,
+    width: f64,
+    marks: std::sync::OnceLock<Vec<overhang::Hanging>>,
 }
 
 /// How a wall measured against the layer beneath is laid: as itself
@@ -2858,6 +2872,9 @@ struct Laid<'a> {
     /// The line and motion of a stretch that hangs clear.
     bridge: &'a Flow,
     over_air: Motion,
+    /// The motion of a stretch over air that is no straight line, where
+    /// those have one of their own.
+    over_curve: Option<Motion>,
     /// The motion of a stretch that lies on support material.
     on_support: Motion,
     /// Whether the wall gets the overhang fan wherever it goes, and
@@ -2874,10 +2891,14 @@ impl<'a> Laid<'a> {
     fn of(&self, run: &Run) -> (Role, &'a Flow, Motion) {
         if run.landed {
             (Role::OverSupportPerimeter, self.flow, self.on_support)
-        } else if run.clear {
-            (Role::OverhangPerimeter, self.bridge, self.over_air)
         } else {
-            (self.role, self.flow, self.motion)
+            let (role, flow, motion) = if run.clear {
+                (Role::OverhangPerimeter, self.bridge, self.over_air)
+            } else {
+                (self.role, self.flow, self.motion)
+            };
+            let own = self.over_curve.filter(|_| run.curve);
+            (role, flow, own.unwrap_or(motion))
         }
     }
 
@@ -2949,6 +2970,9 @@ struct State {
     farthest: Option<Point2>,
     /// How many times a tool has been taken up, the first included.
     swaps: usize,
+    /// The temperature the last change's own G-code left the tool at and
+    /// waited for ([`waited_for`]).
+    change_waited: Option<i32>,
     /// Which layer of the print is being written, and how its next
     /// travel is routed.
     layer: usize,
@@ -2968,6 +2992,14 @@ struct State {
     /// The speed of the wall loop being laid, where it is small enough
     /// to have one of its own (`small_perimeter_speed`).
     small_wall: Option<f64>,
+    /// Whether the wall at hand starts back from the one it lies behind
+    /// where seams are staggered ([`Writer::staggered_back`]).
+    stagger_back: bool,
+    /// The wall loop being laid, whole, where its stretches over air may
+    /// have a speed of their own.
+    round: Option<std::sync::Arc<Round>>,
+    /// That speed, while the motion it makes is worked out.
+    over_curve: Option<f64>,
     /// What the pressure advance is next looked at for (`adaptive.rs`).
     advance: AdvanceState,
     /// The speed of the support line being laid, where it is short
@@ -4688,6 +4720,7 @@ impl<'a> Writer<'a> {
                 }
                 self.variables.set_extruder(None);
                 let text = expanded?;
+                self.state.change_waited = waited_for(&text, to);
                 self.state.changed_at = height_after(&text, self.head_height());
                 writeln!(self.out, "; custom gcode start")?;
                 self.state.flushed.read(&text, self.all);
@@ -4723,6 +4756,7 @@ impl<'a> Writer<'a> {
             }
             None => {
                 // A plain tool command leaves the head where it was.
+                self.state.change_waited = None;
                 self.state.changed_at = self.head_height();
                 Swapped {
                     templated: false,
@@ -4798,13 +4832,19 @@ impl<'a> Writer<'a> {
             }
         } else if self.state.waits_at_tower {
             // Set ahead of the change, and waited for at the tower.
-        } else if s.standby_temperature_delta.unwrap_or(0.0) == 0.0 && s.idle_temperature.is_none()
-        {
+        } else if s.standby_temperature_delta.is_none() {
             // A nozzle to each filament, with idle nozzles not kept
-            // cooler (`ooze_prevention` off, or by 0): its temperature is not set
+            // cooler (`ooze_prevention` off): its temperature is not set
             // after the change (GCode.cpp `set_extruder`, which sets it in
             // `OozePrevention::post_toolchange` alone). The H2D's own
             // change G-code heats it.
+        } else if s.standby_temperature_delta == Some(0.0)
+            && self.state.change_waited == Some(temperature as i32)
+        {
+            // Kept cooler by 0, and the printer's change G-code has waited
+            // for it. Where it has not, the tool may be cold, from its
+            // idle temperature or a start G-code that left it off, and is
+            // heated here (aceRage/EdgeSlicer#1759).
         } else {
             let wait = s.tool_change_temperature_wait;
             let after = match wait && !s.reprap {
@@ -7767,7 +7807,8 @@ impl<'a> Writer<'a> {
             None => wipe::Printed::default(),
         };
         let nominal = self.state.z;
-        for wall in walls {
+        let back = self.staggered_back(&walls);
+        for (wall, back) in walls.into_iter().zip(back) {
             if outward && !lines.is_empty() {
                 let (first, left): (Vec<_>, Vec<_>) = std::mem::take(lines)
                     .into_iter()
@@ -7780,7 +7821,9 @@ impl<'a> Writer<'a> {
             // `zaa_base_z`).
             self.state.z = nominal + wall.brick.raise * wall.flow.height;
             self.state.brick = wall.brick;
+            self.state.stagger_back = back;
             let laid = self.wall(layer, own, wall, &mut printed);
+            self.state.stagger_back = false;
             self.state.z = nominal;
             self.state.brick = Brick::FLAT;
             laid?;
@@ -7790,6 +7833,48 @@ impl<'a> Writer<'a> {
         self.state.circle_wall = None;
         self.contour(None);
         Ok(())
+    }
+
+    /// Which of `walls`, laid in that order, start back along their own way
+    /// from the outer wall's seam where seams are staggered, and not on along
+    /// it: "each wall starts ahead of the previous one, in the direction that
+    /// one was printed. The exception is an outer wall printed the other way:
+    /// the nozzle turns at the end of the inner wall, where a blob stays
+    /// hidden" (SeamPlacer.cpp `wall_orders` and `place_seam`, OrcaSlicer
+    /// #18593). So the walls inside an outer wall yet to come start behind
+    /// its seam, and those after it ahead. One whose outer wall is not laid
+    /// with it (cut by a picture, or another filament's) goes on along.
+    fn staggered_back(&self, walls: &[&ExtrusionLoop]) -> Vec<bool> {
+        let s = self.settings;
+        let mut back = vec![false; walls.len()];
+        if s.spiral.is_some() || !self.seams.staggers(s.staggered_inner_seams) {
+            return back;
+        }
+        let outers: Vec<_> = (walls.iter())
+            .map(|wall| (self.seams).outer_of(self.state.layer, wall, wall_turned(s, wall)))
+            .collect();
+        let whole: Vec<_> = (walls.iter().zip(&outers))
+            .filter(|(wall, _)| wall.depth == 0)
+            .filter_map(|(_, outer)| *outer)
+            .collect();
+        // Counter-clockwise as it is laid.
+        let round = |wall: &ExtrusionLoop| wall.is_hole == wall_turned(s, wall);
+        // The way the last wall of each outer wall went, once that is down.
+        let mut down: HashMap<(usize, usize), bool> = HashMap::new();
+        for (at, wall) in walls.iter().enumerate() {
+            let Some(outer) = outers[at].filter(|outer| whole.contains(outer)) else {
+                continue;
+            };
+            let way = round(wall);
+            let before = down.get(&outer).copied();
+            let turns = before.is_none()
+                && (walls.get(at + 1)).is_some_and(|next| next.depth == 0 && round(next) != way);
+            back[at] = before != Some(way) && !turns;
+            if before.is_some() || wall.depth == 0 {
+                down.insert(outer, way);
+            }
+        }
+        back
     }
 
     /// One wall of the island `own` walls.
@@ -7829,12 +7914,13 @@ impl<'a> Writer<'a> {
         let placed = if s.spiral.is_some() {
             None
         } else {
-            self.seams.place(
+            self.seams.place_going(
                 self.state.layer,
                 wall,
                 turned,
                 self.state.position,
                 s.staggered_inner_seams,
+                self.state.stagger_back,
             )
         };
         let (edge, start) = match placed {
@@ -7867,6 +7953,14 @@ impl<'a> Writer<'a> {
             ..self.state.advance
         };
         let at = (edge, start);
+        self.state.round = (s.curve_speed.is_some() && !self.state.first_layer).then(|| {
+            std::sync::Arc::new(Round {
+                points: path.clone(),
+                role: wall.role,
+                width: wall.flow.width,
+                marks: std::sync::OnceLock::new(),
+            })
+        });
         let round = |this: &mut Self| {
             this.wall_round(layer, own, wall, turned, path.clone(), at, unsupported)
         };
@@ -7875,6 +7969,7 @@ impl<'a> Writer<'a> {
         } else {
             round(self)?
         };
+        self.state.round = None;
         if let Some(width) = width {
             self.wipe_after_wall(wall, turned, width, printed)?;
         }
@@ -9056,12 +9151,31 @@ impl<'a> Writer<'a> {
             if let Some(limit) = self.fine_line_speed(role, flow) {
                 over_air.speed = over_air.speed.min(limit);
             }
+            // Laid over air from the outset it is that line already.
+            let hung = if role == Role::OverhangPerimeter {
+                flow
+            } else {
+                &bridge
+            };
+            let over_curve = (is_wall || role == Role::OverhangPerimeter)
+                .then(|| self.curve_speed(hung))
+                .flatten()
+                .map(|speed| {
+                    self.state.over_curve = Some(speed);
+                    let mut motion = self.motion(Role::OverhangPerimeter, hung, false);
+                    self.state.over_curve = None;
+                    if let Some(limit) = self.fine_line_speed(role, flow) {
+                        motion.speed = motion.speed.min(limit);
+                    }
+                    motion
+                });
             let laid = Laid {
                 role,
                 flow,
                 motion,
                 bridge: &bridge,
                 over_air,
+                over_curve,
                 on_support: self.motion(Role::OverSupportPerimeter, flow, false),
                 cooled,
                 fan: fan.is_some(),
@@ -9125,62 +9239,19 @@ impl<'a> Writer<'a> {
     /// `variable_speed`).
     fn measure(&self, points: &[Point2], laid: &Laid<'_>) -> Vec<Run> {
         let s = self.settings;
-        // Each stretch with how far its points are from the outline
-        // beneath, where cutting it has found that out already.
         let bridge = matches!(laid.role, Role::BridgeInfill | Role::InternalBridge);
         // One laid over air from the outset is a wall over air whole.
         let whole = laid.role == Role::OverhangPerimeter;
-        // Nor does a curved top's wall, which rests on the body lowered
-        // for it, count as over air for the layer beneath being empty.
-        let curved = self.on_curve().is_some();
-        let clear_of = self.clear_of().filter(|_| !bridge && !whole && !curved);
         // The edges the layer beneath is expected to have curled up.
         let curled = (self.state.layer.checked_sub(1))
             .and_then(|beneath| self.curled.get(beneath))
             .filter(|_| s.slows_over_curls());
-        let mut stretches: Vec<(overhang::Stretch, Option<Vec<f64>>, bool)> = match clear_of {
-            Some((below, by)) => {
-                let mut cut = overhang::stretches_measured(below, by, points);
-                overhang::unhook(&mut cut, s.resolution);
-                // Measured against what the speeds do not go by.
-                let whole = self.held_by.is_none();
-                (cut.into_iter())
-                    .map(|(stretch, known)| (stretch, whole.then_some(known), false))
-                    .collect()
-            }
-            None => vec![(
-                overhang::Stretch {
-                    points: points.to_vec(),
-                    clear: false,
-                },
-                None,
-                false,
-            )],
+        let stretches = self.stretches(points, laid.role, laid.flow.width);
+        let curves = |stretch: &overhang::Stretch| {
+            laid.over_curve.is_some()
+                && (stretch.clear || whole)
+                && self.curves_over_air(&stretch.points, whole)
         };
-        // What hangs clear but comes to lie on support material is laid as
-        // the wall it is part of.
-        if let (Some(ground), Some((below, _)), true) =
-            (&self.ground, clear_of, s.over_support_surfaces)
-        {
-            stretches = (stretches.into_iter())
-                .flat_map(|(stretch, known, landed)| {
-                    if !stretch.clear {
-                        return vec![(stretch, known, landed)];
-                    }
-                    let parts =
-                        ground.split(below, &stretch.points, laid.flow.width, s.bridges_left_out);
-                    if let [(_, false)] = parts[..] {
-                        return vec![(stretch, known, false)];
-                    }
-                    (parts.into_iter())
-                        .map(|(points, landed)| {
-                            let clear = !landed;
-                            (overhang::Stretch { points, clear }, None, landed)
-                        })
-                        .collect()
-                })
-                .collect();
-        }
         let Some(below) = self
             .below
             .as_ref()
@@ -9188,6 +9259,7 @@ impl<'a> Writer<'a> {
         else {
             return (stretches.into_iter())
                 .map(|(stretch, _, landed)| Run {
+                    curve: curves(&stretch),
                     points: stretch.points,
                     clear: stretch.clear,
                     landed,
@@ -9199,6 +9271,7 @@ impl<'a> Writer<'a> {
         (stretches.into_iter())
             .map(|(stretch, known, landed)| {
                 let mut run = Run {
+                    curve: curves(&stretch),
                     points: stretch.points,
                     clear: stretch.clear,
                     landed,
@@ -9206,32 +9279,16 @@ impl<'a> Writer<'a> {
                     cooled: false,
                 };
                 // "it must never reach the overhang degree classification".
-                if landed {
+                // And a wall over air with a speed of its own "keeps it
+                // along its whole length"; its fan is on all along.
+                if landed || run.curve {
                     return run;
                 }
                 let (role, flow, motion) = laid.of(&run);
-                // The speed the overhang speeds are shares of: the
-                // wall's own setting, the inner walls' for a stretch
-                // over air, held to what the hot end can melt and on a
-                // scarf to the scarf's (`ref_speed`). Not the speed of
-                // a small loop or of anything else the wall is slowed
-                // by: that is `motion.speed`, which no step exceeds.
-                let own = if role == Role::ExternalPerimeter {
-                    self.outer_wall_speed()
-                } else {
-                    s.inner_wall_speed
-                };
-                let most = s.most_melted(flow);
-                let melts = most / self.melted(role, flow);
-                let reference = if most <= 0.0 {
-                    own
-                } else if own == 0.0 {
-                    melts
-                } else {
-                    own.min(melts)
-                };
-                let reference = reference.min(s.fastest);
-                let reference = self.scarf_speed(reference, reference);
+                // Not the speed of a small loop or of anything else the
+                // wall is slowed by: that is `motion.speed`, which no step
+                // exceeds.
+                let reference = self.overhang_reference(role, flow);
                 // A step set to nothing leaves the wall at its own speed.
                 let step = |speed: FloatOrPercent| {
                     let speed = speed.resolve(reference);
@@ -9314,6 +9371,141 @@ impl<'a> Writer<'a> {
                 run
             })
             .collect()
+    }
+
+    /// A path cut into the stretches that rest on the layer beneath, those
+    /// that hang clear of it and those that hang but lie on support
+    /// material (the last).
+    fn stretches(
+        &self,
+        points: &[Point2],
+        role: Role,
+        width: f64,
+    ) -> Vec<(overhang::Stretch, Option<Vec<f64>>, bool)> {
+        let s = self.settings;
+        // Each stretch with how far its points are from the outline
+        // beneath, where cutting it has found that out already.
+        let bridge = matches!(role, Role::BridgeInfill | Role::InternalBridge);
+        // One laid over air from the outset is a wall over air whole.
+        let whole = role == Role::OverhangPerimeter;
+        // Nor does a curved top's wall, which rests on the body lowered
+        // for it, count as over air for the layer beneath being empty.
+        let curved = self.on_curve().is_some();
+        let clear_of = self.clear_of().filter(|_| !bridge && !whole && !curved);
+        let mut stretches: Vec<(overhang::Stretch, Option<Vec<f64>>, bool)> = match clear_of {
+            Some((below, by)) => {
+                let mut cut = overhang::stretches_measured(below, by, points);
+                overhang::unhook(&mut cut, s.resolution);
+                // Measured against what the speeds do not go by.
+                let whole = self.held_by.is_none();
+                (cut.into_iter())
+                    .map(|(stretch, known)| (stretch, whole.then_some(known), false))
+                    .collect()
+            }
+            None => vec![(
+                overhang::Stretch {
+                    points: points.to_vec(),
+                    clear: false,
+                },
+                None,
+                false,
+            )],
+        };
+        // What hangs clear but comes to lie on support material is laid as
+        // the wall it is part of.
+        if let (Some(ground), Some((below, _)), true) =
+            (&self.ground, clear_of, s.over_support_surfaces)
+        {
+            stretches = (stretches.into_iter())
+                .flat_map(|(stretch, known, landed)| {
+                    if !stretch.clear {
+                        return vec![(stretch, known, landed)];
+                    }
+                    let parts = ground.split(below, &stretch.points, width, s.bridges_left_out);
+                    if let [(_, false)] = parts[..] {
+                        return vec![(stretch, known, false)];
+                    }
+                    (parts.into_iter())
+                        .map(|(points, landed)| {
+                            let clear = !landed;
+                            (overhang::Stretch { points, clear }, None, landed)
+                        })
+                        .collect()
+                })
+                .collect();
+        }
+        stretches
+    }
+
+    /// How fast a wall over air that is no straight line goes, where that
+    /// is set (GCode.cpp `path_speed`, `overhang_totally_speed`): at most
+    /// the speed the overhang speeds are shares of, and with
+    /// `slowdown_for_curled_perimeters` at most the last of those. A
+    /// filament's own speed for such walls goes before it (PrintConfig.cpp
+    /// `overhang_curve_speed`).
+    fn curve_speed(&self, flow: &Flow) -> Option<f64> {
+        let s = self.settings;
+        let asked = s.curve_speed.filter(|_| s.unsupported_speed.is_none())?;
+        let reference = self.overhang_reference(Role::OverhangPerimeter, flow);
+        let speed = asked.resolve(reference).min(reference);
+        let last = s.overhang_speeds[3].resolve(reference);
+        let speed = if s.slowdown_for_curled_perimeters && last >= 0.5 {
+            speed.min(last)
+        } else {
+            speed
+        };
+        (speed > 0.0).then_some(speed)
+    }
+
+    /// The speed the overhang speeds are shares of: the wall's own
+    /// setting, the inner walls' for a stretch over air, held to what the
+    /// hot end can melt and on a scarf to the scarf's (GCode.cpp
+    /// `overhang_ref_speed`).
+    fn overhang_reference(&self, role: Role, flow: &Flow) -> f64 {
+        let s = self.settings;
+        let own = if role == Role::ExternalPerimeter {
+            self.outer_wall_speed()
+        } else {
+            s.inner_wall_speed
+        };
+        let most = s.most_melted(flow);
+        let melts = most / self.melted(role, flow);
+        let reference = if most <= 0.0 {
+            own
+        } else if own == 0.0 {
+            melts
+        } else {
+            own.min(melts)
+        };
+        let reference = reference.min(s.fastest);
+        self.scarf_speed(reference, reference)
+    }
+
+    /// Whether a stretch of wall over air is part of one that is no
+    /// straight line. A straight one is the edge of a bridge, held at both
+    /// ends as the bridge is. Asked of the whole loop, before its seam, its
+    /// scarf or a change of its width cuts an overhang in two
+    /// (ExtrusionEntity.cpp `mark_fully_overhanging_curves`).
+    ///
+    /// Of an open line that is several lines of one width each, every one
+    /// is asked by itself.
+    fn curves_over_air(&self, points: &[Point2], whole: bool) -> bool {
+        let Some(round) = &self.state.round else {
+            return overhang::curves(points, false);
+        };
+        if whole {
+            return true;
+        }
+        let marks = round.marks.get_or_init(|| {
+            overhang::curved_stretches(
+                (self
+                    .stretches(&round.points, round.role, round.width)
+                    .into_iter())
+                .map(|(stretch, _, _)| stretch)
+                .collect(),
+            )
+        });
+        overhang::curved_at(marks, points)
     }
 
     /// How a line of `role` on this layer is held back for its height.
@@ -9749,7 +9941,9 @@ impl<'a> Writer<'a> {
             ),
             Role::TopSolidInfill => s.top_surface_speed,
             Role::BridgeInfill if self.state.waves => s.wave_bridge_speed.resolve(s.bridge_speed),
-            Role::BridgeInfill | Role::OverhangPerimeter => s.bridge_speed,
+            Role::BridgeInfill | Role::OverhangPerimeter => {
+                self.state.over_curve.unwrap_or(s.bridge_speed)
+            }
             Role::InternalBridge => s.internal_bridge_speed.resolve(s.bridge_speed),
             Role::GapFill => s.gap_infill_speed,
             // A shield's loops above the first layer, whose own speed is not
@@ -12264,6 +12458,48 @@ fn fit_closed(
         closed.reverse();
     }
     fit(s, &closed, role)
+}
+
+/// The temperature a change's own G-code leaves `tool` at, where it has
+/// waited for it. `M104` and `M109` without a T are for the tool in use at
+/// that line, the new one only after its T command; what a macro heats is not
+/// known (GCode.cpp `change_gcode_waits_for`).
+fn waited_for(text: &str, tool: usize) -> Option<i32> {
+    let number = |digits: &str| -> Option<i32> {
+        let end = (digits.find(|c: char| !c.is_ascii_digit())).unwrap_or(digits.len());
+        digits[..end].parse().ok()
+    };
+    let (mut active, mut target, mut reached) = (false, None, None);
+    for line in text.lines() {
+        let mut words = line.split(';').next().unwrap_or("").split_whitespace();
+        let Some(command) = words.next() else {
+            continue;
+        };
+        if let Some(taken) = command.strip_prefix('T').and_then(number) {
+            active = usize::try_from(taken) == Ok(tool);
+            continue;
+        }
+        let waits = command == "M109";
+        if !waits && command != "M104" {
+            continue;
+        }
+        let (mut value, mut named) = (None, active);
+        for word in words {
+            if let Some(degrees) = word.strip_prefix(['S', 'R']).and_then(number) {
+                value = Some(degrees);
+            } else if let Some(other) = word.strip_prefix('T').and_then(number) {
+                named = usize::try_from(other) == Ok(tool);
+            }
+        }
+        if let (true, Some(value)) = (named, value) {
+            target = Some(value);
+            reached = match waits {
+                true => Some(value),
+                false => reached.map(|reached: i32| reached.min(value)),
+            };
+        }
+    }
+    target.filter(|_| reached >= target)
 }
 
 /// Whether a wall is laid the other way round from how its points run,
