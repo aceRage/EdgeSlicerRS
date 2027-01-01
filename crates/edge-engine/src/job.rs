@@ -1105,7 +1105,7 @@ mod tests {
         // One saved before the second filament was added flushes it all the
         // same, and says so.
         let (matrix, _, said) = project(&["0"]);
-        assert_eq!(matrix.unwrap(), ["0", "280", "280", "0"]);
+        assert_eq!(matrix.unwrap(), ["0", "117", "557", "0"]);
         assert!(said);
     }
 
