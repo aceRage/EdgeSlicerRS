@@ -508,3 +508,33 @@ fn a_shape_is_made_without_a_file_and_made_another_one() {
         (&json!("Square"), &json!(2))
     );
 }
+
+/// Where it was let go of in the scene, whichever plate that is over and
+/// whichever is shown.
+#[test]
+fn a_drawing_lands_on_the_plate_it_is_dropped_over() {
+    let session = Arc::new(Session::new(None));
+    let project = ask(&session, "project_new", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    crate::api::edit::tests::choose_presets(&session, project);
+    ask(&session, "scene_edit", json!({ "op": "add_plate" }));
+    let scene = ask(&session, "scene", json!({}));
+    for plate in scene["plates"].as_array().unwrap() {
+        let at = [0, 1].map(|axis| plate["origin"][axis].as_f64().unwrap() + 60.0);
+        let added = ask(
+            &session,
+            "svg_edit",
+            json!({ "op": "add", "data": SHAPE, "name": "logo.svg", "at": at }),
+        );
+        let scene = ask(&session, "scene", json!({}));
+        let placing = (scene["placings"].as_array().unwrap().iter())
+            .find(|placing| placing["id"] == added["made"][0])
+            .unwrap();
+        assert_eq!(placing["plate"], plate["id"]);
+        for (axis, at) in at.iter().enumerate() {
+            let [low, high] = [0, 1].map(|end| placing["box"][end][axis].as_f64().unwrap());
+            assert!((f64::midpoint(low, high) - at).abs() < 1.0, "{placing}");
+        }
+    }
+}
