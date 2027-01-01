@@ -1355,6 +1355,7 @@ function showPresetHead() {
   // On a High Flow nozzle the values are the preset's for that flow.
   if (answer.reads) $('preset-name').prepend(`${answer.reads} · `);
   $('preset-name').title = $('preset-name').textContent;
+  Presets.refreshSave();
   const colours = (state.project && state.project.colours) || [];
   const count = filament ? answer.filaments : 0;
   $('preset-filaments').hidden = count < 2;
@@ -1386,15 +1387,18 @@ async function showPresetPanel() {
   showPresetHead();
 }
 
-// The panel's cog: the preset its pages are of, saved, renamed, deleted
+// The panel's save button and cog: the preset its pages are of, saved, renamed, deleted
 // or compared (presets.js).
 document.addEventListener('scripts-loaded', () => {
-  const cog = Presets.cogButton(() => ({
+  const whose = () => ({
     kind: presetPanel.book ? presetPanel.book.kind : 'printer',
     filament: presetPanel.book ? presetPanel.book.filament : 1,
-  }));
+  });
+  const save = Presets.saveButton(whose);
+  save.id = 'preset-save';
+  const cog = Presets.cogButton(whose);
   cog.id = 'preset-cog';
-  $('preset-reset').before(cog);
+  $('preset-reset').before(save, cog);
 });
 
 // ---- wiring, once the page stands ----

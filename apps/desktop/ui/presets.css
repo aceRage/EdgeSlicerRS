@@ -8,9 +8,11 @@
 .preset-row { display: flex; align-items: flex-end; gap: var(--space-1); }
 .preset-row > label { flex: 1; min-width: 0; }
 .preset-row[hidden], .preset-row > [hidden] { display: none; }
-button.preset-cog { flex: none; color: var(--text-2); }
-button.preset-cog:hover { color: var(--text-1); }
-#preset-head button.preset-cog { align-self: center; }
+button.preset-cog, button.preset-save { flex: none; color: var(--text-2); }
+button.preset-cog:hover, button.preset-save:hover { color: var(--text-1); }
+button.preset-save.changed { color: var(--accent); }
+button.icon.tool.preset-save svg { width: 16px; height: 16px; }
+#preset-head button.preset-cog, #preset-head button.preset-save { align-self: center; }
 
 /* -- the dialogs -- */
 
