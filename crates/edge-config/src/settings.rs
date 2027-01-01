@@ -232,11 +232,18 @@ impl Settings {
         }
     }
 
-    /// A single-valued setting; `None` when absent or stored as a list.
+    /// A single value. A list of one is that one, as a printer's preset may
+    /// write a value that is no list (the H2D's
+    /// `"enable_long_retraction_when_cut": ["2"]`): Config.cpp
+    /// `load_from_json` joins a list's entries before the setting reads them.
+    /// None for a longer list.
     pub fn text(&self, key: &str) -> Option<&str> {
         match self.value(key)? {
             Value::One(text) => Some(text),
-            Value::Many(_) => None,
+            Value::Many(items) => match items.as_slice() {
+                [text] => Some(text),
+                _ => None,
+            },
         }
     }
 
@@ -484,6 +491,17 @@ fn bad(key: &str, found: &str, expected: &'static str) -> ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_one_is_that_one() {
+        let settings =
+            Settings::from_json(r#"{"one": "2", "listed": ["2"], "more": ["2", "3"], "none": []}"#)
+                .unwrap();
+        assert_eq!(settings.text("one"), Some("2"));
+        assert_eq!(settings.text("listed"), Some("2"));
+        assert_eq!(settings.text("more"), None);
+        assert_eq!(settings.text("none"), None);
+    }
 
     #[test]
     fn json_round_trips_and_keeps_text_exact() {

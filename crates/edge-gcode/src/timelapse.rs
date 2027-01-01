@@ -888,9 +888,21 @@ pub(crate) fn areas_of(values: &[edge_template::Value]) -> Vec<Vec<[f64; 2]>> {
         .collect()
 }
 
+/// Whether a template asks where the photo's safe spot is, or whether the
+/// way to X 0 is clear: what the picker works out (GCode.cpp `_do_export`,
+/// `m_timelapse_uses_pos` and `m_timelapse_uses_clear_to_x0`).
+pub(crate) fn asks_for_a_spot(template: &str) -> bool {
+    ["timelapse_pos", "has_timelapse_safe_pos", "clear_to_x0"]
+        .iter()
+        .any(|name| template.contains(name))
+}
+
 /// What the writer needs for the photos of a Bambu Lab printer of two
-/// nozzles, from its variables and the plate. `groups` are the print's
-/// layers (entries of `layers`), `own` each one's run.
+/// nozzles, from its variables and the plate, or for any other printer
+/// whose template asks for a spot ([`asks_for_a_spot`]), where every
+/// filament counts as on the first extruder
+/// (`timelapse_extruder_of_filament`, with no grouping). `groups` are the
+/// print's layers (entries of `layers`), `own` each one's run.
 pub(crate) fn photos(
     variables: &edge_template::Variables,
     settings: &crate::PrintSettings,
@@ -898,9 +910,17 @@ pub(crate) fn photos(
     groups: &[std::ops::Range<usize>],
     own: &[(usize, usize)],
 ) -> Result<Option<Photos>, ClipError> {
-    let Some(map) = settings.plate.nozzles.clone() else {
+    let Some((template, place)) = &settings.time_lapse else {
         return Ok(None);
     };
+    let map = match (&settings.plate.nozzles, place) {
+        (Some(map), _) => map.clone(),
+        (None, crate::Timelapse::TwoNozzles) => return Ok(None),
+        (None, _) => NozzleMap::default(),
+    };
+    if *place != crate::Timelapse::TwoNozzles && !asks_for_a_spot(template) {
+        return Ok(None);
+    }
     let number = |name: &str| {
         variables
             .value(name)
@@ -921,7 +941,13 @@ pub(crate) fn photos(
         .max(1);
     let smooth = text("timelapse_type").is_some_and(|kind| matches!(kind.trim(), "1" | "smooth"));
     let by_object = text("print_sequence").is_some_and(|kind| kind == "by object");
-    let farthest = !smooth
+    // Of the other printers, a Bambu Lab one that is no bed-slinger.
+    let may_be_farthest = matches!(
+        place,
+        crate::Timelapse::TwoNozzles | crate::Timelapse::LayerStart { bambu: true }
+    );
+    let farthest = may_be_farthest
+        && !smooth
         && text("farthest_point_timelapse").is_some_and(|on| matches!(on.trim(), "1" | "true"));
     // Each copy's own is kept clear of whether it is printed yet or not
     // (TimelapsePosPicker.cpp, `object_wipe_towers`).

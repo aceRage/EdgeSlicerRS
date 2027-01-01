@@ -1274,13 +1274,13 @@ fn pass(
         variables.set(format!("travel_point_{}_y", index + 1), Value::Float(y));
     }
 
-    // The photos on two nozzles: the photo extruder and the safe spot's picker.
-    let photos = match &settings[first].time_lapse {
-        Some((_, Timelapse::TwoNozzles)) => {
-            timelapse::photos(&variables, &settings[first], layers, &groups, &own)
-                .map_err(spot_error)?
-        }
-        _ => None,
+    // The photos on two nozzles: the photo extruder and the safe spot's
+    // picker; the picker alone for another printer whose template asks.
+    let picked = timelapse::photos(&variables, &settings[first], layers, &groups, &own)
+        .map_err(spot_error)?;
+    let (photos, spots) = match &settings[first].time_lapse {
+        Some((_, Timelapse::TwoNozzles)) => (picked, None),
+        _ => (None, picked),
     };
     // Where each layer's edges are expected to curl up, which the walls and
     // bridges of the next go slower over (PrintObject.cpp
@@ -1446,6 +1446,7 @@ fn pass(
         wait_target: 0.0,
         waits: even::Waits::of(layers, settings),
         photos,
+        spots,
     };
     let several = layers.iter().any(|layer| layer.filament > 0);
     writer.state.summary.seam_troubles = writer.seams.troubles;
@@ -2777,6 +2778,9 @@ struct Writer<'a> {
     /// The timelapse photos of a Bambu Lab printer of two nozzles
     /// (`timelapse`); none elsewhere.
     photos: Option<timelapse::Photos>,
+    /// What finds the safe spot for any other printer's timelapse G-code
+    /// that names it ([`timelapse::asks_for_a_spot`]).
+    spots: Option<timelapse::Photos>,
     /// The time the layer being laid may wait up to at its end, in seconds
     /// (`pause.rs`); 0 where it does not wait.
     wait_target: f64,
@@ -6914,7 +6918,7 @@ impl<'a> Writer<'a> {
         // The copy just done is not part of the picture's moves.
         self.flush_labels()?;
         self.variables.set("layer_z", Value::Float(z));
-        let text = self.custom("time_lapse_gcode", template)?;
+        let text = self.plain_photo(template, z, false)?;
         self.after_timelapse(&text, z + self.z_offset, bambu)?;
         // Where the head is after a template that moves it is not known.
         if bambu && timelapse::moves_the_head(&text) {
@@ -6981,7 +6985,7 @@ impl<'a> Writer<'a> {
             .set("layer_z", Value::Float(z - self.z_offset));
         self.variables
             .set("timelapse_inline_photo", Value::Bool(true));
-        let text = self.custom("time_lapse_gcode", template);
+        let text = self.plain_photo(template, z - self.z_offset, true);
         self.variables
             .set("timelapse_inline_photo", Value::Bool(false));
         self.after_timelapse(&text?, z, true)
@@ -7002,12 +7006,35 @@ impl<'a> Writer<'a> {
         inline: bool,
     ) -> Result<(), GcodeError> {
         let s = self.settings;
-        let (Some((template, _)), Some(photos)) = (&s.time_lapse, self.photos.as_mut()) else {
+        let (Some((template, _)), Some(mut photos)) = (&s.time_lapse, self.photos.take()) else {
             return Ok(());
         };
         self.state.pictured = true;
         self.state.farthest = None;
         let filament = filament.unwrap_or(self.state.tool);
+        let values = self.photo_values(&mut photos, z, filament, inline);
+        self.photos = Some(photos);
+        let text = self.photo_template(template, filament, values?)?;
+        // Reckoned from where the head is, before that is forgotten.
+        self.after_timelapse(&text, z + self.z_offset, true)?;
+        if !inline && timelapse::moves_the_head(&text) {
+            self.state.last_place = self.place();
+            self.state.position = None;
+        }
+        Ok(())
+    }
+
+    /// What the timelapse's template alone is told of a photo (GCode.cpp
+    /// `timelapse_gcode_config`): which nozzle takes it and which is
+    /// active, the safe spot unless it is taken in passing, and whether the
+    /// way to X 0 is clear.
+    fn photo_values(
+        &self,
+        photos: &mut timelapse::Photos,
+        z: f64,
+        filament: usize,
+        inline: bool,
+    ) -> Result<Vec<(&'static str, Value)>, GcodeError> {
         let run = self.current_run;
         let photo = photos.photo_extruder(run);
         let active = photos.map.extruder(filament);
@@ -7039,7 +7066,7 @@ impl<'a> Writer<'a> {
             photos.picker.pick(&ask).map_err(spot_error)?
         };
         let clear = photos.picker.clear_to_x0(&ask).map_err(spot_error)?;
-        let values = [
+        Ok(vec![
             ("layer_z", Value::Float(z)),
             (
                 "most_used_physical_extruder_id",
@@ -7058,9 +7085,18 @@ impl<'a> Writer<'a> {
                 Value::Bool(photos.farthest),
             ),
             ("clear_to_x0", Value::Bool(clear)),
-        ];
-        // Given to this template alone, as the reference hands it a config
-        // of its own; the active filament's lists.
+        ])
+    }
+
+    /// The timelapse's template with `values`, which are given to it alone,
+    /// as the reference hands it a config of its own, and the active
+    /// filament's lists.
+    fn photo_template(
+        &mut self,
+        template: &str,
+        filament: usize,
+        values: Vec<(&'static str, Value)>,
+    ) -> Result<String, GcodeError> {
         let kept: Vec<(&str, Option<Value>)> = (values.iter())
             .map(|(name, _)| (*name, self.variables.value(name)))
             .collect();
@@ -7076,14 +7112,19 @@ impl<'a> Writer<'a> {
                 None => self.variables.remove(name),
             }
         }
-        let text = text?;
-        // Reckoned from where the head is, before that is forgotten.
-        self.after_timelapse(&text, z + self.z_offset, true)?;
-        if !inline && timelapse::moves_the_head(&text) {
-            self.state.last_place = self.place();
-            self.state.position = None;
-        }
-        Ok(())
+        text
+    }
+
+    /// The timelapse's template on a printer without two nozzles of its
+    /// own: with the picker's answers where it asks for them.
+    fn plain_photo(&mut self, template: &str, z: f64, inline: bool) -> Result<String, GcodeError> {
+        let Some(mut spots) = self.spots.take() else {
+            return self.custom("time_lapse_gcode", template);
+        };
+        let filament = self.state.tool;
+        let values = self.photo_values(&mut spots, z, filament, inline);
+        self.spots = Some(spots);
+        self.photo_template(template, filament, values?)
     }
 
     /// Marks the layer's photo on two nozzles as taken in passing or
