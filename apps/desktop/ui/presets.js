@@ -2,8 +2,8 @@
 
 // A person's own presets in the page: the lists in the reference's groups
 // with the modified mark (PresetComboBoxes.cpp `PlaterPresetComboBox::update`,
-// `Preset::label`), each list's cog menu ("Save current %s", "Rename
-// preset", "Delete this preset", "Compare presets"), the dialogs of saving
+// `Preset::label`), each list's save button ("Save current %s") and cog menu
+// ("Rename preset", "Delete this preset", "Compare presets"), the dialogs of saving
 // and renaming (SavePresetDialog.cpp), "Transfer or discard changes"
 // (UnsavedChangesDialog.cpp) and "Compare presets" (DiffPresetDialog). The
 // session does the work (`preset_check`, `preset_save`, `preset_rename`,
@@ -17,6 +17,7 @@ const Presets = (() => {
   // (Tab.hpp: TabPrint "Process", TabFilament "Filament", TabPrinter "Machine").
   const TITLES = { process: 'Process', filament: 'Filament', printer: 'Machine' };
   const COG = 'M8,5.5a2.5,2.5 0 1 0 0,5a2.5,2.5 0 1 0 0,-5ZM6.9,1.5h2.2l.4,1.9l1.3.7l1.8-.7l1.1,1.9l-1.4,1.3v1.5l1.4,1.3l-1.1,1.9l-1.8-.7l-1.3.7l-.4,1.9H6.9l-.4-1.9l-1.3-.7l-1.8.7l-1.1-1.9l1.4-1.3V6.6L2.3,5.3l1.1-1.9l1.8.7l1.3-.7Z';
+  const DISK = 'M2.5,3.5a1,1 0 0 1 1,-1h7.3l2.7,2.7v7.3a1,1 0 0 1 -1,1h-9a1,1 0 0 1 -1,-1ZM5,2.5v3.3h5v-3.3M4.8,13.5V9h6.4v4.5';
 
   // The name a list shows for a preset: "* " before it while something is
   // set over it (GUI_App.cpp `update_suffix_modified`, `Preset::label`).
@@ -69,6 +70,7 @@ const Presets = (() => {
     mark($('process'), on('process'));
     for (const select of $('filaments').querySelectorAll('select')) mark(select, on('filament', Number(select.dataset.filament)));
     if (typeof showPrinterBlock === 'function' && state.project && state.printers) showPrinterBlock();
+    refreshSave();
   }
 
   // ---- what each kind is on ----
@@ -92,6 +94,43 @@ const Presets = (() => {
     const mine = await call('user_presets');
     const list = mine[kind] || [];
     return list.some((preset) => preset.name === name);
+  }
+
+  // ---- the save button ----
+
+  // Each save button with what it saves. It is a button of its own, as the
+  // disk in the reference's settings tabs is (Tab.cpp `m_btn_save_preset`),
+  // and in the accent while something is set over the preset.
+  const savers = [];
+
+  // `which` as for `cogButton`.
+  function saveButton(which) {
+    const button = el('button', { type: 'button', className: 'icon tool preset-save' });
+    button.append(svg(DISK));
+    const whose = () => {
+      const { kind, filament = 1 } = typeof which === 'function' ? which() : { kind: which };
+      return { kind, filament };
+    };
+    button.addEventListener('click', () => {
+      const { kind, filament } = whose();
+      attempt(() => save(kind, filament));
+    });
+    savers.push({ button, whose });
+    return button;
+  }
+
+  // Their words and mark, as the project now stands; one with no preset
+  // under it has nothing to save.
+  function refreshSave() {
+    for (const { button, whose } of savers) {
+      const { kind, filament } = whose();
+      const current = on(kind, filament);
+      const title = fmt(t('Save current %s'), t(TITLES[kind]));
+      button.title = title;
+      button.setAttribute('aria-label', title);
+      button.disabled = !current || !current.name;
+      button.classList.toggle('changed', Boolean(current && current.modified));
+    }
   }
 
   // ---- the cog menu ----
@@ -120,8 +159,7 @@ const Presets = (() => {
     // One kept inside the project is deleted from it, never renamed (the
     // reference's managers rename the person's presets alone).
     const insideOne = !mine && (state.project.choices.inside || []).some((preset) => preset.kind === kind && preset.name === current.name);
-    showMenu(box.left, box.bottom + 4, [
-      [fmt(t('Save current %s'), t(TITLES[kind])), () => attempt(() => save(kind, filament))],
+    const own = [
       // Only the person's own can be renamed or deleted; for a system
       // preset the entries are not there, as the reference hides its
       // delete button.
@@ -134,7 +172,10 @@ const Presets = (() => {
         [t('Delete this preset'), () => attempt(() => remove(kind, current.name))],
       ] : []),
       ...(insideOne ? [[t('Delete this preset'), () => attempt(() => remove(kind, current.name))]] : []),
-      null,
+    ];
+    showMenu(box.left, box.bottom + 4, [
+      ...own,
+      ...(own.length ? [null] : []),
       [t('Compare presets'), () => attempt(() => compare(kind, current.name, filament))],
     ]);
   }
@@ -684,5 +725,5 @@ const Presets = (() => {
   window.presetImport = () => attempt(importConfigs);
   window.presetExport = () => attempt(exportBundle);
 
-  return { fillList, label, on, refreshMarks, cogButton, beforeLeaving, save, rename, remove, compare };
+  return { fillList, label, on, refreshMarks, refreshSave, saveButton, cogButton, beforeLeaving, save, rename, remove, compare };
 })();

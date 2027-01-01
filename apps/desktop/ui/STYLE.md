@@ -362,7 +362,7 @@ to `clamp(340px, 30vw, 520px)` while they are open (`#plater.presets-open`);
 the status line and the profiles folder stay under them. Its head
 (`#preset-head`): the way back (`button.icon.tool`, a chevron, "Back to the
 sidebar [Esc]"), the title in `--size-title` with the preset's name under
-it cut with an ellipsis, the reset-all arrow and "Advanced". For a filament,
+it cut with an ellipsis, the save button, the cog, the reset-all arrow and "Advanced". For a filament,
 `#preset-filaments` holds a numbered swatch for each filament
 (`aria-pressed` on the one shown, ringed in the accent). Then the search
 and the tabs (`.tabs.pages`, as the Process section's). All of that is
@@ -468,22 +468,24 @@ long one last, where it can have the whole height when scrolled to.
 chevron as a section that folds, drawn by the style; the system's triangle
 is hidden.
 
-### A preset list and its cog
+### A preset list, its save button and its cog
 
 ```html
-<div class="preset-row"><label id="process-row">Preset <select id="process"></select></label><button class="icon tool preset-cog" …>…</button></div>
+<div class="preset-row"><label id="process-row">Preset <select id="process"></select></label><button class="icon tool preset-save" …>…</button><button class="icon tool preset-cog" …>…</button></div>
 ```
 
 A preset list (the process's, a filament's, the printer's) is a listbox
 with the reference's groups as `<optgroup>`s, "User presets" before
 "System presets", and the preset in force named with "* " before it while
-something is set over it (`Presets.fillList`, `Presets.label`). Its cog
-(`button.preset-cog`, a 16 px gear in strokes, `--text-2` until pointed
-at) stands at the right of the list on the same baseline, and in the head
-of a filament's or the printer's pages before the reset arrow; it opens a
-`#menu` of what can be done to the preset ("Save current %s", "Rename
-preset" and "Delete this preset" only for one's own, a line, "Compare
-presets"). No entry is shown that cannot be used.
+something is set over it (`Presets.fillList`, `Presets.label`). Its save
+button (`button.preset-save`, a 16 px disk in strokes, "Save current %s") is
+`--text-2`, and in the accent (`.changed`) while something is set over the
+preset. Its cog (`button.preset-cog`, a gear in strokes, `--text-2` until
+pointed at) opens a `#menu` of what else can be done to the preset
+("Rename" and "Delete this preset" only for one's own, a line, "Compare
+presets"). Both stand at the right of the list on the same baseline, and
+in the head of a filament's or the printer's pages before the reset arrow.
+No entry is shown that cannot be used.
 
 ### Dialogs of presets
 

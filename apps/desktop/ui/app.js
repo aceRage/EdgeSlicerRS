@@ -1117,6 +1117,8 @@ async function showSidebar() {
   $('saved-process').hidden = fromPresets;
   $('saved-process').textContent = project.saved.process || 'The project names no process.';
   $('process-cog').hidden = !fromPresets;
+  $('process-save').hidden = !fromPresets;
+  Presets.refreshSave();
   $('process-manage').hidden = !fromPresets;
   if (fromPresets) {
     Presets.fillList($('process'), {
@@ -1271,7 +1273,7 @@ $('process').addEventListener('change', () => attempt(async () => {
   await setProject({ process: to });
 }));
 {
-  // The process list's cog: "Save current %s", "Rename", "Delete this preset", "Compare presets".
+  // The process list's save button, "Save current %s", and its cog: "Rename", "Delete this preset", "Compare presets".
   const label = $('process-row');
   const row = el('div', { className: 'preset-row' });
   label.replaceWith(row);
@@ -1282,7 +1284,9 @@ $('process').addEventListener('change', () => attempt(async () => {
   manage.setAttribute('aria-label', manage.title);
   manage.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2,4h12M2,8h12M2,12h8"/></svg>';
   manage.addEventListener('click', () => attempt(() => Setup.openProcessManager()));
-  row.append(label, manage, cog);
+  const save = Presets.saveButton('process');
+  save.id = 'process-save';
+  row.append(label, save, manage, cog);
 }
 $('bed').addEventListener('change', () => attempt(() => setProject({ bed_type: $('bed').value })));
 for (const title of document.querySelectorAll('.fold-title')) {
