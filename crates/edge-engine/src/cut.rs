@@ -1479,7 +1479,7 @@ impl Model {
                 if chosen.is_empty() {
                     Vec::new()
                 } else {
-                    vec![merge_parts(&chosen, Some(base.clone()), &mixed)]
+                    vec![merge_parts(&chosen, chosen[0], Some(base.clone()), &mixed)]
                 }
             };
             upper = if keep_upper {
@@ -2992,8 +2992,14 @@ pub(super) fn part_of(part: &Part, shell: &[u32], mixed: &Mixed) -> Part {
 
 /// Parts of one object made one part (CutUtils.cpp
 /// `merge_solid_parts_inside_object`: their meshes side by side, the part
-/// named after the object), each part's paint going with its triangles.
-fn merge_parts(parts: &[&Part], name: Option<String>, mixed: &Mixed) -> Part {
+/// named after the object), each part's paint going with its triangles. What
+/// else it is (its type, filament and settings) is `like`'s.
+pub(super) fn merge_parts(
+    parts: &[&Part],
+    like: &Part,
+    name: Option<String>,
+    mixed: &Mixed,
+) -> Part {
     if let [one] = parts {
         return Part {
             name,
@@ -3010,7 +3016,7 @@ fn merge_parts(parts: &[&Part], name: Option<String>, mixed: &Mixed) -> Part {
         name,
         mesh: Arc::new(mesh),
         transform: Transform::IDENTITY,
-        ..unpainted_piece(parts[0])
+        ..unpainted_piece(like)
     };
     let whole: Vec<MadeOf> = (parts.iter())
         .map(|part| MadeOf::whole(part, part.transform))

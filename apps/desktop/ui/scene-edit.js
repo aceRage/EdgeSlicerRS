@@ -1011,11 +1011,15 @@
       const parts = object ? object.part_list : [];
       const printed = parts.find((part) => part.kind === 'part');
       const traced = parts.find((part) => part.trace);
+      const several = objects.length > 1;
+      // The filaments they are set to, 0 for "default", none where an object's parts differ.
+      const held = [...new Set(objects.map((each) => (each.filament === null ? undefined : each.own_filament || each.filament)))];
       const { ObjectSettings, LayingOut, ImageTrace } = window;
       this.host.menu(x, y, menuGroups(
         [
           // An object of one drawing is edited as a whole.
           one && GL.svger && GL.svger.selected() && [t('Edit SVG'), () => this.setTool('svg')],
+          one && parts.length === 1 && parts[0].text && [t('Edit text'), () => this.editText(object.id, parts[0].id, one.id), { title: t('Ability to change text, font, size, ...') }],
           one && traced && [`${t('Edit image trace')}...`, () => ImageTrace.edit(object.id, traced.id, one), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }],
           one && object.image_recipe && [`${t('Edit image object')}...`, () => window.ImageObject.edit(object.id), { title: t('Change the settings this object was made with from its image') }],
           ...(one ? this.cutRows(object, one) : []),
@@ -1036,6 +1040,8 @@
           ...this.apart(copies),
         ],
         [
+          // `append_menu_item_change_filament`: every printed part follows.
+          this.filamentMenu(!several, held.length === 1 ? held[0] : undefined, (filament) => this.commit({ op: 'filaments', objects: objects.map((each) => each.id), filament })),
           menuSub(t('Print settings'), [
             [
               // `append_menu_item_per_object_process`, `append_menu_item_per_object_settings`,
@@ -1059,6 +1065,7 @@
         ],
         [
           menuSub(t('Position'), [[
+            this.centreRow(copies, box),
             // `append_menu_item_drop`.
             [t('Drop'), () => this.dropDown({ copies }), { disabled: !this.canDrop({ box }), why: t('It stands on the plate already') }],
             // `append_menu_item_auto_drop`: checked when it is on for all of
@@ -1072,7 +1079,7 @@
             }],
           ]]),
           // Plater.cpp `can_mirror`: what is selected is of one instance.
-          object && this.mirrorMenu((axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis }), { disabled: !one, why: t('Mirrors one copy at a time') }),
+          one && this.mirrorMenu((axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis })),
           object && menuSub(t('Split'), [[
             [t('To objects'), () => this.split(true), { disabled: !target || !target.split.objects, why: t('It is in one piece'), title: t('Split the selected object into multiple objects') }],
             [t('To parts'), () => this.split(false), { disabled: !target || !target.split.parts, why: t('It is in one piece'), title: t('Split the selected object into multiple parts') }],
@@ -1085,6 +1092,9 @@
               // `append_menu_item_merge_parts_to_single_part`.
               object && [t('Mesh boolean'), () => this.commit({ op: 'mesh_boolean_object', object: object.id }), { disabled: !object.split.objects, why: t('It is in one piece'), title: t('Mesh boolean operations including union and subtraction') }],
               ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
+              GL.meshTools && several && GL.meshTools.repairItem(objects.map((each) => each.id), []),
+              // `append_menu_item_invalidate_cut_info`.
+              object && object.cut && [t('Invalidate cut info'), () => this.commit({ op: 'cut_forget', object: object.id }), { title: t('Its pieces become objects like any other: the cut can no longer be edited') }],
             ],
             // `create_extra_object_menu`: bake.js.
             object ? [
@@ -1164,6 +1174,44 @@
       }];
     },
 
+    // The Text tool on the text an object is of.
+    editText(object, part, copy) {
+      if (!GL.texter || this.busy) return;
+      if (GL.texter.active()) GL.texter.close();
+      if (this.tool !== 'text') {
+        this.setTool(null);
+        this.tool = 'text';
+        this.refresh();
+      }
+      GL.texter.edit(object, part, copy);
+    },
+
+    // "Center" (`append_menu_item_center`): what is selected, as one, to the
+    // middle of the plate shown (`PartPlate::get_center_origin`).
+    centreRow(items, box) {
+      const plate = this.stage.scene.plate(this.host.project().plate);
+      const middle = plate && plate.box ? [(plate.box[0] + plate.box[2]) / 2, (plate.box[1] + plate.box[3]) / 2] : null;
+      const centre = box ? M.centre(box) : null;
+      const by = middle && centre ? [middle[0] - centre[0], middle[1] - centre[1], 0] : [0, 0, 0];
+      return [t('Center'), () => this.place('Move Object', items.map((item) => ({ ...item, matrix: M.multiply(M.translation(...by), item.matrix) }))), {
+        disabled: Math.hypot(...by) < 1e-6, why: t('It is in the middle of the plate already'),
+      }];
+    },
+
+    // "Override paint" of modifiers alone, where there are filaments to
+    // paint with (`append_menu_item_override_paint`). One whose filament
+    // went back to "default" can still have it turned off.
+    overridePaint(object, items) {
+      if (this.filamentCount() < 2 || !items.every(({ part }) => part.kind === 'modifier')) return null;
+      const on = items.every(({ part }) => part.override_paint);
+      return [t('Override paint'), () => this.commit({ op: 'override_paint', object, parts: items.map((item) => item.id), value: !on }), {
+        checked: on,
+        disabled: !items.every(({ part }) => part.names_filament || part.override_paint),
+        why: t('The modifier needs a filament of its own first'),
+        title: t('Inside this modifier its filament replaces painted colour.'),
+      }];
+    },
+
     // The menu of the parts selected (GUI_Factories.cpp
     // `create_bbl_part_menu`, the one the object list shows, and
     // `part_menu`). What the model cannot do yet is left out (UI_PARITY.md,
@@ -1179,12 +1227,6 @@
       const box = this.partBox();
       const kinds = new Set(items.map((item) => item.part.kind));
       const project = this.host.project();
-      const shift = (by) => () => this.place('Move Object', items.map((item) => ({ ...item, matrix: M.multiply(M.translation(...by), item.matrix) })));
-      // The middle of the plate shown (`PartPlate::get_center_origin`).
-      const plate = this.stage.scene.plate(project.plate);
-      const middle = plate && plate.box ? [(plate.box[0] + plate.box[2]) / 2, (plate.box[1] + plate.box[3]) / 2] : null;
-      const centre = box ? M.centre(box) : null;
-      const centred = !middle || !centre || (Math.abs(centre[0] - middle[0]) < 1e-6 && Math.abs(centre[1] - middle[1]) < 1e-6);
       const part = this.splitPart();
       // "Change type": the reference asks in a dialog ("Choose part type");
       // here the same choices are a sub-menu.
@@ -1204,7 +1246,7 @@
           one && only.trace && [`${t('Edit image trace')}...`, () => window.ImageTrace.edit(object, ids[0], copy), { title: t('Change the colours, threshold, smoothing or size of the traced image.') }],
         ],
         [
-          one && [t('Change type'), null, { items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: only.kind === kind }]) }],
+          [t('Change type'), null, { items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: kinds.size === 1 && kinds.has(kind) }]) }],
           // `append_menu_item_precise_seam_type`, for such parts alone.
           kinds.size === 1 && kinds.has('precise_seam') && [t('Precise Seam Type'), null, {
             title: t('Choose precise seam subtype'),
@@ -1217,11 +1259,18 @@
             why: t('Takes some of the printed parts out of an object that was not cut, never all of them'),
             title: one ? t('Move this part into a new object, keeping its position in space') : t('Move the selected parts into a new assembly, keeping their position in space'),
           }],
+          // `append_menu_item_merge_some_parts_to_single_part`.
+          !one && [t('Merge into Single Part'), () => this.commit({ op: 'part_merge', object, parts: ids }, { part: true }), {
+            disabled: kinds.size > 1 || data.objects[items[0].object].cut,
+            why: t('Merges parts of one type, of an object that was not cut'),
+            title: t('Merge the selected parts into one part'),
+          }],
         ],
         [
           // "Change Filament", for parts and modifiers, when there is more
           // than one filament (`append_menu_item_change_filament`).
           [...kinds].every((kind) => kind === 'part' || kind === 'modifier') && this.filamentMenu(one, own === null ? 0 : own, (filament) => this.commit({ op: 'part_filament', object, parts: ids, filament })),
+          this.overridePaint(object, items),
           menuSub(t('Print settings'), [[
             one && [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { title: t('Edit print parameters for a single object') }],
             ...window.SupportGroups.menuItem(object, items, sets),
@@ -1230,7 +1279,7 @@
         ],
         [
           menuSub(t('Position'), [[
-            [t('Center'), shift(centre && middle ? [middle[0] - centre[0], middle[1] - centre[1], 0] : [0, 0, 0]), { disabled: centred, why: t('It is in the middle of the plate already') }],
+            this.centreRow(items, box),
             [t('Drop'), () => this.dropDown({ copies: items }), { disabled: !this.canDrop({ box }), why: t('It stands on the plate already') }],
           ]]),
           this.mirrorMenu((axis) => () => this.commit({ op: 'part_mirror', copy: copy.id, parts: ids, axis })),

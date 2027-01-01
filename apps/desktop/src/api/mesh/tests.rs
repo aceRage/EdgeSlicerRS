@@ -224,6 +224,34 @@ fn a_part_with_a_hole_is_repaired_by_remeshing_as_one_step() {
 
     let undone = ask(&session, "undo", json!({}));
     assert_eq!(undone["scene"]["objects"][0]["errors"]["open_edges"], 5);
+
+    // Of several objects, all in one step.
+    let copy = undone["scene"]["placings"][0]["id"].clone();
+    let two = ask(
+        &session,
+        "scene_edit",
+        json!({ "op": "clone", "copies": [copy] }),
+    );
+    let ids: Vec<Value> = (two["scene"]["objects"].as_array().unwrap().iter())
+        .map(|object| object["id"].clone())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let info = ask(&session, "mesh_repair_info", json!({ "objects": ids }));
+    assert_eq!(info["parts"], 2);
+    let answer = ask(
+        &session,
+        "mesh_repair",
+        json!({ "objects": ids, "options": { "voxel_size": 0.5 } }),
+    );
+    let note = answer["note"].as_str().unwrap();
+    assert!(note.starts_with("Repaired 2 part(s)"), "{note}");
+    for object in answer["scene"]["objects"].as_array().unwrap() {
+        assert_eq!(object["errors"], Value::Null);
+    }
+    let undone = ask(&session, "undo", json!({}));
+    for object in undone["scene"]["objects"].as_array().unwrap() {
+        assert_eq!(object["errors"]["open_edges"], 5);
+    }
 }
 
 fn binary_stl(mesh: &edge_engine::Mesh) -> Vec<u8> {

@@ -73,7 +73,7 @@
     },
 
     // "Repair/Remesh" (`append_menu_item_fix_through_netfabb`), for an
-    // object (every printed part of it) or the parts selected.
+    // object or several (every printed part of them) or the parts selected.
     repairItem(object, parts) {
       return [t('Repair/Remesh'), () => this.repair(object, parts), { title: t('Rebuild the selected parts as watertight meshes (detail below ~0.1mm may be lost)'), disabled: !object || this.repairing }];
     },
@@ -423,12 +423,13 @@
     },
 
     // `repair_by_remesh`: the dialog, then the parts rebuilt as one step.
-    async repair(objectId, parts) {
+    async repair(object, parts) {
       if (!this.init() || this.repairing) return;
       const project = this.host.project();
+      const which = Array.isArray(object) ? { objects: object } : { object, parts };
       let info;
       try {
-        info = await this.host.call('mesh_repair_info', { project: project.id, object: objectId, parts });
+        info = await this.host.call('mesh_repair_info', { project: project.id, ...which });
       } catch (error) {
         this.host.say(error.message, true);
         return;
@@ -451,7 +452,7 @@
       this.host.say(`${t('Repair by remeshing')}…`, false);
       report();
       try {
-        const answer = await this.host.call('mesh_repair', { project: project.id, object: objectId, parts, options });
+        const answer = await this.host.call('mesh_repair', { project: project.id, ...which, options });
         done.running = false;
         this.editor.take(answer);
       } catch (error) {
