@@ -125,13 +125,17 @@
         node.setAttribute('aria-expanded', String(Boolean(own)));
         if (own) chosen = { spot, title };
       });
-      this.details(chosen, wanted, width, height);
+      this.details(chosen, wanted);
     }
 
-    details(chosen, wanted, width, height) {
+    // What the marker chosen stands for, beside it on the stage: the canvas
+    // runs on under what stands at the sides, the card does not.
+    details(chosen, wanted) {
       this.card.hidden = !chosen;
       if (!chosen) return;
-      const { marker, part, sum, x, y } = chosen.spot;
+      const { marker, part, sum, y } = chosen.spot;
+      const x = this.stage.canvas.offsetLeft + chosen.spot.x;
+      const { clientWidth: width, clientHeight: height } = this.card.parentNode;
       const digits = (value, count) => value.toFixed(count);
       const xyz = (values, count, unit) => `X: ${digits(values[0], count)}, Y: ${digits(values[1], count)}, Z: ${digits(values[2], count)} ${unit}`;
       const row = (name, value) => [el('dt', { textContent: name }), el('dd', { textContent: value })];

@@ -193,7 +193,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 
 #ears-panel .paint-foot { flex-wrap: wrap; }
 #ears-panel .paint-foot button { white-space: nowrap; }
-.ears-box { padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
+.ears-box { position: absolute; z-index: var(--z-raised); padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
 
 /* ---- "Measure" and "Assemble" (measure.js), "Edit" (shaping.js),
    "Sculpt" (sculpting.js) ---- */
@@ -214,7 +214,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 #measure-panel h4, #shape-panel h4 { margin: 0; font-size: var(--size-label); }
 #measure-panel .paint-foot { flex-wrap: wrap; justify-content: flex-start; }
 #measure-panel .paint-foot button { white-space: nowrap; }
-.measure-label { transform: translate(-50%, -150%); padding: 1px 6px; font: var(--size-small) var(--font-mono); white-space: nowrap; pointer-events: none; }
+.measure-label { position: absolute; z-index: var(--z-raised); transform: translate(-50%, -150%); padding: 1px 6px; font: var(--size-small) var(--font-mono); white-space: nowrap; pointer-events: none; }
 .edit-check.dim { opacity: .5; }
 .measure-copied { position: fixed; left: -999px; }
 

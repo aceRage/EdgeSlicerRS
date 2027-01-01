@@ -1314,7 +1314,7 @@
         // The right button on a plate opens the plate's menu; beside them,
         // and on the bed of an empty project, what can be added.
         if (!hit) this.select([]);
-        GL.edit.plateMenu(event.clientX, event.clientY, hit && hit.plate ? hit.plate.id : null);
+        GL.edit.plateMenu(event.clientX, event.clientY, hit && hit.plate ? hit.plate.id : null, true);
       } else if (!event.shiftKey) {
         this.select([]);
       }

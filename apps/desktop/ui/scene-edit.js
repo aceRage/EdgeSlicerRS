@@ -1434,11 +1434,11 @@
     },
 
     // The menu of a plate (GUI_Factories.cpp `create_plate_menu`): see
-    // plates.js.
-    plateMenu(x, y, plate) {
+    // plates.js. `over`: opened on the 3D view, not on a list.
+    plateMenu(x, y, plate, over = false) {
       if (!GL.plateTools) return;
-      if (plate === null) GL.plateTools.defaultMenu(x, y);
-      else GL.plateTools.menu(x, y, plate);
+      if (plate === null) GL.plateTools.defaultMenu(x, y, over);
+      else GL.plateTools.menu(x, y, plate, over);
     },
 
     key(event) {
