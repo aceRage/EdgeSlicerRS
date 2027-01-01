@@ -75,6 +75,7 @@ pub struct Ready {
 /// One solid, or the shells of a surface model.
 pub struct Shape {
     pub id: u64,
+    pub units: Units,
     pub kind: Kind,
     pub points: Vec<P3>,
     pub edges: Vec<Edge>,
@@ -282,7 +283,7 @@ impl<'a> Reader<'a> {
     }
 
     /// How many metres (or radians) a unit is.
-    fn in_si(&self, id: u64, depth: usize) -> Read<f64> {
+    pub fn in_si(&self, id: u64, depth: usize) -> Read<f64> {
         let unit = self.get(id)?;
         if depth > DEEPEST {
             return Err(self.wrong(id, "a unit that is made of itself"));
@@ -784,6 +785,7 @@ impl<'a> Reader<'a> {
             units,
             shape: Shape {
                 id,
+                units,
                 kind: Kind::Solid,
                 points: vec![],
                 edges: vec![],

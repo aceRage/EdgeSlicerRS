@@ -523,6 +523,13 @@ impl Surface {
                     step[1 - axis] = if other > 0.0 { -along / other } else { 0.0 };
                 }
             }
+            // By a pole a step may be any number of turns long; the whole
+            // ones lead nowhere but lose the place its digits.
+            for (step, period) in step.iter_mut().zip(periods) {
+                if let Some(period) = period {
+                    *step %= period;
+                }
+            }
             let mut better = false;
             for _ in 0..16 {
                 let mut next = add([place[0], place[1], 0.0], [step[0], step[1], 0.0]);
