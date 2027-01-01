@@ -692,7 +692,7 @@ fn a_part_from_a_step_file_is_exported_exact_until_it_is_scaled() {
     );
     assert_eq!(
         answer["warnings"],
-        json!(["part: exported from its mesh (it was mirrored, scaled or skewed)"])
+        json!(["round.step: exported from its mesh (it was mirrored, scaled or skewed)"])
     );
 }
 
