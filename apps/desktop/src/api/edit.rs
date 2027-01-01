@@ -1530,6 +1530,21 @@ impl Session {
                 outcome.made = vec![made];
                 outcome.name = "Assemble".into();
             }
+            // "Auto-Fit Assembly" (Plater.cpp `ultra_auto_assemble`).
+            "auto_fit" => {
+                let done = model.auto_fit(bed, &ids(args, "copies")?).map_err(failed)?;
+                outcome.name = "Auto-Fit Assembly".into();
+                outcome.unchanged = done.made.is_none();
+                outcome.made = done.made.into_iter().collect();
+                let mut note = super::i18n::tr("Auto-Fit: %1% attachment(s) merged into \"%2%\"")
+                    .replace("%1%", &done.fitted.to_string())
+                    .replace("%2%", &done.onto);
+                if done.skipped > 0 {
+                    note += &super::i18n::tr(", %1% skipped (no matching feature)")
+                        .replace("%1%", &done.skipped.to_string());
+                }
+                outcome.note = Some(note);
+            }
             // "Convert from inches", "Restore to inches" and the same for
             // meters, of objects or of parts of one (Plater.cpp
             // `convert_unit`).

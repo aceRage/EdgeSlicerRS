@@ -5,6 +5,7 @@
 //! of the moves of Gizmos/GLGizmoMeasure.cpp and GLGizmoAssembly.cpp and of
 //! UltraFitGeometry.hpp.
 
+pub mod auto_fit;
 mod between;
 mod feature;
 pub mod fit;

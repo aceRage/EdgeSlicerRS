@@ -4140,3 +4140,37 @@ fn a_turn_and_a_size_are_applied() {
     let undone = ask(&session, "undo", json!({}));
     assert_eq!(part_list(&undone["scene"])[1]["id"], part);
 }
+
+/// "Auto-Fit Assembly": a lid put on a box, and undone.
+#[test]
+fn objects_are_put_together_by_what_fits() {
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str, size: [f32; 3]| boxes(&dir.path().join(name), &[([0.0; 3], size)]);
+    open(&session, &path("box.stl", [30.0, 20.0, 40.0]));
+    edit(
+        &session,
+        json!({ "op": "add", "path": path("lid.stl", [20.0, 30.0, 2.0]) }),
+    );
+    let scene = ask(&session, "scene", json!({}));
+    let copies: Vec<Value> = (scene["placings"].as_array().unwrap().iter())
+        .map(|placing| placing["id"].clone())
+        .collect();
+    let answer = edit(&session, json!({ "op": "auto_fit", "copies": copies }));
+    assert_eq!(answer["done"], "Auto-Fit Assembly");
+    let note = answer["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("Auto-Fit: 1 attachment(s) merged into \"box"),
+        "{note}"
+    );
+    let scene = &answer["scene"];
+    assert_eq!(scene["placings"].as_array().unwrap().len(), 1);
+    assert_eq!(part_list(scene).len(), 2);
+    let undone = ask(&session, "undo", json!({}));
+    assert_eq!(undone["scene"]["placings"].as_array().unwrap().len(), 2);
+    refused(
+        &session,
+        "scene_edit",
+        json!({ "op": "auto_fit", "copies": [copies[0]] }),
+    );
+}

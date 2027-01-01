@@ -53,7 +53,7 @@ OBJECT = ["Rename", "Clone", "Fill bed with copies", "Change Filament", "Print s
 WANTED = {
     "object": OBJECT,
     "copies of one object": [row for row in ["Assemble", *OBJECT[:3], "Set as individual objects", *OBJECT[3:]] if row != "Mirror"],
-    "several objects": ["Assemble", "Clone", "Set Filament for selected items", "Print settings", "Printable", "Position", "Shape", "Visibility", "File", "Delete"],
+    "several objects": ["Assemble", "Auto-Fit Assembly", "Clone", "Set Filament for selected items", "Print settings", "Printable", "Position", "Shape", "Visibility", "File", "Delete"],
     "part": ["Change type", "Separate", "Change Filament", "Print settings", "Position", "Mirror", "Split", "Shape", "Visibility", "File", "Delete"],
     "modifier": ["Change type", "Change Filament", "Override paint", "Print settings", "Position", "Mirror", "Split", "Shape", "Visibility", "File", "Delete"],
     "several parts": ["Change type", "Assemble Separately", "Merge into Single Part", "Set Filament for selected items", "Support group", "Position", "Mirror", "Shape", "Visibility", "Reload from disk", "Delete"],

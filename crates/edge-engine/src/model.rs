@@ -138,6 +138,10 @@ mod mesh_ops;
 #[path = "merged.rs"]
 mod merged;
 
+#[path = "auto_fitted.rs"]
+mod auto_fitted;
+pub use auto_fitted::AutoFitted;
+
 #[path = "applied.rs"]
 mod applied;
 pub use applied::Applied;

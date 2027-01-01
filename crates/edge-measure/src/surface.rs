@@ -48,20 +48,20 @@ const MOST_IN_PATCH: usize = 200_000;
 
 /// A mesh made ready to be picked on.
 pub struct Surface {
-    vertices: Vec<Vec3>,
-    triangles: Vec<[u32; 3]>,
-    normals: Vec<Vec3>,
-    next: Vec<[Option<u32>; 3]>,
+    pub(crate) vertices: Vec<Vec3>,
+    pub(crate) triangles: Vec<[u32; 3]>,
+    pub(crate) normals: Vec<Vec3>,
+    pub(crate) next: Vec<[Option<u32>; 3]>,
     /// The flat face each triangle is of.
     face_of: Vec<u32>,
-    faces: Vec<Arc<[u32]>>,
+    pub(crate) faces: Vec<Arc<[u32]>>,
     /// What is round the faces looked at so far.
     known: Mutex<HashMap<u32, Arc<Around>>>,
 }
 
 /// The edges and circles round a flat face, and the face.
-struct Around {
-    features: Vec<Feature>,
+pub(crate) struct Around {
+    pub(crate) features: Vec<Feature>,
     face: Face,
 }
 
@@ -117,7 +117,7 @@ impl Surface {
         }
     }
 
-    fn corners(&self, triangle: u32) -> [Vec3; 3] {
+    pub(crate) fn corners(&self, triangle: u32) -> [Vec3; 3] {
         self.triangles[triangle as usize].map(|v| self.vertices[v as usize])
     }
 
@@ -235,7 +235,7 @@ impl Surface {
 
     /// The edges and circles round a flat face, and the face itself
     /// (`extract_features`).
-    fn around(&self, id: u32) -> Arc<Around> {
+    pub(crate) fn around(&self, id: u32) -> Arc<Around> {
         let known = || self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(around) = known().get(&id) {
             return around.clone();
