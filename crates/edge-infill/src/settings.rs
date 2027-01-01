@@ -1854,6 +1854,25 @@ impl InfillSettings {
         self.line(Feature::SparseInfill, height)
     }
 
+    /// A line of the band behind light walls, laid as the inner walls are
+    /// (Fill.cpp `split_light_wall_bands`).
+    pub fn band_flow(&self, height: f64, first_layer: bool) -> Result<Flow, FlowError> {
+        self.laid_over(
+            &self.widths_of(Feature::InnerWall),
+            Feature::InnerWall,
+            height,
+            first_layer,
+        )
+    }
+
+    /// The smallest nozzle and the seam gap, which the loops of a band go by.
+    pub fn band_loops(&self) -> NarrowFill {
+        NarrowFill {
+            nozzle: self.smallest_nozzle,
+            seam_gap: self.seam_gap,
+        }
+    }
+
     /// The same for a line of `laid`: each band of a locked zigzag keeps its
     /// own width (Fill.cpp `group_fills`, `skin_flow_params`).
     pub fn sparse_flow_as(&self, laid: Flow, height: f64) -> Result<Flow, FlowError> {

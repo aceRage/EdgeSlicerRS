@@ -230,6 +230,9 @@ impl Pieces {
                     let mut areas: BTreeMap<(u32, usize), usize> = BTreeMap::new();
                     // Whether all of a piece is sparse infill.
                     let mut sparse: BTreeSet<usize> = BTreeSet::new();
+                    // The bands behind light walls, which hide what is
+                    // flushed and take none of it.
+                    let mut bands: BTreeSet<usize> = BTreeSet::new();
                     for (line, path) in fills_by[slot][layer].iter().enumerate() {
                         let Some(at) = path.points.first() else {
                             continue;
@@ -256,6 +259,9 @@ impl Pieces {
                         if path.role != Role::SparseInfill {
                             sparse.remove(&place);
                         }
+                        if path.is_band() {
+                            bands.insert(place);
+                        }
                         pieces[place].paths.push(line);
                         pieces[place].volume += path.volume_mm3();
                     }
@@ -263,6 +269,7 @@ impl Pieces {
                         let takes = takes[piece.copy];
                         piece.may = !soluble(piece.filament)
                             && !thinner(slot, layer)
+                            && !bands.contains(&at)
                             && (takes.all || (takes.infill && sparse.contains(&at)));
                         if piece.may {
                             let loops = (piece.island.and_then(|own| walls.islands.get(own)))

@@ -720,6 +720,8 @@ pub(crate) fn part_out(
                         // As a loop there is.
                         Some(_) if into[at] != features.wall => turns.at(into[at], home, index),
                         Some(depth) => turns.at_wall(into[at], home, index, depth),
+                        // The band behind light walls goes by the whole pattern.
+                        None if path.is_band() => turns.at(into[at], home, index),
                         None => turns.at_wall(into[at], home, index, innermost),
                     },
                 };
@@ -954,6 +956,9 @@ fn filaments_of(
         .map(|(at, path)| {
             if at >= rest {
                 return ironing[at - rest];
+            }
+            if path.is_band() {
+                return features.wall;
             }
             if path.role != Role::GapFill || at < of_walls {
                 return features.line(path.role);

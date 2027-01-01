@@ -64,18 +64,6 @@ const NOT: &[(&str, &str)] = &[
         "Not followed: post-processing scripts are not run: the file is as it was before them.",
     ),
     (
-        "flush_light_wall_protection",
-        "Not followed yet: no band is printed behind light walls.",
-    ),
-    (
-        "flush_light_wall_depth",
-        "Not followed yet: no band is printed behind light walls.",
-    ),
-    (
-        "flush_light_wall_brightness",
-        "Not followed yet: no band is printed behind light walls.",
-    ),
-    (
         "toolchange_prime_in_model",
         "Not followed yet: without a prime tower, tools are not primed in the model.",
     ),
@@ -369,6 +357,7 @@ const FOLLOWED: &str = "\
     top_surface_filament bottom_surface_filament ironing_filament brim_filament_id \
     wipe_tower_filament ooze_prevention standby_temperature_delta preheat_time \
     preheat_steps delta_temperature flush_into_infill flush_into_objects \
+    flush_light_wall_protection flush_light_wall_depth flush_light_wall_brightness \
     flush_into_support interlocking_beam toolchange_ordering toolchange_cyclic_order \
     toolchange_cyclic_first_layer interface_shells \
     enable_order_independent_overlap_carving paint_depth_mode paint_depth_walls \

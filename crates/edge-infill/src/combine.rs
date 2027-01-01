@@ -2,6 +2,8 @@
 //! together (`infill_combination`; PrintObject.cpp `combine_infill`); the
 //! solid fill inside a part that is solid throughout, likewise.
 
+use std::borrow::Cow;
+
 use edge_clip::{ClipError, Join};
 use edge_geom::{Coord, ExPolygon};
 
@@ -81,6 +83,8 @@ impl Endings<'_> {
 /// a shared piece of no more than `least_area` (units squared) is not
 /// worth it and stays as it was. Fill made denser below a top
 /// (`reinforced`, by layer; [`crate::reinforced`]) stays on its own layer.
+/// `bands`, by layer, are the bands behind light walls
+/// ([`crate::band`]): laid on every layer, up to their edge.
 /// An object that ends among a group's layers has those under its last for
 /// a group (`endings`).
 pub fn combine_infill(
@@ -90,6 +94,7 @@ pub fn combine_infill(
     plan: &[usize],
     endings: Option<Endings<'_>>,
     reinforced: &[Vec<ExPolygon>],
+    bands: &[Vec<ExPolygon>],
     (clearance, least_area): (Coord, f64),
 ) -> Result<Vec<Option<Combined>>, ClipError> {
     // That fill of a group: of what ends with it only, for one that
@@ -134,6 +139,11 @@ pub fn combine_infill(
             let own = edge_clip::offset(&edge_clip::union_ex(&own)?, clearance, Join::MITER)?;
             shared = edge_clip::difference(&shared, &own)?;
         }
+        for band in group.clone().filter_map(|index| bands.get(index)) {
+            if !band.is_empty() && !shared.is_empty() {
+                shared = edge_clip::difference(&shared, band)?;
+            }
+        }
         if least_area > 0.0 {
             let units_per_mm2 = edge_geom::UNITS_PER_MM * edge_geom::UNITS_PER_MM;
             shared.retain(|area| area.area_mm2() * units_per_mm2 > least_area);
@@ -143,7 +153,12 @@ pub fn combine_infill(
         }
         let cleared = edge_clip::offset(&shared, clearance, Join::MITER)?;
         for index in group.clone() {
-            let rest = edge_clip::difference(&of_kind(&layers[index], ending), &cleared)?;
+            // The clearance would reach into a band.
+            let clear = match bands.get(index).filter(|band| !band.is_empty()) {
+                Some(band) => Cow::Owned(edge_clip::difference(&cleared, band)?),
+                None => Cow::Borrowed(&cleared),
+            };
+            let rest = edge_clip::difference(&of_kind(&layers[index], ending), &clear)?;
             let layer = &mut layers[index];
             layer.retain(|surface| !taken(surface, ending));
             layer.extend(rest.into_iter().map(|area| Surface::new(kind, area)));
@@ -203,6 +218,7 @@ mod tests {
             &[0, 0, 2],
             None,
             &[],
+            &[],
             (clearance, 0.0),
         )
         .unwrap();
@@ -236,6 +252,7 @@ mod tests {
             &[0, 0, 2],
             None,
             &masks,
+            &[],
             (clearance, 0.0),
         )
         .unwrap();
@@ -251,6 +268,7 @@ mod tests {
             &heights,
             &[0, 0, 2],
             None,
+            &[],
             &[],
             (clearance, 1e15),
         )
@@ -299,6 +317,7 @@ mod tests {
             &heights,
             &plan,
             Some(endings),
+            &[],
             &[],
             (0, 0.0),
         )

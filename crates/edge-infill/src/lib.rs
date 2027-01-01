@@ -11,6 +11,7 @@
 
 mod air;
 mod anchored;
+pub mod band;
 mod bounce;
 mod bridges;
 mod combine;

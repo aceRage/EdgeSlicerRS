@@ -59,6 +59,7 @@ pub mod lay_on_face;
 mod layer_codes;
 mod layer_heights;
 mod layering;
+mod light_walls;
 mod load;
 pub mod mass;
 mod missing_filaments;

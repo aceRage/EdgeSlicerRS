@@ -5839,16 +5839,96 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 })
             },
         )?;
+        // The ground of the solid band behind light walls, on a plate whose
+        // changes purge into the sparse fill (`crate::light_walls`).
+        let light_depths: Vec<f64> = {
+            let protects = sequence.is_none()
+                && crate::layering::has_tower(plate_settings)?
+                && crate::light_walls::flushes(plate_settings, plate, on_plate.used.len())?;
+            let colours = crate::light_walls::Colours::of(plate_settings, &mixed);
+            (keys.iter().zip(&stages))
+                .map(|(key, stage)| {
+                    let set =
+                        (regions.own(*key)).map_or(plate_settings, |region| &*region.settings);
+                    if !protects {
+                        return Ok(0.0);
+                    }
+                    crate::light_walls::depth(
+                        set,
+                        &regions.laid(*key),
+                        stage.walls.wall_loops,
+                        stage.infill.sparse_infill_density_percent,
+                        &colours,
+                    )
+                })
+                .collect::<Result<_, _>>()?
+        };
+        let band_on_bed = |index: usize| index == 0 && raft.is_none();
+        let light_grounds =
+            crate::light_walls::grounds(&light_depths, &walls_by, &|slot, index| {
+                let height = heights.height_of(index);
+                let params = (stages[slot].infill).params(height, band_on_bed(index))?;
+                Ok(params.sparse.scaled_width())
+            })?;
+        // Takes a region's band out of sparse fill of it laid `height` high.
+        let cut_band = |slot: usize,
+                        index: usize,
+                        (height, on_bed): (f64, bool),
+                        surfaces: &mut Vec<edge_infill::Surface>|
+         -> Result<Vec<ExPolygon>, Failure> {
+            let Some(ground) = light_grounds.get(slot).map(|layers| &layers[index]) else {
+                return Ok(Vec::new());
+            };
+            if ground.is_empty() {
+                return Ok(Vec::new());
+            }
+            let sparse = stages[slot].infill.params(height, on_bed)?.sparse;
+            let wall = (stages[slot].infill).band_flow(heights.height_of(index), on_bed)?;
+            let reach = 0.5 * (wall.spacing + sparse.spacing);
+            let overlap = reach * stages[slot].walls.infill_wall_overlap_percent / 100.0;
+            let (width, overlap) = (sparse.scaled_width(), edge_geom::scaled(overlap));
+            Ok(edge_infill::band::split(surfaces, ground, width, overlap)?)
+        };
+        // Its lines, in the walls' width and as high as the fill it is cut
+        // from.
+        let band_lines = |slot: usize,
+                          index: usize,
+                          (height, on_bed): (f64, bool),
+                          band: &[ExPolygon]|
+         -> Result<Vec<ExtrusionPath>, Failure> {
+            if band.is_empty() {
+                return Ok(Vec::new());
+            }
+            let own = &stages[slot].infill;
+            Ok(edge_infill::band::lines(
+                band,
+                &walls_by[slot][index].infill_no_overlap,
+                &own.band_flow(height, on_bed)?,
+                &own.band_loops(),
+                &|point| place(Some(point)).origin,
+            )?)
+        };
         let sparse_lines = |index: usize| -> Result<Vec<Vec<Point2>>, Failure> {
             let mut lines = Vec::new();
             let height = heights.height_of(index);
             let kind = edge_infill::SurfaceKind::Sparse;
-            let sparse_of = |slot: usize| -> Vec<edge_infill::Surface> {
-                (anchored_by[slot][index].iter())
-                    .filter(|surface| surface.kind == kind)
-                    .cloned()
-                    .collect()
-            };
+            // A bridge ends on the band behind light walls as well as on the
+            // fill it is cut from.
+            let mut sparse_by: Vec<Vec<edge_infill::Surface>> = (anchored_by.iter())
+                .map(|layers| {
+                    (layers[index].iter())
+                        .filter(|surface| surface.kind == kind)
+                        .cloned()
+                        .collect()
+                })
+                .collect();
+            let laid = (height, band_on_bed(index));
+            for (slot, sparse) in sparse_by.iter_mut().enumerate() {
+                let band = cut_band(slot, index, laid, sparse)?;
+                let own = band_lines(slot, index, laid, &band)?;
+                lines.extend(own.into_iter().map(|path| path.points));
+            }
+            let sparse_of = |slot: usize| sparse_by[slot].clone();
             let settings_of = |slot: usize| {
                 (regions.own(keys[slot])).map_or(plate_settings, |region| &*region.settings)
             };
@@ -5956,12 +6036,31 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                             on_bed: raft.is_none(),
                         }),
                         denser,
+                        match own.combines_solid {
+                            Some(_) => &[],
+                            None => light_grounds.get(slot).map_or(&[], Vec::as_slice),
+                        },
                         own.combination_clearance(layer_height)?,
                     )?
                 }
                 None => vec![None; surfaces.len()],
             });
         }
+        // The bands behind light walls, out of what is laid on its own layer.
+        let bands_by: Vec<Vec<Vec<ExPolygon>>> = if light_grounds.is_empty() {
+            Vec::new()
+        } else {
+            (bridged_by.par_iter_mut().enumerate())
+                .map(|(slot, layers)| {
+                    (layers.par_iter_mut().enumerate())
+                        .map(|(index, surfaces)| {
+                            let laid = (heights.height_of(index), band_on_bed(index));
+                            cut_band(slot, index, laid, surfaces)
+                        })
+                        .collect::<Result<_, _>>()
+                })
+                .collect::<Result<_, _>>()?
+        };
         classify_time += classifying.elapsed();
         // Every filament's layers side by side, as the walls are.
         //
@@ -6055,7 +6154,11 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                             // is one with the sparse fill beside it.
                             let all = (stages[filament].infill.locked.as_ref())
                                 .is_some_and(|locked| locked.all);
-                            let (sparse, solid): (Vec<_>, Vec<_>) = (fill.surfaces.iter().cloned())
+                            let laid = (fill.height, fill.on_bed);
+                            let mut surfaces = fill.surfaces.clone();
+                            let band = cut_band(filament, index, laid, &mut surfaces)
+                                .map_err(|e| e.to_string())?;
+                            let (sparse, solid): (Vec<_>, Vec<_>) = (surfaces.into_iter())
                                 .partition(|surface| {
                                     all || surface.kind == edge_infill::SurfaceKind::Sparse
                                 });
@@ -6086,6 +6189,9 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                                 }
                             }
                             edge_infill::append_parts(&mut paths, own);
+                            let band = band_lines(filament, index, laid, &band)
+                                .map_err(|e| e.to_string())?;
+                            edge_infill::append_parts(&mut paths, band);
                         }
                         return Ok(paths);
                     }
@@ -6307,6 +6413,11 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                     .map_or_else(|| vec![filament], |(alike, _)| alike.clone())
             };
             edge_infill::append_parts(&mut paths, combined(&alike)?);
+            if let Some(band) = bands_by.get(filament).map(|layers| &layers[index]) {
+                let laid = (own_height, band_on_bed(index));
+                let band = band_lines(filament, index, laid, band).map_err(|e| e.to_string())?;
+                edge_infill::append_parts(&mut paths, band);
+            }
             Ok(paths)
         };
         let mut filled: Vec<Vec<ExtrusionPath>> = (0..bridged_by.len() * count)

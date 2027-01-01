@@ -70,13 +70,6 @@ const SILENT: &[Silent] = &[
     // before may still ask for it.
     silent("min_layer_time_pause", Is("0")),
     // Flushing.
-    // LightWallProtection.cpp: a solid band behind light walls, which
-    // nothing is flushed into.
-    Silent {
-        with: Some(("flush_into_infill", Is("0"))),
-        covers: &["flush_light_wall_depth", "flush_light_wall_brightness"],
-        ..silent("flush_light_wall_protection", Is("0"))
-    },
     // PrimeIntoModel.cpp: with the prime tower off, each tool primes in the
     // infill of its layer.
     Silent {

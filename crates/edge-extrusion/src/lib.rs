@@ -417,12 +417,17 @@ impl ExtrusionPath {
     /// `extrude_infill`). A line laid in turn for its look alone, as a
     /// monotonic one is, has only the other.
     pub const HANGING: u32 = 1 << 28;
+    /// Set on the part number of the solid band behind light walls
+    /// (ExtrusionEntityCollection.hpp `light_wall_band`): laid in the walls'
+    /// filament, and never with what is flushed.
+    pub const BAND: u32 = 1 << 26;
     /// The part number of a further piece of the loop of a tower's brim
     /// before it, where a gap cuts the loop ([`Self::TOWER_BRIM`]): the
     /// gap is crossed as one in the wall is.
     pub const TOWER_BRIM_ON: u32 = 7;
     /// All that may be set on a part number.
-    pub const PART_FLAGS: u32 = Self::LOOPED | Self::KEPT_WAY | Self::WAVES | Self::HANGING;
+    pub const PART_FLAGS: u32 =
+        Self::LOOPED | Self::KEPT_WAY | Self::WAVES | Self::HANGING | Self::BAND;
     /// Set on the part number of a support line that goes once round and is
     /// begun wherever the nozzle is nearest, short of its end by the seam gap
     /// (the reference's `ExtrusionLoop`). By itself once the line's filament
@@ -433,6 +438,11 @@ impl ExtrusionPath {
     /// ([`Self::LOOPED`]).
     pub fn looped(&self) -> bool {
         self.part >= Self::LOOPED
+    }
+
+    /// Whether the path is of the band behind light walls ([`Self::BAND`]).
+    pub fn is_band(&self) -> bool {
+        self.looped() && self.part & Self::BAND != 0
     }
 
     /// Whether the path is of a numbered area.
