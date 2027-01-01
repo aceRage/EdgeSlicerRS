@@ -89,7 +89,7 @@
     // plate's lock and name (`plate_menu`), then what its icons beside
     // the plate do and "Duplicate Current Plate", there being no Edit
     // menu here to hold it.
-    async menu(x, y, id) {
+    async menu(x, y, id, over = false) {
       const plate = this.listed(id);
       if (!plate || !this.edit()) return;
       await window.CustomModels.refresh();
@@ -98,7 +98,7 @@
       const count = project.plates.length;
       const empty = { disabled: !on.length, why: t('Nothing stands on this plate') };
       this.host.menu(x, y, menuGroups(
-        [[t('Add'), null, { items: this.adding(id) }]],
+        [[t('Add'), null, { items: this.adding(id, over ? [x, y] : []) }]],
         [
           t('Objects'),
           [t('Select All'), () => this.host.stage.select(on), { ...empty, title: t('select all objects on current plate') }],
@@ -123,8 +123,9 @@
     },
 
     // The ways to add an object, on the plate `id` or where there is room
-    // (`create_plate_menu`, `create_default_menu`).
-    adding(id) {
+    // (`create_plate_menu`, `create_default_menu`); a drawing, where the
+    // menu was opened over the 3D view (`at`, a place of the page).
+    adding(id, at = []) {
       const edit = this.edit();
       const plate = id === null ? {} : { plate: id };
       const disabled = !edit.hasPrinter();
@@ -135,7 +136,7 @@
       };
       return [
         [t('Add Models'), () => edit.add(), { disabled, why }],
-        [t('Add Primitive'), null, { items: window.Shapes.items(shape, disabled).concat([null, ...edit.drawings('part', null)]) }],
+        [t('Add Primitive'), null, { items: window.Shapes.items(shape, disabled).concat([null, ...edit.drawings('part', null, ...at)]) }],
         [t('Add Handy models'), null, { items: window.Shapes.handy(handy, disabled) }],
         [t('Add Custom Models'), null, { items: window.CustomModels.items((path) => edit.addFiles([path], 'keep', { shipped: true, ...plate }), edit.wholeObjects(), disabled) }],
         [`${t('Image to object')}...`, () => window.ImageObject.add(id), { disabled, why, title: t('Make a printable object from the outline of a PNG or JPG image: a cookie cutter, a box with a lid or a clicker') }],
@@ -144,11 +145,11 @@
 
     // The right button beside the objects and the plates, and on the bed of
     // a project that has nothing yet (`create_default_menu`).
-    async defaultMenu(x, y) {
+    async defaultMenu(x, y, over = false) {
       if (!this.edit() || !this.edit().editing() || this.edit().busy) return;
       await window.CustomModels.refresh();
       const { prefs } = this.host.stage;
-      this.host.menu(x, y, menuGroups(this.adding(null), [[t('Show Labels'), () => Menu.run('view.labels'), { checked: Boolean(prefs.labels) }]]));
+      this.host.menu(x, y, menuGroups(this.adding(null, over ? [x, y] : []), [[t('Show Labels'), () => Menu.run('view.labels'), { checked: Boolean(prefs.labels) }]]));
     },
 
     // The menu from the keys, under what has them (Shift+F10, the menu key).
