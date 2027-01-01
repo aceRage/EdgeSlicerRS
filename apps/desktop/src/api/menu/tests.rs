@@ -655,6 +655,48 @@ fn a_plate_a_selection_or_one_part_exports_as_step() {
 }
 
 #[test]
+fn a_part_from_a_step_file_is_exported_exact_until_it_is_scaled() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_in(dir.path());
+    let from = dir.path().join("round.step");
+    let fixture = "../../crates/edge-step/tests/files/cylinder_seam.step";
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), &from).unwrap();
+    let opened = ask(&session, "project_open", json!({ "path": from }));
+    let scene = ask(&session, "scene", json!({ "project": opened["id"] }));
+    let own = &scene["placings"][0];
+    let export = |name: &str| {
+        let path = dir.path().join(name);
+        let args = json!({ "path": path, "copies": [own["id"]] });
+        let answer = ask(&session, "export_step", args);
+        let text = std::fs::read_to_string(&path).unwrap();
+        (answer, text.matches("=CYLINDRICAL_SURFACE(").count())
+    };
+    let (answer, rounds) = export("exact.step");
+    assert_eq!((&answer["parts"], &answer["exact"]), (&json!(1), &json!(1)));
+    assert_eq!((&answer["faces"], rounds), (&json!(3), 1));
+    assert_eq!(answer["warnings"], json!([]));
+    let mut matrix: Vec<f64> = serde_json::from_value(own["matrix"].clone()).unwrap();
+    for value in &mut matrix[..12] {
+        *value *= 2.0;
+    }
+    let copies = json!([{ "id": own["id"], "matrix": matrix }]);
+    ask(
+        &session,
+        "scene_edit",
+        json!({ "op": "transform", "copies": copies }),
+    );
+    let (answer, rounds) = export("flat.step");
+    assert_eq!(
+        (&answer["parts"], &answer["exact"], rounds),
+        (&json!(1), &json!(0), 0)
+    );
+    assert_eq!(
+        answer["warnings"],
+        json!(["part: exported from its mesh (it was mirrored, scaled or skewed)"])
+    );
+}
+
+#[test]
 fn objects_export_as_one_stl_or_one_for_each_and_nothing_is_written_over() {
     let dir = tempfile::tempdir().unwrap();
     let session = session_in(dir.path());
