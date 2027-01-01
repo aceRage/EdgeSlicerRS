@@ -4616,7 +4616,13 @@ it places all 40 photos taken with the liftable nozzle active at
 (262, 109) and (262, 225) while the layer is below the 5 mm gap, where
 the photo nozzle, which hangs lower, can meet the printed parts; here
 there is no spot then and the template parks the head itself.
-Everything else of those photos matches when the gap is left out. On the H2S and P2S PLA cubes all 100
+Everything else of those photos matches when the gap is left out. On
+every other printer a template that names the spot gets it too (until
+2027-01-01 it was refused, and with it an A2L printing by object): on 24
+prints of a U1, X1C, Centauri Carbon, H2D and H2C every spot matches;
+`clear_to_x0`, which goes by where the head stands, differs on 21 layers
+of two prints by object, where the paths end elsewhere. Bambu's
+bed-slingers take no photo by object, as in the reference. On the H2S and P2S PLA cubes all 100
 pictures now come after the same move as the reference's (none did:
 they were taken as each layer started), and the template lines that
 differ fell from 2615 to 514 (H2S) and from 2520 to 513 (P2S), what is

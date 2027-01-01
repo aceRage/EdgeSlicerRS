@@ -9007,6 +9007,43 @@ fn photographed(farthest: bool) -> [PrintSettings; 3] {
     settings
 }
 
+/// A printer of one nozzle, or of several toolheads, whose timelapse G-code
+/// names the safe spot is told one (GCode.cpp `timelapse_gcode_config`,
+/// every printer); one that does not name it is not asked about.
+#[test]
+fn a_timelapse_that_names_the_safe_spot_is_told_it_on_any_printer() {
+    let printed = |template: &str, place: Timelapse| {
+        let mut s = photographed(false)[0].clone();
+        (s.plate.nozzles, s.tools) = (None, 1);
+        s.time_lapse = Some((template.into(), place));
+        let (text, _) = in_filaments(&[&[0], &[0]], &[s]);
+        (text.lines())
+            .filter(|line| line.starts_with("; SPOT"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let named = "; SPOT {timelapse_pos_x},{timelapse_pos_y} {has_timelapse_safe_pos} \
+                 {clear_to_x0} {layer_z}";
+    for place in [
+        Timelapse::LayerStart { bambu: false },
+        Timelapse::LayerStart { bambu: true },
+        Timelapse::Traditional,
+    ] {
+        let spots = printed(named, place);
+        assert_eq!(spots.len(), 2, "{place:?}");
+        for spot in &spots {
+            let words: Vec<&str> = spot.split(' ').collect();
+            let (x, y) = words[2].split_once(',').unwrap();
+            let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+            // Half the head's width and more from the object.
+            assert!(x >= 30.0 + 47.0 || y >= 10.0 + 47.0, "{spot}");
+            assert_eq!(words[3..5], ["true", "true"], "{spot}");
+        }
+    }
+    assert!(!crate::timelapse::asks_for_a_spot("M971 S11 {layer_z}"));
+    assert_eq!(printed("; SPOT", Timelapse::Traditional).len(), 2);
+}
+
 /// Two nozzles (GCode.cpp `process_layer`, `generate_timelapse_gcode`): the
 /// nozzle printing on the most layers takes one photo a layer, here the
 /// second (physical 0), the later of two used as much. Without a farthest

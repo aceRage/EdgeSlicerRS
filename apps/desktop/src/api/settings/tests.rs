@@ -438,13 +438,22 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
             .unwrap()
             .contains("not followed")
     );
-    // Read by no slice, and nothing for the engine to say of it.
+    assert!(
+        numbered["why"]["gcode_add_line_number"]
+            .as_str()
+            .unwrap()
+            .starts_with("Not followed")
+    );
+    // Of no print, and nothing to say of it: no mark.
     let noted = ask(
         &session,
         "process_set",
         json!({ "key": "notes", "value": "a word" }),
     );
-    assert!(listed(&noted, "unread", "notes"));
+    assert!(!listed(&noted, "unread", "notes"));
+    assert_eq!(noted["when"].get("notes"), None);
+    // Followed, and not needed here: no mark either, and it is said.
+    assert!(!listed(&noted, "unread", "interlocking_boundary_avoidance"));
     // Read and followed: nothing is said of it.
     let last = ask(
         &session,

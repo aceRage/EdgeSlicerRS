@@ -282,3 +282,21 @@ fn only_a_project_saved_once_is_auto_saved() {
         json!([saved])
     );
 }
+
+/// "Settings pages" (Preferences.cpp `SETTING_SETTINGS_PAGES`): the tabs
+/// until the icons are chosen, which is kept; nothing else is taken.
+#[test]
+fn the_settings_pages_are_tabs_until_icons_are_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = kept_in(dir.path());
+    let shown =
+        |session| ask(session, "preferences", json!({}))["values"]["settings_pages"].clone();
+    assert_eq!(shown(&session), "tabs");
+    let set = |value: &str| {
+        let args = json!({ "key": "settings_pages", "value": value });
+        session.call("preference_set", &args)
+    };
+    assert!(set("sideways").is_err());
+    set("icons").unwrap();
+    assert_eq!(shown(&kept_in(dir.path())), "icons");
+}

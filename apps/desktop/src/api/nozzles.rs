@@ -768,6 +768,93 @@ fn shown(size: f64) -> String {
     format!("{}", (size * 1000.0).round() / 1000.0)
 }
 
+/// One nozzle in the summary: "0.4", or "0.6 HF" where its flow is not the
+/// standard one (NozzleStripModel.cpp `strip_nozzle_text`,
+/// `nozzle_flow_short`).
+fn nozzle_text(size: f64, flow: &str) -> String {
+    let short = match flow {
+        "High Flow" => " HF",
+        "TPU High Flow" => " TPU",
+        THICK => " TPU285",
+        "E3D High Flow" => " E3D",
+        _ => "",
+    };
+    format!("{}{short}", shown(size))
+}
+
+/// What an extruder holds, for [`summary`].
+enum Held {
+    /// A nozzle of its own.
+    One(String),
+    /// The nozzles of its rack, one text for each.
+    Rack(Vec<String>),
+}
+
+/// The nozzles in one line, for the sidebar's "Nozzles" line while it is
+/// folded (NozzleStripModel.cpp `nozzle_strip_summary`): "L 0.4 · R 6 ×
+/// 0.4", "T1-T4 0.4", "T1, T3-T4 0.4 · T2 0.6", a mixed rack "R 5 × 0.4,
+/// 1 × 0.6 HF". Numbered tools with the same nozzle share an entry, also
+/// where they are not neighbours; a side ("L", "R") has its own. `names`
+/// is empty for one extruder alone, which has no name to show.
+fn summary(names: &[String], numbered: bool, held: &[Held]) -> String {
+    struct Part {
+        tools: Vec<usize>,
+        text: String,
+        joins: bool,
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    for (tool, held) in held.iter().enumerate() {
+        let (text, joins) = match held {
+            Held::One(text) => (text.clone(), numbered),
+            Held::Rack(nozzles) => {
+                let mut kinds: Vec<(&str, usize)> = Vec::new();
+                for nozzle in nozzles {
+                    match kinds.iter_mut().find(|(text, _)| text == nozzle) {
+                        Some((_, count)) => *count += 1,
+                        None => kinds.push((nozzle, 1)),
+                    }
+                }
+                let each: Vec<String> = (kinds.iter())
+                    .map(|(text, count)| format!("{count} × {text}"))
+                    .collect();
+                let text = match each.is_empty() {
+                    true => "-".to_owned(),
+                    false => each.join(", "),
+                };
+                (text, false)
+            }
+        };
+        match (parts.iter_mut()).find(|part| joins && part.joins && part.text == text) {
+            Some(part) => part.tools.push(tool),
+            None => parts.push(Part {
+                tools: vec![tool],
+                text,
+                joins,
+            }),
+        }
+    }
+    let lines: Vec<String> = (parts.iter())
+        .map(|part| {
+            // Runs of neighbours are one range (`collapse_nozzle_strip_labels`).
+            let runs: Vec<String> = (part.tools)
+                .chunk_by(|a, b| a + 1 == *b)
+                .filter_map(|run| {
+                    let (first, last) = (names.get(run[0])?, names.get(*run.last()?)?);
+                    Some(match run.len() {
+                        1 => first.clone(),
+                        _ => format!("{first}-{last}"),
+                    })
+                })
+                .collect();
+            match runs.is_empty() {
+                true => part.text.clone(),
+                false => format!("{} {}", runs.join(", "), part.text),
+            }
+        })
+        .collect();
+    lines.join(" · ")
+}
+
 impl Session {
     /// The sizes the model a project is on has presets for.
     fn variants(&self, choices: &Choices) -> Vec<(f64, String)> {
@@ -832,6 +919,16 @@ impl Session {
         let edits = choices.nozzles.edits_in(basis);
         let holds = numbers(basis.printer(), "extruder_max_nozzle_count");
         let places = set.places(basis);
+        let held: Vec<Held> = (0..count)
+            .map(|nozzle| match holds.get(nozzle) {
+                Some(holds) if *holds >= 2.0 => Held::Rack(
+                    (places[nozzle].iter())
+                        .map(|place| nozzle_text(place.size, place.kind))
+                        .collect(),
+                ),
+                _ => Held::One(nozzle_text(set.size(nozzle), &set.flows[nozzle])),
+            })
+            .collect();
         sizes.extend(places.iter().flatten().map(|place| place.size));
         sizes.sort_by(f64::total_cmp);
         sizes.dedup_by(|a, b| same(*a, *b));
@@ -1009,8 +1106,13 @@ impl Session {
                 })
             })
             .collect();
+        let names: Vec<String> = match set.alone() {
+            true => Vec::new(),
+            false => (0..count).map(|nozzle| set.names(nozzle).0).collect(),
+        };
         json!({
             "tiles": tiles,
+            "summary": summary(&names, !set.sides, &held),
             "rack_sizes": rack_sizes,
             "sizes": sizes.iter().map(|size| shown(*size)).collect::<Vec<_>>(),
             "flows": flows,
@@ -1027,14 +1129,15 @@ impl Session {
     }
 
     /// The flow of a printer's one nozzle (in `settled`, `nozzle_flow`): its
-    /// `flow` and the `flows` it can have. Null for a printer with several.
+    /// `flow`, the `flows` it can have and the nozzle in short, `summary`.
+    /// Null for a printer with several.
     pub(super) fn flow_json(choices: &Choices, basis: &Basis) -> Value {
         Set::any(choices, basis)
             .filter(|set| set.preset.len() == 1)
-            .map_or(
-                Value::Null,
-                |set| json!({ "flow": set.flows[0], "flows": set.offered() }),
-            )
+            .map_or(Value::Null, |set| {
+                let summary = nozzle_text(set.size(0), &set.flows[0]);
+                json!({ "flow": set.flows[0], "flows": set.offered(), "summary": summary })
+            })
     }
 
     /// The layer height of a process that can be chosen for a nozzle.

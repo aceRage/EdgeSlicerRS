@@ -25,6 +25,13 @@ pub const SIDEBAR_MAX: u32 = 640;
 /// width that stops the sidebar at 392 px.
 pub const STAGE_MIN: u32 = 420;
 
+/// The parts of the sidebar that fold, each kept folded or open for every
+/// project (the reference keeps its Printer, Nozzles and Filaments folds
+/// so, Plater.cpp `printer_section_collapsed`,
+/// `nozzle_section_collapsed`): the sections, and the nozzles
+/// inside the Printer section.
+pub const SECTIONS: &[&str] = &["printer", "nozzles", "filament", "objects", "process"];
+
 /// The groups folded at first, until they are unfolded by hand: what is
 /// rarely touched (the reference's advanced options, G-code and notes,
 /// the special modes, experimental and per-nozzle settings). Kind, page
@@ -146,6 +153,10 @@ impl Session {
             "sidebar_min": SIDEBAR_MIN,
             "sidebar_max": SIDEBAR_MAX,
             "stage_min": STAGE_MIN,
+            "folded": SECTIONS
+                .iter()
+                .filter(|section| data.folded.contains(**section))
+                .collect::<Vec<_>>(),
             "groups": groups,
             "folded_at_first": folded_at_first(),
             "columns": data.columns,
@@ -156,7 +167,8 @@ impl Session {
     /// [`SIDEBAR_MIN`] to [`SIDEBAR_MAX`], or null for the usual width;
     /// `groups`, a list of `{ kind, page, group, open }`, each a group of
     /// that kind's pages by its message ids, `open` true or false, or null
-    /// to have it as it is at first. Kept at once, all or nothing; the
+    /// to have it as it is at first; `folded`, `{ section: true | false }`
+    /// for some of [`SECTIONS`]. Kept at once, all or nothing; the
     /// answer is `layout`'s.
     pub(super) fn layout_set(&self, args: &Value) -> Result<Value, String> {
         let mut folds = Vec::new();
@@ -180,6 +192,16 @@ impl Session {
                     Some(open) => Some(open.as_bool().ok_or("open must be true, false or null")?),
                 };
                 folds.push(((kind.to_owned(), page.to_owned(), group.to_owned()), open));
+            }
+        }
+        let mut sections = Vec::new();
+        if let Some(folded) = args.get("folded") {
+            for (section, folded) in folded.as_object().ok_or("folded must be an object")? {
+                if !SECTIONS.contains(&section.as_str()) {
+                    return Err(format!("the sidebar has no section {section:?}"));
+                }
+                let folded = folded.as_bool().ok_or("folded must be true or false")?;
+                sections.push((section.clone(), folded));
             }
         }
         if let Some(width) = args.get("sidebar_width") {
@@ -244,6 +266,16 @@ impl Session {
                             data.columns.remove(&table);
                         }
                     }
+                }
+            })?;
+        }
+        if !sections.is_empty() {
+            lock(&self.state).store.change(|data| {
+                for (section, folded) in sections {
+                    match folded {
+                        true => data.folded.insert(section),
+                        false => data.folded.remove(&section),
+                    };
                 }
             })?;
         }
@@ -320,6 +352,42 @@ mod tests {
         )
         .unwrap();
         assert!(written.get("layout").is_none(), "{written}");
+    }
+
+    #[test]
+    fn the_sidebars_folded_sections_are_kept_between_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file of before the sections were kept: all of them are open.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{ "layout": { "sidebar_width": 400 } }"#,
+        )
+        .unwrap();
+        let open = || Arc::new(Session::with_settings(None, Some(dir.path().to_owned())));
+        let session = open();
+        let answer = session.call("layout", &json!({})).unwrap();
+        assert_eq!(answer["folded"], json!([]));
+        assert_eq!(answer["sidebar_width"], 400);
+
+        let fold = |folded: Value| session.call("layout_set", &json!({ "folded": folded }));
+        let answer = fold(json!({ "nozzles": true, "printer": true })).unwrap();
+        assert_eq!(answer["folded"], json!(["printer", "nozzles"]));
+        let answer = open().call("layout", &json!({})).unwrap();
+        assert_eq!(answer["folded"], json!(["printer", "nozzles"]));
+        assert_eq!(answer["sidebar_width"], 400);
+        // One opened again leaves the other as it is.
+        let answer = fold(json!({ "printer": false })).unwrap();
+        assert_eq!(answer["folded"], json!(["nozzles"]));
+
+        for wrong in [
+            json!(["printer"]),
+            json!({ "stage": true }),
+            json!({ "objects": true, "printer": "yes" }),
+        ] {
+            assert!(fold(wrong.clone()).is_err(), "{wrong}");
+        }
+        let answer = open().call("layout", &json!({})).unwrap();
+        assert_eq!(answer["folded"], json!(["nozzles"]));
     }
 
     /// Every group folded at first is a group of its kind's pages, as the

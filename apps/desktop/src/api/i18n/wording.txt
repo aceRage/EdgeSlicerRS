@@ -17,12 +17,18 @@ Only for a preset inside the project: list it for every printer, and keep it sel
 or raise the clearance.	GUI/Gizmos/GLGizmoCut.cpp:7741
 will fuse this clearance shut. Keep it below	GUI/Gizmos/GLGizmoCut.cpp:7739
 Extras	GUI/Preferences.cpp:1832
+Settings pages	GUI/Preferences.cpp:2634
+Text tabs	GUI/Preferences.cpp:2640
+Icons beside the sidebar	GUI/Preferences.cpp:2640
+Fold all on this page	GUI/TabCustomView.cpp:79
+Unfold all on this page	GUI/TabCustomView.cpp:79
 Painted supports, seams and colours are cleared by a remesh.	GUI/RemeshDialog.cpp:187
 Printer:	GUI/PrinterWebView.cpp:158
 
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
+How the sidebar shows the pages of the process, object and plate settings (Quality, Strength, Speed...).\nText tabs: tabs with names above the settings.\nIcons beside the sidebar: small icons that stick out of the sidebar into the 3D view, which leaves more room for the settings. Point at an icon to see its name.
 It answers so while a head is set to manual.
 Not understood in multiACE's answer, and left out: %s
 %1%: the unit is not connected.
@@ -228,7 +234,22 @@ Select none
 In mm. Printers without this value are hidden while a limit is set.
 Not listed, because their profiles could not be read: ${catalogue.unread.join('; ')}
 "${moved.name}" is now on ${moved.to}: ${moved.from} is no longer among the printers added.
-Not followed: with the settings as they are the engine does not read this setting, so changing it changes nothing in the print. It is not followed yet, or is read only when another setting turns it on.
+Not followed yet: changing it changes nothing in the print.
+Followed, but this print has no use for it as it is set up now.
+Not followed: the lines of the file are not numbered.
+Not followed: post-processing scripts are not run: the file is as it was before them.
+Used when the print changes filaments.
+Used where the printer's G-code names it.
+Used when this plate is the bed type chosen.
+Used with the interface features of the prime tower.
+Used on a prime tower that rams and reloads the filament in one nozzle (Type 2 tower).
+Used on a prime tower between several toolheads.
+Used when a filament leaves its nozzle on a printer with a nozzle rack.
+Used when the print changes between two nozzles.
+Used when objects are printed one after another, and in arranging them.
+Used for the pictures in the file.
+Used for the head's path over what is printed.
+Used where the print pauses.
 Followed with a note
 Off: the printer's value for this filament's extruder is used.
 Off: the process's value is used.

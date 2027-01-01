@@ -395,6 +395,20 @@ pub static GENERAL: [(&str, &[Pref]); 7] = [
                 default: "default",
                 under: None,
             },
+            Pref {
+                // ui/page-rail.js. The reference's tooltip goes on to say when
+                // a floating section has the tabs instead, which there is none
+                // of here.
+                key: "settings_pages",
+                label: "Settings pages",
+                tip: "How the sidebar shows the pages of the process, object and plate settings (Quality, Strength, Speed...).\nText tabs: tabs with names above the settings.\nIcons beside the sidebar: small icons that stick out of the sidebar into the 3D view, which leaves more room for the settings. Point at an icon to see its name.",
+                kind: Kind::Choice(&[
+                    ("tabs", "Text tabs", ""),
+                    ("icons", "Icons beside the sidebar", ""),
+                ]),
+                default: "tabs",
+                under: None,
+            },
         ],
     ),
     // "Develop mode" (Preferences.cpp l.2337, `developer_mode`): on, the

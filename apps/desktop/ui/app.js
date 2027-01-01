@@ -1079,6 +1079,7 @@ async function showSidebar() {
     }
   }
   $('printer-info').textContent = facts.join(' · ');
+  showPrinterFolds();
 
   // Filaments: one for each the project has (filaments.js).
   if (!favourites.loaded) await loadFavourites();
@@ -1118,6 +1119,7 @@ async function showSidebar() {
     return Filaments.row(project, index, name);
   }));
   Filaments.applyAll(project, lists);
+  Filaments.showFolded();
 
   // Process.
   $('process-row').hidden = !fromPresets;
@@ -1293,14 +1295,28 @@ $('process').addEventListener('change', () => attempt(async () => {
   manage.addEventListener('click', () => attempt(() => Setup.openProcessManager()));
   const save = Presets.saveButton('process');
   save.id = 'process-save';
-  row.append(label, save, manage, cog);
+  // "Process per nozzle", there for a printer with several (settings.js `showTools`).
+  const each = el('button', { type: 'button', className: 'icon tool', id: 'process-per-nozzle', hidden: true });
+  each.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2,2.5h4.5v3L5,8H3.5L2,5.5zM9.5,2.5H14v3L12.5,8H11L9.5,5.5zM2,11h4.5M2,13.5h3M9.5,11H14M9.5,13.5h3"/></svg>';
+  each.addEventListener('click', () => attempt(perNozzle));
+  row.append(label, save, manage, cog, each);
 }
 $('bed').addEventListener('change', () => attempt(() => setProject({ bed_type: $('bed').value })));
-for (const title of document.querySelectorAll('.fold-title')) {
-  title.addEventListener('click', () => {
-    const folded = title.closest('.fold').classList.toggle('folded');
-    title.setAttribute('aria-expanded', String(!folded));
-  });
+// The sidebar's sections, and the nozzles within the Printer section, fold
+// from their titles; which are folded is kept for every project (`layout`,
+// put on the page by i18n.js before it is first shown).
+function foldSection(name, folded) {
+  I18n.foldSection(name, folded);
+  showPrinterFolds();
+  Filaments.showFolded();
+  attempt(() => call('layout_set', { folded: { [name]: folded } }));
+}
+// Opens a section something in it is gone to.
+function openSection(name) {
+  if (I18n.sectionFolded(name)) foldSection(name, false);
+}
+for (const name of I18n.SECTIONS) {
+  I18n.sectionTitle(name).addEventListener('click', () => foldSection(name, !I18n.sectionFolded(name)));
 }
 $('profiles').addEventListener('click', () => attempt(async () => {
   const dir = await pick('folder', $('profiles-dir').textContent);
@@ -3260,6 +3276,7 @@ async function reopenProjects() {
 (async () => {
   showStripShape();
   initPrinters();
+  PageRail.init();
   try {
     await loadLibrary(await call('library'));
     // Preferences (prefs.js): the theme, the camera, the timers; and a

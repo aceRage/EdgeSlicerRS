@@ -26,10 +26,10 @@
 //!   Flow) or each mode (normal, silent) is shown and set as the process
 //!   pages do it: the first value, set alike for every flow; of the
 //!   machine limits the normal mode's alone.
-//! - What the engine does with an option is the engine's own answer for
-//!   the settings as they stand ([`edge_engine::followed_in`]): whether a
-//!   slice reads it, and the notes it gives. There is no list of followed
-//!   settings here.
+//! - Whether an option is followed is said by the list in [`standing`];
+//!   whether this print has a use for it, and the notes on it, are the
+//!   engine's own answer for the settings as they stand
+//!   ([`edge_engine::followed_in`]).
 //! - Which options are shown and which are greyed out is the reference's
 //!   (`ConfigManipulation::toggle_print_fff_options` in [`rules`],
 //!   `TabFilament::toggle_options` in [`filament_rules`],
@@ -53,6 +53,7 @@ pub(crate) mod plate_vase;
 mod printer_rules;
 mod rules;
 mod short_layers;
+mod standing;
 pub(super) mod support_groups;
 pub(super) mod support_sets;
 mod tower_defaults;
@@ -2110,16 +2111,25 @@ fn worked_out(
         .copied()
         .filter(|key| toggles.off(key) || toggles.off(address(key).0))
         .collect();
-    let unread: Vec<&str> = all
-        .iter()
-        .copied()
-        .filter(|key| {
-            let key = address(key).0;
-            book.options[key].fixed.is_none()
-                && key != extruder_count::COUNT
-                && !followed.read.contains(key)
-        })
-        .collect();
+    // Marked as not followed is what nothing follows, whether or not the
+    // block above read it; what is followed and has no use here says when
+    // it counts.
+    let mut unread: Vec<&str> = Vec::new();
+    let mut why: BTreeMap<&str, String> = BTreeMap::new();
+    let mut when: BTreeMap<&str, String> = BTreeMap::new();
+    for key in &all {
+        let name = address(key).0;
+        match standing::standing(name) {
+            standing::Standing::Not(reason) => {
+                unread.push(key);
+                why.insert(key, tr(reason));
+            }
+            standing::Standing::Followed(at) if !followed.read.contains(name) => {
+                when.insert(key, tr(at.unwrap_or(standing::NOT_NEEDED)));
+            }
+            standing::Standing::Followed(_) | standing::Standing::Information => {}
+        }
+    }
     let notes: BTreeMap<&str, Vec<&str>> = all
         .iter()
         .filter_map(|key| {
@@ -2208,6 +2218,8 @@ fn worked_out(
         "off": off,
         "grey": grey,
         "unread": unread,
+        "why": why,
+        "when": when,
         // The flow a filament's values are for, where it is not Standard.
         "reads": reads,
         // The nozzles whose values these are, and those to pick from.

@@ -125,6 +125,44 @@ const Filaments = (() => {
     $('flush-open').hidden = count <= 1;
   }
 
+  // ---- the section folded ----
+
+  // How many of `count` colours stand in `width`, the rest being a "+n" of
+  // `more` (SidebarLayout.hpp `swatches_shown`).
+  const swatchesShown = (count, width, swatch, gap, more) => (count * swatch + (count - 1) * gap <= width
+    ? count : Math.max(0, Math.min(Math.floor((width - more) / (swatch + gap)), count - 1)));
+
+  // Folded, the title is the filaments' colours, by their numbers; the
+  // tooltip names them.
+  function showFolded() {
+    const folded = I18n.sectionFolded('filament') && Boolean(state.project);
+    const title = $('s-filament').querySelector('.fold-title');
+    const box = $('filaments-folded');
+    title.querySelector('.fold-word').hidden = folded;
+    box.hidden = !folded;
+    const names = folded ? [...$('filaments').querySelectorAll('.filament')].map((node, index) => {
+      const list = node.querySelector('select');
+      const named = list ? list.selectedOptions[0] : node.querySelector('.value');
+      return `${index + 1}: ${named ? (named.textContent || '').trim() : ''}`;
+    }) : [];
+    title.title = [...names, t('Click to collapse / expand')].join('\n');
+    if (folded) title.setAttribute('aria-label', `${t('Filaments')}: ${names.join(', ')}`); else title.removeAttribute('aria-label');
+    if (!folded) { box.replaceChildren(); return; }
+    const count = state.project.filament_count;
+    const shown = swatchesShown(count, box.clientWidth, 20, 2, 26);
+    const chips = Array.from({ length: shown }, (_, index) => {
+      const chip = el('span', { className: 'swatch', textContent: String(index + 1) });
+      const colour = plain((state.project.colours || [])[index]);
+      if (colour) {
+        chip.style.background = colour;
+        chip.style.color = brightness(colour) > 0.55 ? '#1c2026' : '#ffffff';
+      }
+      return chip;
+    });
+    if (shown < count) chips.push(el('span', { className: 'more', textContent: `+${count - shown}` }));
+    box.replaceChildren(...chips);
+  }
+
   // ---- "Sync Filament Information" (SyncFilamentColorDialog.cpp) ----
   //
   // What a U1's toolheads hold, taken for the project's filaments: each
@@ -899,11 +937,15 @@ const Filaments = (() => {
     add.append(svg(PLUS));
     remove.append(svg(MINUS));
     // The lines the process's row has for its list too.
+    // A nozzle letting go of a strand.
+    $('flush-open').append(svg('M4.5,1.5h7v3L9.3,7.5H6.7L4.5,4.5zM8,9.5v1M5.5,10.5h5a1.5,1.5 0 0 1 0,3.5h-5a1.5,1.5 0 0 1 0,-3.5z'));
+    new ResizeObserver(showFolded).observe($('filaments-folded'));
     $('filaments-manage').append(svg('M2,4h12M2,8h12M2,12h8'));
     $('filaments-manage').addEventListener('click', () => attempt(() => Setup.openFilamentManager()));
     $('filament-sync').append(svg(SYNC));
     const syncs = { ams: openAms, multiace: openMultiace, heads: openSync };
-    $('filament-sync').addEventListener('click', () => attempt(syncs[$('filament-sync').dataset.from]));
+    // What comes of it is seen in the list: a folded section opens.
+    $('filament-sync').addEventListener('click', () => { openSection('filament'); attempt(syncs[$('filament-sync').dataset.from]); });
     $('mace-read').addEventListener('click', () => attempt(maceRead));
     $('mace-address').addEventListener('keydown', (event) => {
       if (event.key === 'Enter') { event.preventDefault(); attempt(maceRead); }
@@ -925,5 +967,5 @@ const Filaments = (() => {
     });
   }
 
-  return { init, head, row, applyAll, closePicker, askRemove, presetName, edit };
+  return { init, head, showFolded, row, applyAll, closePicker, askRemove, presetName, edit };
 })();

@@ -69,9 +69,9 @@ pub(crate) fn flush(variables: &mut Variables, filaments: usize) {
 /// never written), and the prime tower interface and wipe-avoid ones off;
 /// a note says so where a template uses one ([`FIXED`]). The timelapse
 /// spot Bambu Studio picks (`has_timelapse_safe_pos`, `timelapse_pos_x`,
-/// `timelapse_pos_y`) is not given, so a template that uses it is refused,
-/// and `clear_to_x0` only printing layer by layer, where the A2L's
-/// template does not need it.
+/// `timelapse_pos_y`) is given to `time_lapse_gcode` alone
+/// (`timelapse::photos`), so that another template which uses it is
+/// refused; and `clear_to_x0` too printing object by object.
 pub(crate) fn single_nozzle(
     variables: &mut Variables,
     filaments: usize,

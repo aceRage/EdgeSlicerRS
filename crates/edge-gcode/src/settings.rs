@@ -2499,7 +2499,12 @@ impl PrintSettings {
                 let i3 = settings.text("printer_structure") == Some("i3");
                 let by_layer = settings.text("print_sequence") != Some("by object");
                 let nozzles = settings.texts("nozzle_diameter").map_or(1, <[String]>::len);
-                gcode_template(settings, "time_lapse_gcode").map(|template| {
+                // Bambu's bed-slingers take none by object, with any G-code
+                // (GCode.cpp `process_layer`, `is_BBL_Printer() && psI3`):
+                // the head would go to the spot across finished objects.
+                let template = gcode_template(settings, "time_lapse_gcode")
+                    .filter(|_| by_layer || !(i3 && bambu));
+                template.map(|template| {
                     let place = match (i3 && by_layer, bambu) {
                         (true, _) => Timelapse::Traditional,
                         (false, true) if nozzles >= 2 => Timelapse::TwoNozzles,
@@ -4754,6 +4759,21 @@ mod tests {
         assert_eq!(list("retraction_length"), ["0.8", "1.2", "0.8"]);
         // A list of choices reads as each choice's number.
         assert_eq!(list("z_hop_types"), ["0", "3", "0"]);
+        // The H2D's and the H2C's presets write the level as a list of one,
+        // and the printer's pair once for each kind of nozzle.
+        let settings = read(
+            r#"{"enable_long_retraction_when_cut": ["2"], "long_retractions_when_cut": ["0", "0", "0"],
+                "retraction_distances_when_cut": ["10", "10", "10"],
+                "filament_long_retractions_when_cut": ["1", "nil"],
+                "filament_retraction_distances_when_cut": ["2", "nil"]}"#,
+        );
+        let list = |name: &str| -> Vec<String> {
+            (settings.variables.list(name).unwrap().iter())
+                .map(Value::to_string)
+                .collect()
+        };
+        assert_eq!(list("long_retractions_when_cut"), ["1", "0"]);
+        assert_eq!(list("retraction_distances_when_cut"), ["2", "10"]);
         // Anywhere else the printer's own pair stands.
         let settings = read(
             r#"{"enable_long_retraction_when_cut": "0", "long_retractions_when_cut": ["1"],
@@ -4837,6 +4857,12 @@ mod tests {
             "; open powerlost recovery\nM1003 S1\n"
         );
         assert_eq!(a1.time_lapse.unwrap().1, Timelapse::Traditional);
+        // By object it takes none.
+        let a1 = read(
+            r#"{"printer_model": "Bambu Lab A1", "printer_structure": "i3",
+                "print_sequence": "by object", "time_lapse_gcode": "M971 S11 C11 O0"}"#,
+        );
+        assert_eq!(a1.time_lapse, None);
         let x1 = read(
             r#"{"printer_model": "Bambu Lab X1 Carbon", "printer_structure": "corexy", "time_lapse_gcode": "M971"}"#,
         );

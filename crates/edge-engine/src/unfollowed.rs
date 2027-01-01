@@ -404,6 +404,12 @@ fn heading(key: &str) -> Option<&'static Silent> {
     SILENT.iter().find(|silent| silent.key == key)
 }
 
+/// Whether nothing follows `key` on the plate, so that the print's notes say
+/// so when it is set: what the settings pages mark.
+pub fn is_not_followed(key: &str) -> bool {
+    key == "post_process" || heading(key).is_some()
+}
+
 /// Whether `value` set on an object, a part or a modifier for `key` is the
 /// value at which the reference does nothing with it, where nothing reads
 /// `key`: the print there is then what the reference makes, and nothing

@@ -122,7 +122,7 @@ const I18n = (() => {
   const SCRIPTS = [
     'gl/math.js', 'gl/colour-sets.js', 'gl/camera.js', 'gl/shaders.js', 'gl/renderer.js', 'gl/scene.js',
     'gl/toolpath.js', 'gl/masses.js', 'gl/touching.js', 'gl/controls.js', 'gl/gcode.js', 'gl/stage.js',
-    'panels.js', 'paint.js', 'airfill.js', 'projector.js', 'unwrap.js', 'texture.js', 'cut.js', 'connectors.js', 'curved.js', 'drawn.js', 'joints.js', 'split-to-fit.js', 'boolean.js', 'text.js', 'svg.js', 'svg-made.js', 'image-object.js', 'image-trace.js', 'measure.js', 'shaping.js', 'sculpting.js', 'meshtools.js', 'vlh.js', 'align.js', 'face-under.js', 'snap.js', 'shapes.js', 'custom-models.js', 'zip.js', 'facts.js', 'step.js', 'laying-out.js', 'ears.js', 'own-towers.js', 'plate-towers.js', 'clearances.js', 'scene-edit.js', 'plates.js', 'objects.js', 'printers.js', 'flow-curves.js', 'nozzle-table.js', 'support-sets.js', 'gcode-box.js', 'settings.js', 'objsettings.js', 'object-table.js', 'support-groups.js', 'color-pattern.js', 'presets.js', 'setup.js', 'filaments.js', 'mixed.js', 'matching.js', 'spoolman.js', 'file-colours.js', 'arrangement.js', 'image-fill.js', 'bake.js', 'older.js', 'prefs.js', 'auto-slice.js', 'costs-window.js', 'costs.js', 'compare.js', 'app.js', 'save.js', 'hosts.js', 'host-list.js', 'bambu.js', 'bambu-store.js', 'snapmaker.js', 'device-video.js', 'device.js', 'device-u1.js', 'device-multiace.js', 'multiace-print.js', 'all-printers.js', 'max-flow.js', 'calib-result.js', 'calib.js', 'mobile-hub.js', 'menu.js',
+    'panels.js', 'paint.js', 'airfill.js', 'projector.js', 'unwrap.js', 'texture.js', 'cut.js', 'connectors.js', 'curved.js', 'drawn.js', 'joints.js', 'split-to-fit.js', 'boolean.js', 'text.js', 'svg.js', 'svg-made.js', 'image-object.js', 'image-trace.js', 'measure.js', 'shaping.js', 'sculpting.js', 'meshtools.js', 'vlh.js', 'align.js', 'face-under.js', 'snap.js', 'shapes.js', 'custom-models.js', 'zip.js', 'facts.js', 'step.js', 'laying-out.js', 'ears.js', 'own-towers.js', 'plate-towers.js', 'clearances.js', 'scene-edit.js', 'plates.js', 'objects.js', 'printers.js', 'flow-curves.js', 'nozzle-table.js', 'support-sets.js', 'gcode-box.js', 'settings.js', 'page-rail.js', 'objsettings.js', 'object-table.js', 'support-groups.js', 'color-pattern.js', 'presets.js', 'setup.js', 'filaments.js', 'mixed.js', 'matching.js', 'spoolman.js', 'file-colours.js', 'arrangement.js', 'image-fill.js', 'bake.js', 'older.js', 'prefs.js', 'auto-slice.js', 'costs-window.js', 'costs.js', 'compare.js', 'app.js', 'save.js', 'hosts.js', 'host-list.js', 'bambu.js', 'bambu-store.js', 'snapmaker.js', 'device-video.js', 'device.js', 'device-u1.js', 'device-multiace.js', 'multiace-print.js', 'all-printers.js', 'max-flow.js', 'calib-result.js', 'calib.js', 'mobile-hub.js', 'menu.js',
   ];
   // Once the last has run, `scripts-loaded` is sent where the page's
   // scripts used to wait for DOMContentLoaded.
@@ -143,9 +143,19 @@ const I18n = (() => {
   // for beside the words, and the sidebar's width put on the page before
   // it is first shown, so it does not jump once app.js has run.
   let layout = null;
+  const SECTIONS = ['printer', 'nozzles', 'filament', 'objects', 'process'];
+  const section = (name) => document.getElementById(name === 'nozzles' ? 'nozzles' : `s-${name}`);
+  const sectionTitle = (name) => (name === 'nozzles' ? document.getElementById('nozzle-fold') : section(name).querySelector('.fold-title'));
+  const sectionFolded = (name) => section(name).classList.contains('folded');
+  function foldSection(name, folded) {
+    section(name).classList.toggle('folded', folded);
+    sectionTitle(name).setAttribute('aria-expanded', String(!folded));
+  }
   function takeLayout() {
     const plater = document.getElementById('plater');
-    if (!layout || !plater || layout.sidebar_width === null) return;
+    if (!layout || !plater) return;
+    for (const name of layout.folded || []) foldSection(name, true);
+    if (layout.sidebar_width === null) return;
     plater.classList.add('side-sized');
     plater.style.setProperty('--side-width', `${layout.sidebar_width}px`);
   }
@@ -184,6 +194,7 @@ const I18n = (() => {
   }
 
   return {
+    SECTIONS, sectionTitle, sectionFolded, foldSection,
     get table() { return table; },
     get language() { return current.language; },
     get languages() { return current.languages; },

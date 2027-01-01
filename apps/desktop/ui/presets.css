@@ -5,7 +5,7 @@
 
 /* -- a list with its cog beside it -- */
 
-.preset-row { display: flex; align-items: flex-end; gap: var(--space-1); }
+.preset-row { display: flex; align-items: center; gap: var(--space-1); }
 .preset-row > label { flex: 1; min-width: 0; }
 .preset-row[hidden], .preset-row > [hidden] { display: none; }
 button.preset-cog, button.preset-save { flex: none; color: var(--text-2); }
