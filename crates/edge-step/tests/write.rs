@@ -35,6 +35,7 @@ fn shape<'a>(name: &str, mesh: &'a Mesh, place: Transform) -> Shape<'a> {
         mesh,
         place,
         colour: None,
+        exact: None,
     }
 }
 

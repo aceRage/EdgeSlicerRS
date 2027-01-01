@@ -2,9 +2,11 @@
 //! error, soon, and never a panic. `EDGE_STEP_FUZZ=<rounds>` looks for longer.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use edge_step::{Fineness, StepError, StepFile};
+use edge_mesh::Transform;
+use edge_step::{Fineness, Object, Shape, Source, StepError, StepFile, write};
 
 const FILES: [&str; 14] = [
     "block",
@@ -130,6 +132,110 @@ fn files_with_changes() {
             let _ = read(&format!("{name} {round}"), &bytes);
         }
     }
+}
+
+/// A part whose file was spoiled since: what is written is the part's solid
+/// still, or no exact one.
+#[test]
+fn sources_with_changes() {
+    static GO: AtomicBool = AtomicBool::new(false);
+    let values: [&[u8]; 8] = [b"0.", b"-1.", b"1e9", b"$", b"*", b"#1", b"()", b"'x'"];
+    let fine = Fineness {
+        linear: 0.02,
+        angular: 0.3,
+    };
+    let volumes = |bytes: &[u8]| -> Result<Vec<f64>, StepError> {
+        let parts = StepFile::parse(bytes)?.parts(fine, false)?;
+        Ok((parts.iter().map(|part| part.mesh.signed_volume())).collect())
+    };
+    let mut dice = Dice(20270101);
+    let (mut exact, mut flat) = (0, 0);
+    for name in FILES {
+        let whole = text(name);
+        let parts = StepFile::parse(&whole).unwrap();
+        let parts = parts.parts(Fineness::default(), false).unwrap();
+        let places = tokens(&whole);
+        for round in 0..rounds(60) {
+            let mut bytes = whole.clone();
+            let what = format!("{name} {round}");
+            let (from, to) = places[dice.roll(places.len())];
+            match round % 4 {
+                0 => {
+                    let other = places[dice.roll(places.len())];
+                    bytes.splice(from..to, whole[other.0..other.1].iter().copied());
+                }
+                1 => {
+                    let value = values[dice.roll(values.len())];
+                    bytes.splice(from..to, value.iter().copied());
+                }
+                // One digit for another: a little wider, or another entity.
+                2 => bytes[to - 1] = b'0' + dice.roll(10) as u8,
+                _ => {
+                    let signs: Vec<usize> = (0..whole.len() - 2)
+                        .filter(|&at| matches!(&whole[at..at + 3], b".T." | b".F."))
+                        .collect();
+                    let Some(&at) = signs.get(dice.roll(signs.len().max(1))) else {
+                        continue;
+                    };
+                    bytes[at + 1] = if whole[at + 1] == b'T' { b'F' } else { b'T' };
+                }
+            }
+            let start = Instant::now();
+            let made = catch_unwind(AssertUnwindSafe(|| {
+                let source = Source::parse(&bytes).ok()?;
+                let found: Vec<_> = (parts.iter())
+                    .map(|part| {
+                        let found = source.find(&part.name, &part.mesh, [0.0; 3], &GO).ok()?;
+                        let exact = found.at(&Transform::IDENTITY)?;
+                        let object = Object {
+                            name: part.name.clone(),
+                            parts: vec![Shape {
+                                name: part.name.clone(),
+                                mesh: &part.mesh,
+                                place: Transform::IDENTITY,
+                                colour: None,
+                                exact: Some(exact),
+                            }],
+                        };
+                        let mut out = Vec::new();
+                        write(&mut out, "x.step", &[object], &GO).unwrap();
+                        Some(out)
+                    })
+                    .collect();
+                Some(found)
+            }));
+            let took = start.elapsed();
+            let keep = |why: String| {
+                let path = std::env::temp_dir().join("edge-step-source.step");
+                std::fs::write(&path, &bytes).unwrap();
+                panic!("{what}: {why}, kept as {}", path.display());
+            };
+            let Ok(made) = made else {
+                return keep("a panic".into());
+            };
+            if took > Duration::from_secs(20) {
+                return keep(format!("{took:?}"));
+            }
+            let Some(made) = made else {
+                flat += 1;
+                continue;
+            };
+            for (part, text) in parts.iter().zip(made) {
+                let Some(text) = text else {
+                    flat += 1;
+                    continue;
+                };
+                exact += 1;
+                let wanted = part.mesh.signed_volume();
+                match volumes(&text) {
+                    Ok(found) if found.len() == 1 && (found[0] / wanted - 1.0).abs() < 0.01 => {}
+                    found => return keep(format!("{found:?} for {wanted}")),
+                }
+            }
+        }
+    }
+    // Much of a file says nothing of its solid.
+    assert!(exact > rounds(60) && flat > rounds(60), "{exact} {flat}");
 }
 
 /// Where the numbers and links of a file's data are.

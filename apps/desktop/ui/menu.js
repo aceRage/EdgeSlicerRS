@@ -163,7 +163,7 @@ const Menu = (() => {
       const answer = await written('export_step', { ...all, path });
       say('');
       if (!answer) return;
-      const done = `${fmt(t('Exported %1% part(s) to STEP, as the flat faces of their meshes.'), answer.parts)} ${answer.path}`;
+      const done = `${fmt(t('Exported %1% part(s) to STEP: %2% with their exact CAD geometry, %3% converted from the mesh.'), answer.parts, answer.exact, answer.parts - answer.exact)} ${answer.path}`;
       const notes = [
         answer.open && fmt(t('%1% part(s) have holes in their mesh and were written as surfaces, not solids.'), answer.open),
         ...answer.warnings,

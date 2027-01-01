@@ -12,7 +12,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-geom` | Fixed-point 2D geometry (nanometre `i64`, same scale as libslic3r): points, polygons, regions, convex hull |
 | `crates/edge-mesh` | Indexed triangle mesh, transforms, STL read/write, OBJ and glTF 2.0 (`gltf`) with the colours of their materials and vertices and the pictures they are covered with (`covering`); the triangle selector (`selector`: paint on a mesh's triangles, split as finely as a stroke needs, and the codes a project stores them as, a port of the reference's `TriangleSelector`) and a tree of boxes for what a line of sight meets (`raycast`), which the desktop app's painting tools work with; the Airbrush's field of sprayed colour, gradients and patterns, its bake into paint and its way onto a mesh made of the part (`airbrush`); a mesh cut in two by a plane (`cut`: both halves closed, each capped over the edges the cut opened by ear cutting that keeps every corner and refuses no outline, one that crosses itself by a hair included, the reference's `cut_mesh` made watertight), and the shapes of a cut's connectors (`connector`: prisms, frustums, a dowel's two cones, a snap, solids of revolution and prisms over an outline, which the engine's push-fit pin, `edge_engine::pushfit`, is made of), which the desktop app's "Cut" works with; corners a hair apart welded into one with the mesh kept closed (`tidy`); solid booleans (`boolean`: union, difference, intersection of two closed meshes, and `csg` for a model's parts in order, through the Manifold library's pure-Rust port `manifold-rust`, which only this module names). An operand must bound a volume: not empty, finite, closed and consistently wound (welded along open edges first, turned outward if inside out); one that is not is refused ("does not bound a volume"). Shells that cross one another are united first; a shell that crosses itself is taken (or refused, on request) and the result then checked against its complement by volume. A result is always closed, consistently wound and free of zero-area triangles in single precision, or an error; the same input gives the same bytes. Where two parts of a result only touch, or a sliver is thinner than single precision, the library's exact test can still find the result touching itself, by no more than the rounding |
 | `crates/edge-config` | Vendor presets resolved through `inherits`, `include` and `renamed_from`; a person's own presets (`user`), read, written, renamed and deleted in the reference's layout and format (`<data>/user/default/{machine,filament,process}/<name>.json` with `.info`, only what differs from the parent) and resolved through their chain into the vendor's; preset bundles imported and exported as the reference's "Import Configs" and "Export Preset Bundle" do (`bundle`: `.json`, `.zip`, `.orca_printer`, `.orca_filament`); the reference's defaults for every setting, and the text form it writes settings in |
-| `crates/edge-step` | STEP files (ISO 10303-21; the exact shapes of AP203, AP214 and AP242, and AP242's ready triangles) read and cut into meshes, without Open CASCADE or any other library: units, products and assemblies, every elementary surface, splines, extrusions, revolutions and offsets, each edge cut once so that a closed solid is a closed mesh. And the other way, meshes written as solids of flat faces. See "STEP files" and "Writing STEP files" |
+| `crates/edge-step` | STEP files (ISO 10303-21; the exact shapes of AP203, AP214 and AP242, and AP242's ready triangles) read and cut into meshes, without Open CASCADE or any other library: units, products and assemblies, every elementary surface, splines, extrusions, revolutions and offsets, each edge cut once so that a closed solid is a closed mesh. And the other way, meshes written as solids of flat faces, or as the exact solids of the STEP files they came from. See "STEP files" and "Writing STEP files" |
 | `crates/edge-3mf` | AMF files (`amf`), and 3MF projects: objects, parts and their roles, instances, plates, project settings, and colours painted onto triangles; and writing a project back in the reference's own layout (`write`), keeping what was read and not changed (every kind of paint, per-object and per-part settings, layer ranges and heights, cut information and the recipes of cuts kept editable, a plate's settings and pictures, every other entry) and leaving out print-host addresses and keys; the G-code set at each plate's layers (pauses, custom G-code, filament changes), read and written as the reference does |
 | `crates/edge-fuzzy` | Fuzzy skin: walls roughened by moving their points or changing their width, with the noise it is drawn from (a port of the reference's FuzzySkin and of the libnoise modules it uses) |
 | `crates/edge-avoid` | Travel routed round the inside of a part's walls where a straight move would cross them: what a layer's moves are routed by, and the way round for each (a port of the reference's AvoidCrossingPerimeters) |
@@ -102,8 +102,8 @@ cargo run --release -p edge-cli -- bake project.3mf --out baked.3mf
 # --timings says how long each stage of a slice took (on stdout, never in the G-code).
 cargo run --release -p edge-cli -- save model.stl --out model.3mf --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1"
-# Every object of a model as one STEP file of solids, as the reference's --export-step; every part is the
-# flat faces of its mesh ("Writing STEP files")
+# Every object of a model as one STEP file of solids, as the reference's --export-step; a part that came from
+# a STEP file keeps its exact surfaces, any other is the flat faces of its mesh ("Writing STEP files")
 cargo run --release -p edge-cli -- export-step project.3mf --out project.step
 ```
 
@@ -8490,7 +8490,7 @@ million triangles, edges more than 0.05 mm (and 5 %) beside their curve or
 surface. A shell that is not closed is opened with a note. Colours are not
 read, nor does the reference.
 
-`tools/make_step.py` writes 38 files, one for each kind of surface, unit
+`tools/make_step.py` writes 39 files, one for each kind of surface, unit
 and assembly, with their volume and area by formula. At the defaults, every
 one is closed and within 0.13 % of its volume (what chords cut off):
 
@@ -8501,6 +8501,7 @@ one is closed and within 0.13 % of its volume (what chords cut off):
 | `sphere_seam` | 904.8 | -0.064 % | 23352 | -0.073 % | 19950 |
 | `sphere_bitten` | 469.1 | -0.071 % | 15602 | -88.413 % | 2788 |
 | `torus_seams` | 1421.2 | -0.065 % | 38714 | -0.084 % | 38196 |
+| `torus_boss` | 1427.7 | -0.074 % | 37154 | -99.549 % | 838 |
 | `apple` | 1537.7 | -0.063 % | 27482 | -3.783 % | 47532 |
 | `spheroid` | 603.2 | -0.096 % | 16046 | -0.048 % | 68248 |
 | `sphere_spline` | 904.8 | -0.060 % | 24314 | -0.043 % | 42748 |
@@ -8509,9 +8510,9 @@ one is closed and within 0.13 % of its volume (what chords cut off):
 | `bracket` | 6127.8 | +0.001 % | 1672 | +0.001 % | 1672 |
 | `assembly` | 1426.2 | -0.015 % | 660 | -0.015 % | 660 |
 
-The reference's `apple` (a torus wider than its ring), `sphere_offset` and
-`sphere_bitten` (a cut sphere without a seam) are wrong meshes that say
-nothing. Bodies without a formula agree to 0.01 %: a plate with 1600 holes,
+The reference's `apple` (a torus wider than its ring), `sphere_offset`,
+`sphere_bitten` (a cut sphere without a seam) and `torus_boss` (a torus with
+a boss, the same) are wrong meshes that say nothing. Bodies without a formula agree to 0.01 %: a plate with 1600 holes,
 a coil of splines, a cross-drilled bar. Of real files only three programs'
 were at hand: the reference's own SpeedTestStructure from Rhino 7 (`.stp`,
 3 187 276 mm³ here, 3 187 271 there with 22 open sides) and from Autodesk's
@@ -8551,9 +8552,50 @@ and seam parts are left out with a note. An open mesh is a surface, with a
 note. The file holds no time, user or folder, and is the same bytes on every
 run; it is written beside its place and put there when it is whole.
 
-**Every part is flat faces**, one that came from a STEP file too: a cylinder
-is as many strips as its mesh has. The reference gives such a part the exact
-surfaces of its source, while it can read that and the part is unchanged.
+**A part that came from a STEP file keeps its exact surfaces**: the file is
+read again and its solid is written with its own entities, in its own unit
+and as exactly as the file says, turned and moved to where the part stands
+(`edge_step::Source`). Nothing else is taken from the file: no name, person,
+company, date or path, and a curve that is given in space and on its surfaces
+too is written once. Every other part is the flat faces of its mesh: a
+cylinder is as many strips as that has.
+
+The file is the one the part keeps as its source, as "Reload from disk" has
+it; a saved project names it with its folder. A part is that file's solid
+still when
+
+- every corner of the solid is a vertex of the mesh, to 0.0002 mm (and the
+  precision of the mesh), and the mesh is closed;
+- every triangle of the mesh stands over a face of the solid that faces the
+  same way, its corners on that face's exact surface, its middle no farther
+  off than a deflection comes to, and no part of the solid is without mesh;
+- both have as many pieces and holes, and hold as much;
+- the solid is sound by itself: closed, its faces the right way round, its
+  edges on its surfaces to 0.02 mm, a surface that closes on itself cut open
+  along a line of its own, made of entities this reader knows;
+- other programs read it as it is meant, as far as is known. Open CASCADE,
+  which many are built on, takes the wrong side of some faces without a seam;
+- the part was only turned and moved. A mirrored or scaled one is flat faces.
+
+Where one of these fails the part is flat faces, with a note of which. It is
+found by its name first and then by its shape, and written where its mesh is,
+so two solids of one name or one shape are not taken for each other. A piece
+of a part (a cut, a split) has no source any more, and no note.
+
+Of the 39 files of `tools/make_step.py` 32 come back exact however finely they
+were meshed (0.003 mm and 0.5, 0.01 and 0.1, 0.1 and 1 radian), to the same
+bytes. Turned and moved, the reference reads each with the volume its source
+has there, to 0.002 %. The other seven are flat: triangles without a surface
+(`tessellated`), flat faces that do not say their plane (`facets`), faces the
+wrong way round (`spheroid`) and the four the reference reads wrong in the
+table of "STEP files". The
+reference's calibration model (572 faces, 67,000 triangles) takes 0.4 s. Of
+39,000 sources spoiled at random after the part was made (`hostile.rs`) none
+gave another solid than the part's, as read here; one took 20 s. They came to
+3,048 different files. The reference reads 3,042 of them as the part's solid
+too, to 0.06 %. Of the other six two have a number in a form that is refused
+now, and in four a knot of a spline was moved, which leaves the solid as it is
+but not the reference's mesh of it.
 
 What differs on purpose, on the 3DBenchy (225,154 triangles, a closed mesh of
 15,550.53 mm³), both files read back here and by the reference:

@@ -2,13 +2,15 @@
 //! reference has Open CASCADE do (`src/libslic3r/Format/STEPExport.cpp`), by
 //! its rules. A mesh is the solid its triangles enclose, those in one plane
 //! one face ([`planar`]); round shapes stay as many flat faces as the mesh
-//! has. An object of one part is a product by the object's name, one of
+//! has. One whose mesh is still that of a STEP file's solid is written as
+//! that file has it ([`passed`]). An object of one part is a product by the object's name, one of
 //! several an assembly of its parts, and several objects are an assembly of
 //! them all. Everything is written where it stands.
 //!
 //! The file says no time, no user and no folder, so the same model gives the
 //! same bytes.
 
+pub(crate) mod passed;
 mod planar;
 
 use std::fmt::Write as _;
@@ -19,6 +21,7 @@ use edge_mesh::{Mesh, Transform};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
+use crate::exact::Exact;
 use crate::math::{P3, sub, unit};
 use planar::{Flattened, Piece, along, check, flatten};
 
@@ -31,6 +34,9 @@ pub struct Shape<'a> {
     pub place: Transform,
     /// Red, green and blue.
     pub colour: Option<[u8; 3]>,
+    /// The solids the mesh was made of, where they are to go; written in the
+    /// mesh's stead.
+    pub exact: Option<Exact<'a>>,
 }
 
 /// One object, in one of its copies.
@@ -45,6 +51,8 @@ pub struct Object<'a> {
 pub struct Written {
     pub objects: usize,
     pub parts: usize,
+    /// Parts written with the surfaces of their source.
+    pub exact: usize,
     /// Parts of which at least a piece is a surface, not a solid.
     pub open_parts: usize,
     pub solids: usize,
@@ -78,11 +86,26 @@ pub fn write(
     let mut solid: Vec<(&str, Vec<Solid>)> = Vec::new();
     for object in objects {
         let flat = (object.parts.par_iter())
-            .map(|part| placed(part, stop))
+            .map(|part| match part.exact {
+                Some(_) => Ok(None),
+                None => placed(part, stop),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut parts = Vec::new();
         for (part, flat) in object.parts.iter().zip(flat) {
             let warn = |text: String| format!("{}: {text}", part.name);
+            if let Some(exact) = &part.exact {
+                written.parts += 1;
+                written.exact += 1;
+                written.solids += exact.solids.len();
+                written.faces += exact.faces;
+                parts.push(Solid {
+                    name: &part.name,
+                    made: Made::Exact(exact),
+                    colour: part.colour,
+                });
+                continue;
+            }
             let Some(flat) = flat else {
                 // One without a triangle is passed over without a word.
                 if !part.mesh.triangles.is_empty() {
@@ -118,7 +141,7 @@ pub fn write(
             }
             parts.push(Solid {
                 name: &part.name,
-                flat,
+                made: Made::Flat(flat),
                 colour: part.colour,
             });
         }
@@ -136,6 +159,8 @@ pub fn write(
         text: String::new(),
         styles: FxHashMap::default(),
         styled: Vec::new(),
+        spaces: FxHashMap::default(),
+        flat: None,
     };
     file.whole(name, &solid, stop)?;
     Ok(written)
@@ -143,8 +168,13 @@ pub fn write(
 
 struct Solid<'a> {
     name: &'a str,
-    flat: Flattened,
+    made: Made<'a>,
     colour: Option<[u8; 3]>,
+}
+
+enum Made<'a> {
+    Flat(Flattened),
+    Exact(&'a Exact<'a>),
 }
 
 fn placed(part: &Shape, stop: &AtomicBool) -> Result<Option<Flattened>, WriteError> {
@@ -170,18 +200,21 @@ impl std::fmt::Display for Real {
         let Real(value, digits) = *self;
         // Adding nothing makes -0 a 0.
         let value = (value * digits).round() / digits + 0.0;
-        let value = if value.is_finite() { value } else { self.0 };
-        // Shortest that reads back the same; only an exponent lacks a point.
-        let text = format!("{value:?}");
-        match text.split_once('e') {
-            Some((m, e)) if !m.contains('.') => write!(f, "{m}.E{e}"),
-            Some((m, e)) => write!(f, "{m}E{e}"),
-            None => f.write_str(
-                text.strip_suffix('0')
-                    .filter(|t| t.ends_with('.'))
-                    .unwrap_or(&text),
-            ),
-        }
+        real(f, if value.is_finite() { value } else { self.0 })
+    }
+}
+
+/// The shortest that reads back the same; only an exponent lacks a point.
+fn real(f: &mut std::fmt::Formatter<'_>, value: f64) -> std::fmt::Result {
+    let text = format!("{value:?}");
+    match text.split_once('e') {
+        Some((m, e)) if !m.contains('.') => write!(f, "{m}.E{e}"),
+        Some((m, e)) => write!(f, "{m}E{e}"),
+        None => f.write_str(
+            text.strip_suffix('0')
+                .filter(|t| t.ends_with('.'))
+                .unwrap_or(&text),
+        ),
     }
 }
 
@@ -273,7 +306,11 @@ struct File<W> {
     text: String,
     /// The style of each colour.
     styles: FxHashMap<[u8; 3], u32>,
-    styled: Vec<u32>,
+    /// What has a colour, each with its context.
+    styled: Vec<(u32, u32)>,
+    /// The contexts of sources, by their units and how exact they are.
+    spaces: FxHashMap<[u64; 3], u32>,
+    flat: Option<u32>,
 }
 
 impl<W: Write> File<W> {
@@ -298,9 +335,14 @@ impl<W: Write> File<W> {
              FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n",
             quoted(name)
         )?;
-        // One precision for all: the coarsest.
+        // One precision for all that is flat: the coarsest.
         let tolerance = (objects.iter().flat_map(|(_, parts)| parts))
-            .fold(0.0f64, |most, part| most.max(part.flat.tolerance));
+            .filter_map(|part| match &part.made {
+                Made::Flat(flat) => Some(flat.tolerance),
+                Made::Exact(_) => None,
+            })
+            .reduce(f64::max)
+            .unwrap_or(1e-4);
         let common = self.common(tolerance)?;
         let mut products = Vec::new();
         for (name, parts) in objects {
@@ -319,12 +361,14 @@ impl<W: Write> File<W> {
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             self.assembly(stem, &products, common)?;
         }
-        if !self.styled.is_empty() {
-            let styled = std::mem::take(&mut self.styled);
+        let mut styled = std::mem::take(&mut self.styled);
+        styled.sort_unstable();
+        for of_one in styled.chunk_by(|a, b| a.0 == b.0) {
+            let items: Vec<u32> = of_one.iter().map(|(_, item)| *item).collect();
             self.add(format_args!(
                 "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{})",
-                Refs(&styled),
-                common.space
+                Refs(&items),
+                of_one[0].0
             ))?;
         }
         self.out.write_all(b"ENDSEC;\nEND-ISO-10303-21;\n")?;
@@ -354,19 +398,24 @@ impl<W: Write> File<W> {
         let steradian = self.add(format_args!(
             "(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())"
         ))?;
-        let close = self.add(format_args!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{mm},'distance_accuracy_value','confusion accuracy')",
-            Real(tolerance, PLACE)
-        ))?;
-        let space = self.add(format_args!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{close}))\
-             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{radian},#{steradian}))REPRESENTATION_CONTEXT('',''))"
-        ))?;
+        let space = self.space_of([mm, radian, steradian], Real(tolerance, PLACE))?;
         Ok(Common {
             product,
             stage,
             space,
         })
+    }
+
+    /// The context of lengths, angles and solid angles in these units.
+    fn space_of(&mut self, units: [u32; 3], close: Real) -> io::Result<u32> {
+        let [long, angle, solid] = units;
+        let close = self.add(format_args!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({close}),#{long},'distance_accuracy_value','confusion accuracy')"
+        ))?;
+        self.add(format_args!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{close}))\
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{long},#{angle},#{solid}))REPRESENTATION_CONTEXT('',''))"
+        ))
     }
 
     /// Where everything is measured from.
@@ -449,24 +498,29 @@ impl<W: Write> File<W> {
         common: Common,
         stop: &AtomicBool,
     ) -> Result<Product, WriteError> {
-        let space = common.space;
         let name = quoted(name);
         let [definition, of] = self.product(&name, common)?;
         let origin = self.origin()?;
         let (mut solids, mut surfaces) = (Vec::new(), Vec::new());
-        for piece in &part.flat.pieces {
-            let item = self.piece(&name, piece, stop)?;
-            if piece.open {
-                surfaces.push(item);
-            } else {
-                solids.push(item);
+        let mut space = common.space;
+        match &part.made {
+            Made::Flat(flat) => {
+                for piece in &flat.pieces {
+                    let item = self.piece(&name, piece, stop)?;
+                    if piece.open {
+                        surfaces.push(item);
+                    } else {
+                        solids.push(item);
+                    }
+                }
             }
+            Made::Exact(exact) => (solids, space) = self.passed(exact, stop)?,
         }
         if let Some(colour) = part.colour {
             let style = self.style(colour)?;
             for item in solids.iter().chain(&surfaces) {
                 let styled = self.add(format_args!("STYLED_ITEM('color',(#{style}),#{item})"))?;
-                self.styled.push(styled);
+                self.styled.push((space, styled));
             }
         }
         let kind = match (solids.is_empty(), surfaces.is_empty()) {

@@ -23,6 +23,11 @@ pub struct Cut {
     pub points: Vec<P3>,
     pub triangles: Vec<[u32; 3]>,
     pub notes: Vec<String>,
+    /// Whether faces had to be turned round: the file has them wrong.
+    pub turned: bool,
+    /// How many of the triangles each face has, in their order; none for
+    /// ready ones.
+    pub of_faces: Vec<usize>,
 }
 
 impl Solid {
@@ -35,6 +40,10 @@ impl Solid {
         self.shape.kind
     }
 
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
     pub fn cut(&self, fine: Fineness, stop: &AtomicBool) -> Result<Cut, StepError> {
         let shape = &self.shape;
         if let Some(ready) = &shape.ready {
@@ -42,9 +51,11 @@ impl Solid {
                 points: ready.points.clone(),
                 triangles: ready.triangles.clone(),
                 notes: vec![],
+                turned: false,
+                of_faces: vec![],
             };
             if shape.kind == Kind::Solid {
-                outside_out(&cut.points, &mut cut.triangles, false);
+                cut.turned = outside_out(&cut.points, &mut cut.triangles, false);
             }
             return Ok(cut);
         }
@@ -100,6 +111,8 @@ impl Solid {
             points: lines.points,
             triangles: vec![],
             notes,
+            turned: false,
+            of_faces: vec![],
         };
         let mut parts = Vec::with_capacity(faces.len());
         for mesh in meshes {
@@ -116,12 +129,13 @@ impl Solid {
                     .collect::<Vec<_>>(),
             );
         }
+        cut.of_faces = parts.iter().map(Vec::len).collect();
         if shape.kind == Kind::Solid {
             let mut first = 0;
             for shell in &shape.shells {
                 let own = &mut parts[first..first + shell.faces.len()];
                 first += shell.faces.len();
-                agree(own);
+                cut.turned |= agree(own);
                 let gaps = gaps(own);
                 if gaps > 0 {
                     cut.notes.push(format!(
@@ -130,7 +144,7 @@ impl Solid {
                     ));
                 }
                 let mut triangles: Vec<[u32; 3]> = own.concat();
-                outside_out(&cut.points, &mut triangles, shell.hollow);
+                cut.turned |= outside_out(&cut.points, &mut triangles, shell.hollow);
                 cut.triangles.extend(triangles);
             }
         } else {
@@ -140,7 +154,7 @@ impl Solid {
     }
 }
 
-fn edges_of(face: &Face) -> impl Iterator<Item = usize> {
+pub fn edges_of(face: &Face) -> impl Iterator<Item = usize> {
     face.loops
         .iter()
         .flat_map(|bound| match bound {
@@ -211,11 +225,11 @@ fn gaps(parts: &[Vec<[u32; 3]>]) -> usize {
 
 /// Turns faces around that lie the other way than their neighbours, which
 /// some writers' files have. The largest one is taken to be right; if it is
-/// not, the volume will say so.
-fn agree(parts: &mut [Vec<[u32; 3]>]) {
+/// not, the volume will say so. Answers whether there was one.
+fn agree(parts: &mut [Vec<[u32; 3]>]) -> bool {
     let clashes = |held: &[u32; 2]| held[0] != held[1] && held[0] + held[1] == 2;
     if !sides(parts).values().any(clashes) {
-        return;
+        return false;
     }
     let mut by_side: FxHashMap<[u32; 2], Vec<(usize, bool)>> = FxHashMap::default();
     for (part, triangles) in parts.iter().enumerate() {
@@ -267,10 +281,12 @@ fn agree(parts: &mut [Vec<[u32; 3]>]) {
             }
         }
     }
+    true
 }
 
-/// A shell holds what is inside it, a hollow one what is outside.
-fn outside_out(points: &[P3], triangles: &mut [[u32; 3]], hollow: bool) {
+/// A shell holds what is inside it, a hollow one what is outside. Answers
+/// whether it had to be turned for that.
+fn outside_out(points: &[P3], triangles: &mut [[u32; 3]], hollow: bool) -> bool {
     let total: f64 = triangles
         .iter()
         .map(|triangle| {
@@ -278,11 +294,13 @@ fn outside_out(points: &[P3], triangles: &mut [[u32; 3]], hollow: bool) {
             volume(a, b, c)
         })
         .sum();
-    if (total < 0.0) != hollow && total != 0.0 {
+    let wrong = (total < 0.0) != hollow && total != 0.0;
+    if wrong {
         for triangle in triangles {
             triangle.swap(1, 2);
         }
     }
+    wrong
 }
 
 /// Makes one edge of two that lie on each other where the file gives every

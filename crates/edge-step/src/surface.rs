@@ -308,6 +308,15 @@ impl Surface {
         }
     }
 
+    /// Points all over a surface that may go anywhere between its edges.
+    pub fn samples(&self) -> Vec<P3> {
+        match self {
+            Surface::Spline(net) => net.seeds.iter().map(|(_, point)| *point).collect(),
+            Surface::Offset { base, .. } => base.samples(),
+            _ => vec![],
+        }
+    }
+
     pub fn poles(&self) -> Vec<Pole> {
         match self {
             Surface::Cone {
@@ -521,6 +530,13 @@ impl Surface {
                 if out(step[axis]) {
                     step[axis] = 0.0;
                     step[1 - axis] = if other > 0.0 { -along / other } else { 0.0 };
+                }
+            }
+            // By a pole a step may be any number of turns long; the whole
+            // ones lead nowhere but lose the place its digits.
+            for (step, period) in step.iter_mut().zip(periods) {
+                if let Some(period) = period {
+                    *step %= period;
                 }
             }
             let mut better = false;

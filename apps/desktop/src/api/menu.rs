@@ -1861,15 +1861,17 @@ impl Session {
         }))
     }
 
-    /// "Export as STEP..." (Plater.cpp `export_step`): solids of flat faces,
-    /// by name and colour, to `path` (".step" added to a name without it or
+    /// "Export as STEP..." (Plater.cpp `export_step`): solids by name and
+    /// colour, with the exact surfaces of the STEP file a part came from or
+    /// else the flat faces of its mesh, to `path` (".step" added to a name without it or
     /// ".stp"), with `suggest` and `replace` as for an STL. `copies`, and
     /// `part` of one of them, where they stand in the project; else what is
     /// on `plate`, or the plate shown, from the plate's corner. Answers
-    /// `{ path, parts, open, solids, faces, warnings }`.
+    /// `{ path, parts, exact, open, solids, faces, warnings }`.
     ///
-    /// **Differs**: one part alone can be written too, and a part that came
-    /// from a STEP file is flat faces as well (edge_engine::export_step).
+    /// **Differs**: one part alone can be written too, and a part from a
+    /// STEP file that was mirrored or scaled is flat faces
+    /// (edge_engine::export_step).
     fn export_step(&self, args: &Value) -> Result<Value, String> {
         let (model, name) = self.export_model(args)?;
         let picked = Picked::of(&model, args)?;
@@ -1907,6 +1909,7 @@ impl Session {
         Ok(json!({
             "path": shown(&path),
             "parts": written.parts,
+            "exact": written.exact,
             "open": written.open_parts,
             "solids": written.solids,
             "faces": written.faces,

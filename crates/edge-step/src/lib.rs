@@ -1,6 +1,7 @@
 //! Reads STEP files (ISO 10303-21 with the exact shapes of AP203, AP214 and
 //! AP242, and AP242's ready triangles) and makes meshes of their solids, and
-//! writes meshes as the solids of flat faces they are ([`write`]).
+//! writes meshes as the solids of flat faces they are, or as those of the
+//! file they came from ([`write`], [`Source`]).
 //!
 //! The C++ slicer has Open CASCADE do this (`src/libslic3r/Format/STEP.cpp`);
 //! nothing of that library is here. What is the same is what comes out: one
@@ -15,6 +16,7 @@
 
 mod clip;
 mod curve;
+mod exact;
 mod face;
 mod math;
 mod outline;
@@ -38,6 +40,7 @@ use crate::shape::{Kind, Reader, Units};
 use crate::solid::Solid;
 use crate::tree::Body;
 
+pub use crate::exact::{Exact, Found, Source};
 pub use crate::write::{Object, Shape, WriteError, Written, write};
 
 #[derive(Debug, thiserror::Error)]
@@ -148,8 +151,11 @@ impl StepFile {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, StepError> {
-        let data = part21::read(bytes)?;
-        let reader = Reader { data: &data };
+        Self::of(&part21::read(bytes)?)
+    }
+
+    fn of(data: &part21::Data) -> Result<Self, StepError> {
+        let reader = Reader { data };
         let bodies = tree::bodies(reader)?;
         // The same shape is read and cut once.
         let mut numbers: FxHashMap<(u64, [u64; 2]), usize> = FxHashMap::default();

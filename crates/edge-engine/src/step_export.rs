@@ -7,18 +7,25 @@
 //! "name #2" where there are several, and what is not printed stays out.
 //! Negative parts are not cut out either, which is said.
 //!
-//! **Differs**: every part is written as the flat faces of its mesh. The
-//! reference gives a part that came from a STEP file the exact surfaces of
-//! that file, when it can still read it and the part was not changed since.
+//! A part that came from a STEP file is written with the exact surfaces of
+//! that file, as long as the file is where the part has it from, its mesh is
+//! still that of a solid in there and it was only turned and moved since.
+//! Every other one is the flat faces of its mesh, and of one from a STEP
+//! file it is said why.
+//!
+//! **Differs**: the reference writes a part exact that was mirrored or made
+//! larger too; here it is flat faces.
 
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use edge_3mf::{Part, PartKind};
 use edge_mesh::Transform;
-use edge_step::{Object, Shape, WriteError, Written};
+use edge_step::{Found, Object, Shape, Source, WriteError, Written};
+use rustc_hash::FxHashMap;
 
+use crate::step::is_step;
 use crate::{Failure, Model, ModelObject};
 
 /// What of a model is written.
@@ -53,10 +60,16 @@ pub fn export_step(
     };
     let leaf = (path.file_name()).map(|leaf| leaf.to_string_lossy().into_owned());
     let leaf = leaf.ok_or_else(|| format!("{}: this is not the name of a file", path.display()))?;
-    let (objects, left_out) = objects(model, of, colours);
+    let ToWrite {
+        mut objects,
+        parts,
+        left_out,
+    } = objects(model, of, colours);
     if objects.is_empty() {
         return Err(failed(WriteError::Empty));
     }
+    let sources = Sources::of(&parts);
+    let flat = sources.give(&mut objects, &parts, stop);
     let beside = path.with_file_name(format!(".{leaf}.{}.part", std::process::id()));
     let made = (|| {
         let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(&beside)?);
@@ -68,6 +81,7 @@ pub fn export_step(
     })();
     match made {
         Ok(mut written) => {
+            written.warnings.splice(0..0, flat);
             written.warnings.extend(left_out);
             Ok(written)
         }
@@ -78,8 +92,90 @@ pub fn export_step(
     }
 }
 
-/// The objects to write, and what is to be said of the parts left out.
-fn objects<'a>(model: &'a Model, of: StepOf, colours: &[String]) -> (Vec<Object<'a>>, Vec<String>) {
+/// The STEP files that parts came from, each read once, or why it is not.
+struct Sources(FxHashMap<PathBuf, Result<Source, String>>);
+
+impl Sources {
+    fn of(parts: &[(&Part, String)]) -> Self {
+        let mut read = FxHashMap::default();
+        for file in parts
+            .iter()
+            .filter_map(|(part, _)| Some(source_of(part)?.file))
+        {
+            read.entry(file).or_insert_with_key(|file| open(file));
+        }
+        Self(read)
+    }
+
+    /// Gives the shapes of `objects`, which are those of `parts` in their
+    /// order, the solids of their sources. Answers what is to be said of
+    /// those from STEP files that have none.
+    fn give<'a>(
+        &'a self,
+        objects: &mut [Object<'a>],
+        parts: &[(&'a Part, String)],
+        stop: &AtomicBool,
+    ) -> Vec<String> {
+        // A part is looked for once, however many copies there are of it.
+        let mut looked: FxHashMap<*const Part, Result<Found<'a>, &'a str>> = FxHashMap::default();
+        let mut flat: Vec<String> = Vec::new();
+        let shapes = objects.iter_mut().flat_map(|object| &mut object.parts);
+        for (shape, &(part, ref name)) in shapes.zip(parts) {
+            let Some(from) = source_of(part).filter(|_| !part.mesh.triangles.is_empty()) else {
+                continue;
+            };
+            let found = looked.entry(part).or_insert_with(|| {
+                let source = self.0[&from.file].as_ref().map_err(String::as_str)?;
+                let own = part.name.as_deref().unwrap_or_default();
+                source.find(own, &part.mesh, from.offset, stop)
+            });
+            let why = match found {
+                Ok(found) => {
+                    shape.exact = found.at(&shape.place);
+                    "it was mirrored, scaled or skewed"
+                }
+                Err(why) => why,
+            };
+            let said = format!("{name}: exported from its mesh ({why})");
+            if shape.exact.is_none() && !flat.contains(&said) {
+                flat.push(said);
+            }
+        }
+        flat
+    }
+}
+
+/// What a part was read from, if that was a STEP file.
+fn source_of(part: &Part) -> Option<edge_3mf::Source> {
+    let source = part.kept.as_deref()?.source()?;
+    is_step(&source.file).then_some(source)
+}
+
+fn open(file: &Path) -> Result<Source, String> {
+    // What a project made for others says; the file of that name in the
+    // folder at hand would be any.
+    if !file.is_absolute() {
+        return Err("the project does not say the folder of its source STEP file".into());
+    }
+    if !file.is_file() {
+        return Err(format!("its source STEP file is gone: {}", file.display()));
+    }
+    Source::open(file).map_err(|error| {
+        let file = file.display();
+        format!("its source STEP file cannot be read: {file}: {error}")
+    })
+}
+
+/// The objects to write.
+struct ToWrite<'a> {
+    objects: Vec<Object<'a>>,
+    /// The parts of all objects, one after the other, and how to call them.
+    parts: Vec<(&'a Part, String)>,
+    /// What is to be said of the parts left out.
+    left_out: Vec<String>,
+}
+
+fn objects<'a>(model: &'a Model, of: StepOf, colours: &[String]) -> ToWrite<'a> {
     let colours: Vec<Option<[u8; 3]>> = (colours.iter()).map(|text| colour(text)).collect();
     let shape = |object: &ModelObject, part: &'a Part, at: usize, place: &Transform| Shape {
         name: match part.name.as_deref() {
@@ -91,18 +187,31 @@ fn objects<'a>(model: &'a Model, of: StepOf, colours: &[String]) -> (Vec<Object<
         place: part.transform.then(place),
         colour: (model.part_filament(object, part).checked_sub(1))
             .and_then(|at| *colours.get(at)?),
+        exact: None,
     };
+    // The app's list shows an object of one part by the object's name alone.
+    let called = |object: &ModelObject, shape: &Shape| match object.name() {
+        name if object.parts() == 1 && !name.is_empty() => name.to_owned(),
+        _ => shape.name.clone(),
+    };
+    let mut written = Vec::new();
     if let StepOf::Part { copy, part } = of {
         let found = model.objects().iter().find_map(|object| {
             let copy = object.copies().iter().find(|held| held.id() == copy)?;
             let at = (object.shape().part_ids().iter()).position(|id| *id == part)?;
-            let part = shape(object, object.shape().parts().get(at)?, at, &copy.world());
+            let part = object.shape().parts().get(at)?;
+            let made = shape(object, part, at, &copy.world());
+            written.push((part, called(object, &made)));
             Some(Object {
-                name: part.name.clone(),
-                parts: vec![part],
+                name: made.name.clone(),
+                parts: vec![made],
             })
         });
-        return (found.into_iter().collect(), Vec::new());
+        return ToWrite {
+            objects: found.into_iter().collect(),
+            parts: written,
+            left_out: Vec::new(),
+        };
     }
     let (mut negative, mut others) = (0, 0);
     let mut objects = Vec::new();
@@ -128,7 +237,11 @@ fn objects<'a>(model: &'a Model, of: StepOf, colours: &[String]) -> (Vec<Object<
                 },
                 parts: (parts.iter().enumerate())
                     .filter(|(_, part)| part.kind == PartKind::Normal)
-                    .map(|(at, part)| shape(object, part, at, &place))
+                    .map(|(at, part)| {
+                        let made = shape(object, part, at, &place);
+                        written.push((part, called(object, &made)));
+                        made
+                    })
                     .collect(),
             });
         }
@@ -150,7 +263,11 @@ fn objects<'a>(model: &'a Model, of: StepOf, colours: &[String]) -> (Vec<Object<
             "{others} modifiers, support blockers or enforcers and seam parts were not exported"
         ));
     }
-    (objects, left_out)
+    ToWrite {
+        objects,
+        parts: written,
+        left_out,
+    }
 }
 
 /// A filament's colour: "#RRGGBB", or with how solid it is after that.
