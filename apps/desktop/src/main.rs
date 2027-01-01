@@ -217,14 +217,20 @@ fn pick(
             .add_filter("OBJ files", &["obj"])
             .set_file_name(suggested.unwrap_or_else(|| "print.obj".into()))
             .blocking_save_file(),
-        // "Export all objects as one STL..." (Plater.cpp `get_export_file`,
-        // FT_STL); the system's dialog asks before a file is replaced.
-        "stl" => {
-            let suggested =
-                std::path::PathBuf::from(suggested.unwrap_or_else(|| "Untitled.stl".into()));
+        // "Export all objects as one STL..." and "Export as STEP..."
+        // (Plater.cpp `get_export_file`, FT_STL and FT_STEP); the system's
+        // dialog asks before a file is replaced.
+        "stl" | "step" => {
+            let (kind, endings): (_, &[&str]) = match &*what {
+                "stl" => ("STL", &["stl"]),
+                _ => ("STEP", &["step", "stp"]),
+            };
+            let suggested = std::path::PathBuf::from(
+                suggested.unwrap_or_else(|| format!("Untitled.{}", endings[0])),
+            );
             let mut dialog = dialog
-                .set_title("Export STL file:")
-                .add_filter("STL files", &["stl"]);
+                .set_title(format!("Export {kind} file:"))
+                .add_filter(format!("{kind} files"), endings);
             if let Some(dir) = suggested.parent().filter(|dir| dir.is_dir()) {
                 dialog = dialog.set_directory(dir);
             }

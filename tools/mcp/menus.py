@@ -179,6 +179,17 @@ def main():
         after = {one["path"]: one for one in call("object_menu", {"object": 1})["entries"]}
         held("picked rows did what they say", after["Print settings>Flush into this object"]["checked"] and not after["Printable"]["checked"] and any(path.startswith("Shape>Restore to") for path in after),
              [one for path, one in after.items() if path.startswith(("Shape>", "Print")) and one["enabled"]])
+        # "Export as STEP..." of an object and of a part of one.
+        for place, path, name in (({"object": 1}, "File>Export as STEP...", "object.step"), ({"object": 0, "part": 1}, "File>Export part as STEP...", "part.step")):
+            call("object_menu_click", {**place, "path": path})
+            call("app_wait", {"for": "dialog", "timeout_s": 10})
+            call("dialog_answer", {"path": name})
+            call("app_wait", {"for": "idle"})
+            file = Path(folder) / "mcp" / "out" / name
+            until = time.monotonic() + 10
+            while not file.exists() and time.monotonic() < until:
+                time.sleep(0.1)
+            held(f"{path} writes a solid", file.exists() and file.read_text(encoding="ascii").count("=MANIFOLD_SOLID_BREP(") == 1)
         # What the rows of paint, filaments and joined parts do.
         def picked(place, path):
             call("object_menu_click", {**place, "path": path})

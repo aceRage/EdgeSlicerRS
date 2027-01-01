@@ -63,6 +63,7 @@ fn every_id_is_one_entrys_on_each_system() {
         "import.model",
         "export.stl",
         "export.stls",
+        "export.step",
         "export.gcode",
         "export.toolpaths",
         "edit.undo",
@@ -581,6 +582,76 @@ fn a_selection_or_one_part_exports_as_an_stl_named_by_the_object() {
         assert_eq!(session.call("export_stl", &args).unwrap_err(), said);
     }
     assert!(!at("no.stl").exists());
+}
+
+#[test]
+fn a_plate_a_selection_or_one_part_exports_as_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_in(dir.path());
+    ask(
+        &session,
+        "project_open",
+        json!({ "path": reference(THREE_PLATES) }),
+    );
+    let (copies, on_plate, part, sizes) = {
+        let state = super::lock(&session.state);
+        let model = &state.projects[0].file.as_ref().unwrap().model;
+        // The printed parts' sizes of a copy.
+        let sizes = |copy: &u64| -> Vec<f64> {
+            let mut objects = model.objects().iter();
+            let of = objects.find(|o| o.copies().iter().any(|held| held.id() == *copy));
+            (of.unwrap().shape().parts().iter())
+                .filter(|part| part.kind == edge_3mf::PartKind::Normal)
+                .map(|part| part.mesh.signed_volume())
+                .collect()
+        };
+        let copies: Vec<u64> = (model.objects().iter())
+            .flat_map(|object| object.copies().iter().map(|copy| copy.id()))
+            .collect();
+        let on: usize = (copies.iter())
+            .filter(|copy| model.plate_of(**copy) == Some(1))
+            .map(|copy| sizes(copy).len())
+            .sum();
+        let part = model.objects()[0].shape().part_ids()[0];
+        let sizes = [sizes(&copies[0]), sizes(&copies[1])].concat();
+        (copies, (model.plates()[1].id(), on), part, sizes)
+    };
+    let step = |args: Value| ask(&session, "export_step", args);
+    let suggested = step(json!({ "suggest": true }))["suggested"].clone();
+    assert!(suggested.as_str().unwrap().ends_with("mcbrim_test.step"));
+    let at = |name: &str| dir.path().join(name);
+    let part = json!({ "path": at("part"), "copies": [copies[0]], "part": part });
+    let part = step(part);
+    assert_eq!(part["path"], shown(&at("part.step")));
+    assert_eq!((&part["parts"], &part["solids"]), (&json!(1), &json!(1)));
+    // ".stp" stays; the mesh that comes back is as large.
+    let stp = at("two.stp");
+    let two = step(json!({ "path": stp, "copies": copies[..2] }));
+    assert_eq!(two["path"], shown(&stp));
+    let volume = |path: &Path| -> f64 {
+        let model = edge_engine::Model::open(path).unwrap();
+        (model.objects().iter().flat_map(|o| o.shape().parts()))
+            .map(|part| part.mesh.signed_volume())
+            .sum()
+    };
+    let (one, both) = (volume(&at("part.step")), volume(&stp));
+    assert!((both - sizes.iter().sum::<f64>()).abs() < 0.5, "{both}");
+    assert!((one - sizes[0]).abs() < 0.5, "{one} of {sizes:?}");
+    // Without copies, a plate.
+    let plate = json!({ "path": at("plate.step"), "plate": on_plate.0 });
+    assert_eq!(step(plate)["parts"], on_plate.1);
+    // There already: asked first.
+    let asked = step(json!({ "path": at("plate.step") }));
+    assert_eq!(asked["exists"], true);
+    // What cannot be written is said, and nothing is left.
+    let nowhere = json!({ "path": at("none").join("x.step") });
+    let error = session.call("export_step", &nowhere).unwrap_err();
+    assert!(error.starts_with("The STEP export failed.\n"), "{error}");
+    let left = std::fs::read_dir(dir.path()).unwrap().flatten();
+    assert!(
+        left.into_iter()
+            .all(|file| !file.file_name().to_string_lossy().ends_with(".part"))
+    );
 }
 
 #[test]

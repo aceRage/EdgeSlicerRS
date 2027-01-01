@@ -233,6 +233,7 @@ fn picks(what: &str) -> Picks {
         "project" => Picks::Save(&[".3mf"]),
         "csv_save" => Picks::Save(&[".csv"]),
         "stl" => Picks::Save(&[".stl"]),
+        "step" => Picks::Save(&[".step", ".stp"]),
         "obj" => Picks::Save(&[".obj"]),
         "folder" => Picks::From,
         "stl_folder" | "preset_folder" => Picks::Into,

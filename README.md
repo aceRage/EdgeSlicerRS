@@ -8537,19 +8537,19 @@ error, none in a panic, the slowest in under 20 s.
 
 ### Writing STEP files
 
-`edge export-step` writes a model's objects as solids (ISO 10303-21, AP214,
-millimetres), as the reference's `--export-step` does with Open CASCADE
-(Format/STEPExport.cpp, BRep/MeshToBRep.cpp); here `edge_step::write` does
-it, without a library. Each printed part is a solid by its name in its
-filament's colour, an object of several parts an assembly of them, each copy
-an object ("name #2"), several objects an assembly by the file's name, all
-where they stand. Triangles in one plane are one face with its holes, a
-straight run of sides is one edge, a closed piece that faces inward is a
-cavity of the solid around it. Negative parts are not cut out, and they, the
-modifiers and the support and seam parts are left out with a note. An open
-mesh is a surface, with a note. The file holds no time, user or folder, and
-is the same bytes on every run; it is written beside its place and put there
-when it is whole.
+`edge export-step`, and the app's "Export as STEP...", write a model's
+objects as solids (ISO 10303-21, AP214, millimetres), as the reference's
+`--export-step` does with Open CASCADE (Format/STEPExport.cpp,
+BRep/MeshToBRep.cpp); here `edge_step::write` does it, without a library.
+Each printed part is a solid by its name in its filament's colour, an object
+of several parts an assembly of them, each copy an object ("name #2"),
+several objects an assembly by the file's name, all where they stand.
+Triangles in one plane are one face with its holes, a straight run of sides
+is one edge, a closed piece that faces inward is a cavity of the solid around
+it. Negative parts are not cut out, and they, the modifiers and the support
+and seam parts are left out with a note. An open mesh is a surface, with a
+note. The file holds no time, user or folder, and is the same bytes on every
+run; it is written beside its place and put there when it is whole.
 
 **Every part is flat faces**, one that came from a STEP file too: a cylinder
 is as many strips as its mesh has. The reference gives such a part the exact

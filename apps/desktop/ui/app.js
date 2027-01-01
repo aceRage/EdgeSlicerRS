@@ -32,8 +32,14 @@ async function send(name, args) {
   return answer;
 }
 
+// Tauri gives a refusal as its bare words; the page reads `message` of it,
+// as of the errors a browser's answers become below.
+function refused(error) {
+  throw error instanceof Error ? error : new Error(String(error));
+}
+
 async function sendRaw(name, args) {
-  if (tauri) return tauri.core.invoke('call', { name, args });
+  if (tauri) return tauri.core.invoke('call', { name, args }).catch(refused);
   const response = await fetch(`/api/${name}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Edge-Token': token },
@@ -48,7 +54,7 @@ async function sendRaw(name, args) {
 // What is answered in bytes (a mesh, a stretch of a print's moves) comes
 // as an ArrayBuffer, by the same two ways.
 async function sendBytes(name, args = {}) {
-  if (tauri) return tauri.core.invoke('call_bytes', { name, args });
+  if (tauri) return tauri.core.invoke('call_bytes', { name, args }).catch(refused);
   const response = await fetch(`/bytes/${name}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Edge-Token': token },
@@ -172,6 +178,7 @@ const asking = {
   csv_save: 'Export the points as (a full path)',
   cafile: 'Path of the CA certificate file (crt or pem)',
   stl: 'Export the STL as (a full path)',
+  step: t('Export STEP file:'),
   obj: 'Export the OBJ as (a full path)',
   stl_folder: 'Path of the folder to export the STL files to',
   presets: 'Path of the configs to import',

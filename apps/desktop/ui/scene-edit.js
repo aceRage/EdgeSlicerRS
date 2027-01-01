@@ -1112,6 +1112,9 @@
           this.fileMenu(objects, null, [
             [`${t('Export as one STL')}...`, () => attempt(() => Menu.exportStl({ copies: ids }))],
             copies.length > 1 && [`${t('Export as STLs')}...`, () => attempt(() => Menu.exportStls({ copies: ids }))],
+            // `append_menu_item_export_step`; its tooltip promises the exact
+            // geometry of parts from STEP files, which is not so here.
+            [`${t('Export as STEP')}...`, () => attempt(() => Menu.exportStep({ copies: ids })), { title: t('Export the selection as a STEP file of solids, every part as the flat faces of its mesh') }],
             one && parts.length === 1 && (parts[0].svg || parts[0].text) && ImageTrace.outlineItem(object.id, parts[0].id, one.id),
             // `append_menu_item_save_custom_model`.
             [`${t('Save to Custom Models')}...`, () => attempt(() => window.CustomModels.save(this.wholeObjects())), window.CustomModels.saves(copies)],
@@ -1301,6 +1304,7 @@
           this.fileMenu([data.objects[items[0].object]], items.map((item) => item.part), [
             // `append_menu_item_export_stl_part`.
             one && [`${t('Export part as STL')}...`, () => attempt(() => Menu.exportStl({ copies: [copy.id], part: ids[0] })), { title: t('Export only the selected part as an STL file, positioned as it sits on the plate') }],
+            one && [`${t('Export part as STEP')}...`, () => attempt(() => Menu.exportStep({ copies: [copy.id], part: ids[0] })), { title: t('Export only the selected part as a STEP file, a solid of the flat faces of its mesh, positioned as it sits on the plate') }],
             // `append_menu_item_export_dxf`.
             drawn && window.ImageTrace.outlineItem(object, ids[0], copy.id),
           ]),
