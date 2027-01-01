@@ -709,9 +709,10 @@ fn prepare_at(
         &volumes("flush_volumes_vector"),
         volumes("nozzle_diameter").len(),
         filaments,
+        crate::flush::by_colour(&settings),
     ) {
         remarks.push(format!(
-            "the project's flushing volumes are not for all of its {filaments} filaments: the changes they leave out are flushed by each filament's own volumes (flush_volumes_vector, 140 mm³ out and in where it has none); recalculate the flushing volumes to have them by colour"
+            "the project's flushing volumes are not for all of its {filaments} filaments: the changes they leave out are worked out from the filaments' colours, and by each filament's own volumes (flush_volumes_vector, 140 mm³ out and in where it has none) where a colour is not known"
         ));
         settings.insert(
             "flush_volumes_matrix",
