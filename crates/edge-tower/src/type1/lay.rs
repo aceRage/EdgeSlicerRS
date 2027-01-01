@@ -1691,7 +1691,9 @@ impl Layer<'_> {
         writer.append("; tower interface\n");
         if let Some((to, usual)) = self.interface_heat(planned.new) {
             self.set_heat(writer, planned.new, to, true, "tower interface temperature");
-            if own.cooldown {
+            // Only from a hotter one: heating up is waited for after the purge
+            // (aceRage/EdgeSlicer#1806).
+            if own.cooldown && to > usual {
                 let why = "tower interface cool down during tower";
                 self.set_heat(writer, planned.new, usual, false, why);
             }
