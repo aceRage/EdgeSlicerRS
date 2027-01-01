@@ -87,6 +87,7 @@ impl Endings<'_> {
 /// ([`crate::band`]): laid on every layer, up to their edge.
 /// An object that ends among a group's layers has those under its last for
 /// a group (`endings`).
+#[allow(clippy::too_many_arguments)]
 pub fn combine_infill(
     layers: &mut [Vec<Surface>],
     kind: SurfaceKind,
