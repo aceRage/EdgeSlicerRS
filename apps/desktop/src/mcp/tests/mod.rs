@@ -128,7 +128,7 @@ fn a_client_finds_the_endpoint_and_its_tools() {
     let tools = copy.ask("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
     assert_eq!(tools[0]["name"], "app_state");
-    assert_eq!(tools.len() + copy.mcp.catalogue.later().len(), 80);
+    assert_eq!(tools.len() + copy.mcp.catalogue.later().len(), 85);
     let wrong = copy.ask("tools/call", json!({ "name": "app_stat" }));
     assert_eq!(wrong["error"]["code"], -32602);
     assert_eq!(wrong["error"]["data"]["did_you_mean"][0], "app_state");
