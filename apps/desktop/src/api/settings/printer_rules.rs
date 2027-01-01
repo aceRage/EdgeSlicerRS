@@ -206,6 +206,7 @@ pub(super) fn toggles(settled: &Settings) -> Toggles {
         "wait_for_temp_on_wipe_tower",
         !semm && supports_wipe_tower_2 && extruders_count > 1,
     );
+    t.field("toolchange_prime_in_model", !semm && extruders_count > 1);
     // Both rates time the dip of a consistent layer time's long waits too,
     // on any printer but a Bambu Lab one.
     for key in ["hotend_cooling_rate", "hotend_heating_rate"] {

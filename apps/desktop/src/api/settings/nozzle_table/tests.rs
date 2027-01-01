@@ -84,7 +84,7 @@ fn it_says_what_a_line_can_be_for_and_what_is_wrong_with_one() {
     for name in [
         "Nozzle: Other layers",
         "Max fan speed threshold: Fan speed",
-        "Speed: (10%, 25%)",
+        "Speed: 25%",
         "Flow ratio",
     ] {
         assert!(named.contains(&name), "{name}: {named:?}");

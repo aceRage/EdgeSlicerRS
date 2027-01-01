@@ -342,6 +342,28 @@ def counted_lists(source):
     return COUNTED_LIST.sub(expand, source)
 
 
+PAIRED_LIST = re.compile(
+    r"for\s*\(\s*const\s+auto\s*&\s*\[\s*(\w+)\s*,\s*(\w+)\s*\]\s*:\s*\{((?:\s*std::pair<[^>]*>\s*\{[^{}]*\}\s*,?)+)\s*\}\s*\)\s*\{([^{}]*)\}")
+
+
+def paired_lists(source):
+    """`source` with each loop over a list of keys and labels written out,
+    as the inset's further depths are made:
+
+        for (const auto &[key, label] : { std::pair<...>{ "a", L("A") }, ... }) {
+            def = this->add(key, coFloat);
+            def->label = label;
+        }
+    """
+    def expand(found):
+        key, label, pairs, body = found.groups()
+        made = ""
+        for first, second in re.findall(r"\{\s*(\"[^\"]*\")\s*,\s*(L\(\"(?:[^\"\\]|\\.)*\"\))\s*\}", pairs):
+            made += re.sub(rf"\badd\(\s*{key}\b", lambda _: f"add({first}", re.sub(rf"=\s*{label}\s*;", lambda _: f"= {second};", body))
+        return made
+    return PAIRED_LIST.sub(expand, source)
+
+
 def notes_written_out(source):
     """`source` with the texts several tooltips end with (`const std::string
     fan_note = L("...");`) written where they are named."""
@@ -356,7 +378,7 @@ def options(source):
     """Every option `PrintConfigDef` defines, by key. The machine limits
     are made in a loop over the axes (`"machine_max_speed_" + axis.name`),
     an option for each axis, `%1%` in their texts being the axis."""
-    source = helpers_written_out(counted_lists(without_comments(source)), r"dev_\w+|add_\w+_override")
+    source = helpers_written_out(paired_lists(counted_lists(without_comments(source))), r"dev_\w+|add_\w+_override")
     source = notes_written_out(source)
     # `if (base->max < FLT_MAX) d->max = base->max;`: a limit it does not
     # have is not copied anyway.
@@ -665,7 +687,10 @@ class Reader:
 
 
 def process_pages(tab):
-    return Reader(tab).read("void TabPrint::build()").finish()
+    # "Frequent" first is the page of the user's own view: copies of the
+    # settings they chose, and nothing until they do.
+    pages = Reader(tab).read("void TabPrint::build()").finish()
+    return [page for page in pages if page["title"] != "Frequent" or page["groups"]]
 
 
 def filament_pages(tab):

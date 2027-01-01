@@ -223,7 +223,16 @@ pub(super) fn toggles(settled: &Settings, index: usize) -> (Toggles, BTreeMap<St
         if is_snapmaker_u1 {
             "Smooth PEI Plate"
         } else {
-            "Smooth PEI Plate / High Temp Plate"
+            "Smooth High Temp Plate"
+        }
+        .to_owned(),
+    );
+    labels.insert(
+        "cool_plate_temp_initial_layer".to_owned(),
+        if is_snapmaker_u1 && !support_multi_bed_types {
+            "Cool Plate"
+        } else {
+            "Smooth Cool Plate"
         }
         .to_owned(),
     );
@@ -398,6 +407,7 @@ mod tests {
             "Cool Steel Plate"
         );
         assert_eq!(labels["hot_plate_temp_initial_layer"], "Smooth PEI Plate");
+        assert_eq!(labels["cool_plate_temp_initial_layer"], "Cool Plate");
     }
 
     #[test]
@@ -441,6 +451,12 @@ mod tests {
         assert_eq!(
             labels["supertack_plate_temp_initial_layer"],
             "Cool Plate (SuperTack)"
+        );
+        // As the list of bed types names them.
+        assert_eq!(labels["cool_plate_temp_initial_layer"], "Smooth Cool Plate");
+        assert_eq!(
+            labels["hot_plate_temp_initial_layer"],
+            "Smooth High Temp Plate"
         );
     }
 

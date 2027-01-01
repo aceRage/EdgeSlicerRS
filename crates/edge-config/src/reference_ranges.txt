@@ -154,6 +154,8 @@ first_layer_travel_acceleration float_or_percent 0 -
 first_layer_travel_jerk float_or_percent 0 -
 first_x_layer_fan_speed floats 0 100
 first_x_layer_optional_fan_speed floats 0 100
+flush_light_wall_brightness percent 0 100
+flush_light_wall_depth float 0.2 10
 full_fan_speed_layer ints 0 1000
 fuzzy_skin_layers_between_ripple_offset int 1 -
 fuzzy_skin_octaves int 1 10
@@ -202,6 +204,10 @@ input_shaping_damp_x float 0 1
 input_shaping_damp_y float 0 1
 input_shaping_freq_x float 0 1000
 input_shaping_freq_y float 0 1000
+inset_depth float 0.05 10
+inset_depth_2 float 0 10
+inset_depth_3 float 0 10
+inset_depth_4 float 0 10
 interlocking_beam_layer_count int 1 -
 interlocking_beam_width float 0.01 -
 interlocking_boundary_avoidance int 0 -

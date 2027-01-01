@@ -354,7 +354,31 @@ pub(crate) fn codes_in(extras: &crate::Extras, kind: PaintKind) -> Vec<(u32, Str
         .collect()
 }
 
+/// Paint the reference keeps on a triangle that nothing here prints by,
+/// each with what it is (`bbs_3mf.cpp` `CUSTOM_INSET_ATTR`,
+/// `CUSTOM_OPEN_TOP_ATTR`). It is kept and written back as it was read.
+const UNPRINTED: [(&str, &str); 2] = [
+    ("paint_inset", "painted insets"),
+    ("paint_open_top", "tops painted to have no top layers"),
+];
+
 impl crate::Part {
+    /// What is painted on the part that is not printed by, in words.
+    pub fn unprinted_paint(&self) -> Vec<&'static str> {
+        let extras = crate::write::extras_of(self);
+        (UNPRINTED.iter())
+            .filter(|(attribute, _)| {
+                extras.is_some_and(|extras| {
+                    (extras.iter()).any(|(_, text)| {
+                        (attributes_of(text).iter())
+                            .any(|(key, value)| key == attribute && !value.is_empty())
+                    })
+                })
+            })
+            .map(|(_, what)| *what)
+            .collect()
+    }
+
     /// The code of `kind` on each triangle of the part's mesh that has one,
     /// by the triangle's place in the mesh, in order. Only what was read or
     /// painted on the mesh the part has now.

@@ -751,13 +751,13 @@ fn cut_flexi(args: &Value) -> Value {
     }
     let closing = args.get("closing").and_then(Value::as_f64).unwrap_or(0.049);
     if flexi::gap_closing_conflict(&p, closing) {
-        warnings.push(format!(
-            "{} ({closing:.3} mm) {} {:.3} mm, {}",
-            super::i18n::tr("Slice gap closing radius"),
-            super::i18n::tr("will fuse this clearance shut. Keep it below"),
-            flexi::max_safe_gap_closing_radius(&p),
-            super::i18n::tr("or raise the clearance."),
-        ));
+        let text = super::i18n::tr(
+            "Slice gap closing radius (%1% mm) will fuse this clearance shut. Keep it below %2% mm, or raise the clearance.",
+        );
+        let most = flexi::max_safe_gap_closing_radius(&p);
+        warnings.push(
+            (text.replace("%1%", &format!("{closing:.3}"))).replace("%2%", &format!("{most:.3}")),
+        );
     }
     json!({
         "flexi": flexi_json(&p),

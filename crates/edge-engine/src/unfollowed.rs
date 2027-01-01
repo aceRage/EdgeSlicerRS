@@ -34,13 +34,6 @@ struct Silent {
     /// print at all.
     with: Option<(&'static str, Off)>,
     /// What only changes the print with this one on, and so is said with it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the list the guard test checks every setting against"
-        )
-    )]
     covers: &'static [&'static str],
 }
 
@@ -77,6 +70,26 @@ const SILENT: &[Silent] = &[
     // before may still ask for it.
     silent("min_layer_time_pause", Is("0")),
     // Speed and motion.
+    // GCode.cpp `_extrude`: the speed of a wall that hangs fully over the
+    // layer below and is not one straight line. 0 leaves it as it was.
+    Silent {
+        with: Some(("enable_overhang_speed", Is("0"))),
+        ..silent("overhang_totally_speed", Is("0"))
+    },
+    // Flushing.
+    // LightWallProtection.cpp: a solid band behind light walls, which
+    // nothing is flushed into.
+    Silent {
+        with: Some(("flush_into_infill", Is("0"))),
+        covers: &["flush_light_wall_depth", "flush_light_wall_brightness"],
+        ..silent("flush_light_wall_protection", Is("0"))
+    },
+    // PrimeIntoModel.cpp: with the prime tower off, each tool primes in the
+    // infill of its layer.
+    Silent {
+        with: Some(("flush_into_infill", Is("0"))),
+        ..silent("toolchange_prime_in_model", Is("0"))
+    },
     // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
     // of settings.
     silent("extruder_rack_nozzle_diameter", Blank),
@@ -407,7 +420,9 @@ fn heading(key: &str) -> Option<&'static Silent> {
 /// Whether nothing follows `key` on the plate, so that the print's notes say
 /// so when it is set: what the settings pages mark.
 pub fn is_not_followed(key: &str) -> bool {
-    key == "post_process" || heading(key).is_some()
+    key == "post_process"
+        || heading(key).is_some()
+        || (SILENT.iter()).any(|silent| silent.covers.contains(&key))
 }
 
 /// Whether `value` set on an object, a part or a modifier for `key` is the
@@ -769,6 +784,13 @@ mod tests {
             "support_fast_purge_mode",
             "flush_multiplier_fast",
             "support_group",
+            // Of the areas painted with the Inset tool, which are said where
+            // they are painted (`load::unread_on_objects`).
+            "inset_depth",
+            "inset_depth_2",
+            "inset_depth_3",
+            "inset_depth_4",
+            "inset_edge_wall",
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
             "tower_precool_max_time",

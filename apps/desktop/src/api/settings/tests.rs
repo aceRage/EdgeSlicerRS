@@ -163,7 +163,7 @@ fn the_pages_are_the_references_in_its_order_and_words() {
         .iter()
         .find(|line| line["label"] == "Overhang speed")
         .unwrap();
-    assert_eq!(line["keys"].as_array().unwrap().len(), 4);
+    assert_eq!(line["keys"].as_array().unwrap().len(), 5);
     // Every list has a label for each value, and its default among them.
     for (key, option) in options {
         if option["type"] == "enum" {

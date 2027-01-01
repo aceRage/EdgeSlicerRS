@@ -1034,7 +1034,7 @@ function noteView() {
 
 // ---- sidebar ----
 
-// A plate's label is the reference's message id ("Smooth PEI Plate / High Temp Plate"), shown in the language.
+// A plate's label is the reference's message id ("Smooth High Temp Plate"), shown in the language.
 const plateLabels = (types) => [types.choices.map((choice) => choice.value), types.choices.map((choice) => t(choice.label))];
 
 async function showSidebar() {

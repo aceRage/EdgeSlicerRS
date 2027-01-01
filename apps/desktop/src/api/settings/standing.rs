@@ -63,6 +63,26 @@ const NOT: &[(&str, &str)] = &[
         "post_process",
         "Not followed: post-processing scripts are not run: the file is as it was before them.",
     ),
+    (
+        "overhang_totally_speed",
+        "Not followed yet: these walls print at the speed they have without it.",
+    ),
+    (
+        "flush_light_wall_protection",
+        "Not followed yet: no band is printed behind light walls.",
+    ),
+    (
+        "flush_light_wall_depth",
+        "Not followed yet: no band is printed behind light walls.",
+    ),
+    (
+        "flush_light_wall_brightness",
+        "Not followed yet: no band is printed behind light walls.",
+    ),
+    (
+        "toolchange_prime_in_model",
+        "Not followed yet: without a prime tower, tools are not primed in the model.",
+    ),
 ];
 
 const INFORMATION: &str = "\
