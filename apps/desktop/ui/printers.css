@@ -78,7 +78,7 @@
 #nozzle-summary { flex: 1; min-width: 0; overflow: hidden; color: var(--text-1); font-size: var(--size-label); font-variant-numeric: tabular-nums; letter-spacing: 0; text-align: right; text-overflow: ellipsis; text-transform: none; white-space: nowrap; }
 #nozzles.folded > #nozzle-body { display: none; }
 #nozzle-body { display: flex; flex-direction: column; gap: 3px; padding: 0 3px 3px; }
-#nozzle-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); gap: 3px; padding: 0 4px; }
+#nozzle-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 3px; padding: 0 4px; }
 .nozzle-picks { display: flex; flex-wrap: wrap; }
 .nozzle-pick { flex: 1 1 auto; display: flex; align-items: center; min-width: 0; height: 26px; padding-left: 7px; }
 .nozzle-pick > label { flex: none; }
