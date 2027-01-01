@@ -505,10 +505,12 @@ and the stage, there are only tabs.
 
 Each section of the sidebar can stand in a column at the left or the right
 of the view instead (`side-columns.js`; `#column-left`, `#column-right`,
-`.side-column`): from its title's menu (right click, Shift+F10) or View >
-"Sidebar sections". A column with the Process section is a track of the page
-beside the stage; one without (`.compact`) is only as high as its sections
-and lies over the edge of the 3D view. A rule for the sidebar's sections is
+`.side-column`): from its title's menu (right click, Shift+F10), by dragging
+the title, or from View > "Sidebar sections". While a title is dragged a
+frame (`#section-drop`) is the column as it will be, or a bar between two
+sections; Escape leaves all as it was. A column with the Process section is
+a track of the page beside the stage; one without (`.compact`) is only as
+high as its sections and lies over the edge of the 3D view. A rule for the sidebar's sections is
 written for `:is(#side-scroll, .sections)`.
 
 The stage (`#stage`) is what is left free: its margins leave out the low

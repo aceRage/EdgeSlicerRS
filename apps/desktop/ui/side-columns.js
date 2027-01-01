@@ -3,8 +3,8 @@
 // Where the sidebar's sections are: in the sidebar, or in a column at the
 // left or the right of the stage (`layout`, src/api/layout/places.rs; the
 // C++ application's SidebarSections). A section is moved by its title's
-// menu, by View > "Sidebar sections", and back to the sidebar with "Reset
-// Window Layout".
+// menu, by dragging its title, by View > "Sidebar sections", and back to
+// the sidebar with "Reset Window Layout".
 //
 // A column with the Process section is as high as the page, and the stage
 // stands beside it. One without is only as high as its sections: it lies
@@ -200,12 +200,134 @@ const SideColumns = (() => {
     ));
   }
 
+  // ---- dragging a title ----
+
+  // So far inside the 3D view its edges take a column, and so far a
+  // pressed title moves before it is a drag.
+  const EDGE = 72;
+  const FAR = 6;
+
+  // What letting go at a point of the page does: { to, before } as
+  // places.rs has them, with the section it is shown above (`above`), or
+  // null where nothing would change or there is no place.
+  function dropAt(section, x, y) {
+    const { places } = shown;
+    const panel = node('plater').classList.contains('presets-open');
+    for (const place of ['left', 'right', 'side']) {
+      const column = places[place];
+      if (!column.length || (place === 'side' && panel)) continue;
+      const box = holder[place]().getBoundingClientRect();
+      if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) continue;
+      const at = column.findIndex((name) => {
+        const each = node(`s-${name}`).getBoundingClientRect();
+        return y < each.top + each.height / 2;
+      });
+      const index = at < 0 ? column.length : at;
+      const own = column.indexOf(section);
+      if (own >= 0 && (index === own || index === own + 1)) return null;
+      // Above the next one that is kept there: one shown here for want of
+      // room is kept elsewhere.
+      const before = column.slice(index).find((name) => name !== section && kept.places[place].includes(name)) || null;
+      return { to: place, before, above: column[index] || null };
+    }
+    const view = node('view3d').getBoundingClientRect();
+    if (x < view.left || x >= view.right || y < view.top || y >= view.bottom) return null;
+    for (const place of ['left', 'right']) {
+      const inside = place === 'left' ? x - view.left : view.right - x;
+      // Below a low column: at its end.
+      const reach = places[place].length ? Math.max(EDGE, shown.widths[place]) : EDGE;
+      if (inside >= reach) continue;
+      if (places[place].at(-1) === section || !fits(section, place, null)) return null;
+      return { to: place, before: null, above: null };
+    }
+    return null;
+  }
+
+  // Where that is, in the window: a bar between two sections, or the
+  // column as it will be, from the places with the drop made.
+  function frameOf(section, drop) {
+    const column = shown.places[drop.to];
+    if (column.length) {
+      const box = scroller[drop.to]().getBoundingClientRect();
+      const last = node(`s-${drop.above || column.at(-1)}`).getBoundingClientRect();
+      const y = Math.max(box.top, Math.min(drop.above ? last.top : last.bottom, box.bottom) - 2);
+      return { left: box.left, top: y, width: box.width, height: 4, bar: true };
+    }
+    const at = page();
+    const now = fit(moved(kept.places, section, drop.to, drop.before), kept.column_widths, at);
+    const plater = node('plater').getBoundingClientRect();
+    const width = now.widths[drop.to];
+    const room = at.width - at.stage - now.widths.left - now.widths.right;
+    const side = now.places.side.length || at.panel ? Math.min(holder.side().offsetWidth, Math.max(at.side, room)) : 0;
+    const height = section === 'process' ? plater.height : Math.min(plater.height, node(`s-${section}`).offsetHeight + 1);
+    return { left: drop.to === 'left' ? plater.left + side : plater.right - width, top: plater.top, width, height, bar: false };
+  }
+
+  let drag = null;
+  let frame = null;
+  function showFrame(place) {
+    if (!frame) {
+      frame = document.createElement('div');
+      frame.id = 'section-drop';
+      frame.hidden = true;
+      document.body.append(frame);
+    }
+    frame.hidden = !place;
+    if (!place) return;
+    frame.classList.toggle('bar', place.bar);
+    for (const key of ['left', 'top', 'width', 'height']) frame.style[key] = `${Math.round(place[key])}px`;
+  }
+
+  // Ends a drag; `done` lets the section go where it is.
+  function endDrag(done) {
+    if (!drag) return;
+    const { section, head, pointer, dragging, drop } = drag;
+    drag = null;
+    if (!dragging) return;
+    showFrame(null);
+    document.body.classList.remove('section-dragging');
+    if (head.hasPointerCapture(pointer)) head.releasePointerCapture(pointer);
+    // The release is no click on the title: it would fold the section.
+    const stop = (event) => { event.stopPropagation(); event.preventDefault(); };
+    window.addEventListener('click', stop, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 0);
+    if (done && drop) attempt(() => change({ move: { section, to: drop.to, before: drop.before } }, section));
+  }
+
+  function dragFrom(section, head) {
+    head.addEventListener('pointerdown', (event) => {
+      const title = I18n.sectionTitle(section);
+      // A finger scrolls the sidebar; the title's menu is there for it.
+      if (event.button !== 0 || event.pointerType === 'touch') return;
+      if (!title.contains(event.target) && event.target.closest('button, label, input, select, [role="combobox"]')) return;
+      if (window.matchMedia('(max-width: 760px)').matches) return;
+      drag = { section, head, pointer: event.pointerId, x: event.clientX, y: event.clientY, dragging: false, drop: null };
+    });
+    head.addEventListener('lostpointercapture', () => endDrag(false));
+  }
+
+  // On the window: a quick hand has left the title before its first move.
+  function followDrag(event) {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    const { section, head } = drag;
+    if (!drag.dragging) {
+      if (!(event.buttons & 1)) { drag = null; return; }
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= FAR) return;
+      drag.dragging = true;
+      head.setPointerCapture(event.pointerId);
+      document.body.classList.add('section-dragging');
+    }
+    drag.drop = dropAt(section, event.clientX, event.clientY);
+    showFrame(drag.drop && frameOf(section, drag.drop));
+  }
+
   // ---- once app.js runs ----
 
   function init() {
     for (const section of MOVING) {
       const head = node(`s-${section}`).querySelector('h2');
       const title = I18n.sectionTitle(section);
+      dragFrom(section, head);
       head.addEventListener('contextmenu', (event) => {
         event.preventDefault();
         const box = title.getBoundingClientRect();
@@ -237,6 +359,17 @@ const SideColumns = (() => {
         from: place === 'left' ? 1 : -1,
       });
     }
+    window.addEventListener('pointermove', followDrag);
+    window.addEventListener('pointerup', () => endDrag(true));
+    window.addEventListener('pointercancel', () => endDrag(false));
+    // Escape leaves the section where it was.
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !drag || !drag.dragging) return;
+      event.preventDefault();
+      event.stopPropagation();
+      endDrag(false);
+    }, { capture: true });
+    window.addEventListener('blur', () => endDrag(false));
     const again = () => show();
     new ResizeObserver(again).observe(node('plater'));
     new MutationObserver(again).observe(node('plater'), { attributes: true, attributeFilter: ['class'] });
@@ -244,7 +377,7 @@ const SideColumns = (() => {
   }
 
   return {
-    MOVING, take, show, move, reset, menu, init, fit, moved,
+    MOVING, take, show, move, reset, menu, init, fit, moved, dropAt,
     get shown() { return shown; },
     // Where a section is shown now: 'side', 'left' or 'right'.
     of: (section) => placeOf(shown.places, section),
