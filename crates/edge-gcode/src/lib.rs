@@ -1111,6 +1111,23 @@ fn pass(
                 .unwrap_or(0)
         })
         .collect();
+    // The tools only the later objects print with (GCode.cpp
+    // `switch_off_later_objects_tools`); not one on a heater the first
+    // object uses too.
+    let mut later_tools = Vec::new();
+    if let Some(run) = runs.first() {
+        let used = |entries: std::ops::Range<usize>, filament: usize| {
+            (layers[entries].iter()).any(|layer| heater(layer.filament) == heater(filament))
+        };
+        later_tools = (0..settings.len())
+            .filter(|&filament| {
+                layers[run.entries.end..]
+                    .iter()
+                    .any(|layer| layer.filament == filament)
+                    && !used(run.entries.clone(), filament)
+            })
+            .collect();
+    }
     // The top of the print: printing object by object the last layer is
     // the last copy's, not the highest.
     let top = layers.iter().map(|layer| layer.z).fold(0.0, f64::max);
@@ -1368,6 +1385,7 @@ fn pass(
         loop_rate: None,
         wall_speeds: Vec::new(),
         last_use,
+        later_tools,
         file: FileInfo {
             layers: total_layers,
             top,
@@ -2707,6 +2725,9 @@ struct Writer<'a> {
     wall_speeds: Vec<(usize, f64)>,
     /// For each filament, the last entry of the print that uses it.
     last_use: Vec<usize>,
+    /// Printing object by object, the filaments whose heaters only the later
+    /// objects use, in order.
+    later_tools: Vec<usize>,
     /// What the file's first and last lines say about the print.
     file: FileInfo,
     /// The outline of the layer beneath the one being written.
@@ -4015,6 +4036,7 @@ impl<'a> Writer<'a> {
         if s.machine_start_gcode.is_none() || s.absolute_e {
             writeln!(self.out, "G92 E0")?;
         }
+        self.later_tools_off();
         if let Some(own) = s
             .print_mode
             .as_ref()
@@ -4112,6 +4134,29 @@ impl<'a> Writer<'a> {
         }
         self.advance()?;
         Ok(())
+    }
+
+    /// Switches off the tools that only later objects print with, which a
+    /// start G-code that heats and primes every tool in use has left hot:
+    /// they may wait for hours, and the change to them heats them and waits
+    /// (GCode.cpp `switch_off_later_objects_tools`, aceRage/EdgeSlicer#1784).
+    fn later_tools_off(&mut self) {
+        let s = self.settings;
+        let heated = (s.machine_start_gcode.as_ref())
+            .is_some_and(|start| start.contains("is_extruder_used"));
+        // Only where the change to the tool waits for its temperature.
+        let waits = s
+            .standby_temperature_delta
+            .is_some_and(|delta| delta != 0.0)
+            && s.tool_change_temperature_wait
+            || (s.change_filament_gcode.as_ref()).is_some_and(|change| change.contains("M109"));
+        if s.single_nozzle || s.any_head || s.bambu || s.print_mode.is_some() || !heated || !waits {
+            return;
+        }
+        for tool in self.later_tools.clone() {
+            let line = self.heat(0.0, tool, false, " ; set nozzle temperature");
+            self.out.extend_from_slice(line.as_bytes());
+        }
     }
 
     /// Sets the filament's pressure advance, when the profile gives one.

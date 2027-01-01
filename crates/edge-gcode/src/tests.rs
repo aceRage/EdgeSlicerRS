@@ -11484,3 +11484,78 @@ fn late_marks_are_found_in_one_go() {
     assert_eq!(found, looked_for);
     assert_eq!(found.len(), 4);
 }
+
+/// Object by object, a start G-code that asks which tools are in use has
+/// heated those of the later objects too (aceRage/EdgeSlicer#1784).
+#[test]
+fn tools_only_later_objects_use_are_off_until_their_turn() {
+    const CHANGE: &str = "T{next_extruder}\nM109 S{new_filament_temp}";
+    const START: &str = "{if is_extruder_used[1]}M104 S200 T1{endif}\nT0";
+    // The layers' filaments, two to a copy; what is switched off ahead of
+    // the first object.
+    let off = |filaments: [usize; 4], set: &dyn Fn(&mut PrintSettings)| -> Vec<String> {
+        let loops = [wall(0.0, 0.0, 10.0, 0)];
+        let layers: Vec<Layer<'_>> = (filaments.iter().enumerate())
+            .map(|(at, filament)| Layer {
+                z: 0.2 * (at % 2 + 1) as f64,
+                filament: *filament,
+                loops: &loops,
+                islands: std::slice::from_ref(&(0..1)),
+                ..one_layer(&[], &[], &[])[0]
+            })
+            .collect();
+        let settings = two_tools(Some(CHANGE)).map(|mut own| {
+            own.machine_start_gcode = Some(START.into());
+            own.plate.labels = (0..2)
+                .map(|at| copy_at("a", at, at as u32 + 1, 60.0 * at as f64))
+                .collect();
+            own.plate.by_object = (0..2)
+                .map(|copy| ObjectRun {
+                    copy,
+                    entries: copy * 2..(copy + 1) * 2,
+                    tower: None,
+                    nozzles: Vec::new(),
+                })
+                .collect();
+            set(&mut own);
+            own
+        });
+        let mut out = Vec::new();
+        write_tools(&mut out, &layers, &settings).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        (text.lines())
+            .take_while(|line| !line.starts_with(";LAYER_CHANGE"))
+            .filter(|line| line.starts_with("M104 S0 "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let cold = ["M104 S0 T1 ; set nozzle temperature"];
+    assert_eq!(off([0, 0, 1, 1], &|_| {}), cold);
+    assert_eq!(off([0, 0, 0, 1], &|_| {}), cold);
+    // Waited for after the change, whatever the printer's own G-code does.
+    assert_eq!(
+        off([0, 0, 1, 1], &|own| {
+            own.change_filament_gcode = None;
+            own.tool_change_temperature_wait = true;
+        }),
+        cold
+    );
+    let none = Vec::<String>::new();
+    // The first object prints with it too.
+    assert_eq!(off([0, 1, 0, 1], &|_| {}), none);
+    let unless: [&dyn Fn(&mut PrintSettings); 5] = [
+        // Nothing has heated it, nothing would wait for it, one nozzle
+        // for both, a head picked at the change.
+        &|own| own.machine_start_gcode = Some("T0".into()),
+        &|own| own.change_filament_gcode = Some("T{next_extruder}".into()),
+        &|own| own.single_nozzle = true,
+        &|own| own.any_head = true,
+        // Both filaments on one heater.
+        &|own| {
+            (own.variables).set_list("physical_extruder_map", vec![Value::Int(0), Value::Int(0)]);
+        },
+    ];
+    for (at, set) in unless.into_iter().enumerate() {
+        assert_eq!(off([0, 0, 1, 1], set), none, "{at}");
+    }
+}
