@@ -170,7 +170,7 @@ mod tests {
     use edge_mesh::{Mesh, primitives::cuboid};
     use edge_step::{Fineness, StepFile};
 
-    const GO: AtomicBool = AtomicBool::new(false);
+    static GO: AtomicBool = AtomicBool::new(false);
 
     /// An object of a 20 x 20 x 10 block, a 4 x 4 x 4 lid, a negative part
     /// and a modifier.
