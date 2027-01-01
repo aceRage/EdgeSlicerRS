@@ -548,6 +548,8 @@ pointed at) opens a `#menu` of what else can be done to the preset
 ("Rename" and "Delete this preset" only for one's own, a line, "Compare
 presets"). Both stand at the right of the list on the same baseline, and
 in the head of a filament's or the printer's pages before the reset arrow.
+The reset arrow of a whole preset (`button.reset-all`) is in the accent, as a
+setting's own; it is hidden while nothing is set.
 No entry is shown that cannot be used.
 
 ### Dialogs of presets
