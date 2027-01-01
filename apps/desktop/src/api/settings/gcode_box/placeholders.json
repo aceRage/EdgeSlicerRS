@@ -1374,6 +1374,36 @@
    "list": true
   },
   {
+   "key": "inset_depth",
+   "type": "float",
+   "label": "Inset depth",
+   "tooltip": "How far the painted area is sunk, measured square to the surface. Flat tops use whole layers. In a side face, the ceiling may sag above about 2 mm."
+  },
+  {
+   "key": "inset_depth_2",
+   "type": "float",
+   "label": "Inset depth 2",
+   "tooltip": "One more depth for painted insets, for the areas painted with it. 0 uses Inset depth."
+  },
+  {
+   "key": "inset_depth_3",
+   "type": "float",
+   "label": "Inset depth 3",
+   "tooltip": "One more depth for painted insets, for the areas painted with it. 0 uses Inset depth."
+  },
+  {
+   "key": "inset_depth_4",
+   "type": "float",
+   "label": "Inset depth 4",
+   "tooltip": "One more depth for painted insets, for the areas painted with it. 0 uses Inset depth."
+  },
+  {
+   "key": "inset_edge_wall",
+   "type": "bool",
+   "label": "Keep a wall at the edge",
+   "tooltip": "Leaves a wall along the outside and around holes, so a painted top becomes a pocket."
+  },
+  {
    "key": "line_width_nozzle_diameter",
    "type": "float",
    "label": "Widths made for nozzle",
@@ -2655,6 +2685,9 @@
   "input_shaping_freq_y",
   "input_shaping_type",
   "inset_depth",
+  "inset_depth_2",
+  "inset_depth_3",
+  "inset_depth_4",
   "inset_edge_wall",
   "inspect_mesh",
   "inspect_paint",
