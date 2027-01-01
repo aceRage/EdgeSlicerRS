@@ -214,7 +214,8 @@
       for (const which of ['high', 'low']) {
         const at = `${100 * part(this[which])}%`;
         this.thumbs[which].style.bottom = at;
-        this.labels[which].style.bottom = at;
+        // Of the track, which ends 34 px over the slider's foot (gl.css).
+        this.labels[which].style.bottom = `calc(${at} - ${34 * part(this[which])}px)`;
         const [number, height] = this.label(this[which]);
         this.labels[which].textContent = `${number}\n${height}`;
       }

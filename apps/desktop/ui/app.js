@@ -2362,12 +2362,39 @@ function showNotes(summary) {
   tidyNotes();
 }
 
-// The notes are there while there is one to read.
+// The notes are there while there is one to read, until they are closed:
+// closed, they stay away until the next slice or export has something to
+// say. What weighs most is the line shown, its first sentence.
 function tidyNotes() {
-  const any = !$('gcode-error').hidden || !$('gaps').hidden || $('exported').textContent !== ''
-    || $('problems').children.length > 0 || $('remarks').children.length > 0;
-  $('notes').hidden = !(any && here().summary && state.tab === 'preview');
+  const mine = here();
+  const texts = (id) => [...$(id).children].map((item) => item.textContent);
+  const exported = $('exported');
+  const all = [
+    ...($('gcode-error').hidden ? [] : [$('gcode-error').textContent]),
+    ...(exported.textContent ? [exported.textContent] : []),
+    ...texts('problems'), ...texts('remarks'),
+    ...($('gaps').hidden ? [] : [$('gaps').querySelector('summary').textContent]),
+  ];
+  const first = all[0] || '';
+  $('notes-line').textContent = (first.match(/^.*?(?:[.!?](?=\s)|[。！？])/s) || [first])[0];
+  $('notes-more').textContent = all.length > 1 ? `+${all.length - 1}` : '';
+  const notes = $('notes');
+  const failed = !$('gcode-error').hidden || (exported.textContent !== '' && exported.className === 'error');
+  notes.classList.toggle('failed', failed);
+  notes.classList.toggle('problem', !failed && $('problems').children.length > 0);
+  const said = exported.textContent;
+  const closed = mine.notesClosed && mine.notesClosed.summary === mine.summary && mine.notesClosed.said === said;
+  notes.hidden = !(all.length && mine.summary && state.tab === 'preview') || Boolean(closed);
 }
+$('notes-close').addEventListener('click', () => {
+  const mine = here();
+  mine.notesClosed = { summary: mine.summary, said: $('exported').textContent };
+  tidyNotes();
+});
+new ResizeObserver(() => {
+  $('stage').style.setProperty('--notes-height', `${$('notes').offsetHeight}px`);
+  if (stage3d.active) stage3d.syncControls();
+}).observe($('notes'));
 
 // The legend: what the colours stand for, each to show or hide, and what
 // the print comes to.
@@ -2904,19 +2931,21 @@ function fit(what) {
   if (!width || !height) return;
   const margin = box === bed ? 1.1 : 1.5;
   const [w, h] = [Math.max(box[2] - box[0], 1) * margin, Math.max(box[3] - box[1], 1) * margin];
-  // Room is left at the right for the layer slider, and for the legend
-  // where the stage is wide enough to spare it.
+  // Room is left at the side of the layer slider for it, and for the
+  // legend where the stage is wide enough to spare it.
+  const slider = $('stage').dataset.slider;
   let aside = 0;
   if (preview && mine.summary) {
-    aside = 64;
+    const band = { under: 0, left: 130 }[slider] ?? 64;
+    aside = band;
     const legend = $('legend').offsetWidth;
-    if (what !== 'bed' && legend && width - legend > 520) aside = legend + 96;
+    if (what !== 'bed' && legend && width - legend > 520) aside = legend + band + 32;
   }
   const usable = Math.max(width - aside, 50);
   const scale = Math.min(usable / w, height / h);
   mine.camera[state.tab] = {
     scale,
-    x: usable / 2 - scale * (box[0] + box[2]) / 2,
+    x: (slider === 'left' ? aside : 0) + usable / 2 - scale * (box[0] + box[2]) / 2,
     y: height / 2 + scale * (box[1] + box[3]) / 2,
     // Fitted, and not moved since: it is fitted again when the stage changes size.
     fitted: what,
@@ -3090,6 +3119,12 @@ for (const end of ['pointerup', 'pointercancel']) {
     canvas.classList.remove('dragging');
   });
 }
+// The G-code window stands by the legend, the view from above leaves room
+// for both.
+SideColumns.onSlider(() => {
+  if (stage3d.active) stage3d.syncControls();
+  else if (state.project && state.tab === 'preview') draw();
+});
 new ResizeObserver(() => {
   if (stage3d.active) return;
   const view = state.project && onPlater() ? here().camera[state.tab] : undefined;

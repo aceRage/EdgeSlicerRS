@@ -7,7 +7,6 @@
 #view3d.dragging { cursor: grabbing; }
 /* In 3D the view from above, its buttons and its slider make way. */
 #stage.gl #view, #stage.gl #fit, #stage.gl #vslider { display: none; }
-#stage.gl #notes { left: 112px; }
 
 #gl-note {
   position: absolute;
@@ -171,7 +170,7 @@
 /* The position window: where the move the slider is on goes, and how. */
 .gl-readout {
   position: absolute;
-  right: max(128px, 22%);
+  left: max(128px, 22%);
   bottom: 60px;
   z-index: var(--z-overlay);
   padding: 6px 10px;
@@ -221,9 +220,34 @@
 .gl-gcode-comment { color: var(--text-3); }
 #legend-gcode[aria-pressed="true"] { color: var(--accent); background-color: var(--accent-soft); }
 
+/* Where the layers slider stands beside a column at the right
+   (side-columns.js, `sliderPlace`). Under a low one: at the view's edge,
+   in the height that is left, and the legend takes its band. */
+#stage[data-slider="under"] { --stage-right: var(--stage-inset); }
+#stage[data-slider="under"] :is(.gl-layers, #vslider) { top: max(10%, 72px, var(--slider-top)); right: calc(10px - var(--over-right)); }
+#stage[data-slider="under"] #notes { right: calc(104px - var(--over-right)); max-height: min(40%, calc(100% - var(--slider-top) - 64px)); }
+/* Beside one as high as the page: at the left, next to the plates, all of
+   it the other way round; the legend after it, and what else was at
+   either foot of the stage at the other. */
+#stage[data-slider="left"] { --slider-left: 88px; --legend-left: 184px; }
+#stage[data-slider="left"] :is(.gl-layers, #vslider) { left: var(--slider-left); right: auto; }
+#stage[data-slider="left"] #vslider { bottom: 92px; }
+#stage[data-slider="left"] .gl-layers .gl-track { left: 15px; right: auto; }
+#stage[data-slider="left"] #vtrack { left: 13px; right: auto; }
+#stage[data-slider="left"] .gl-one { left: 4px; right: auto; }
+#stage[data-slider="left"] .gl-layer-label { left: 42px; right: auto; text-align: left; }
+#stage[data-slider="left"] #layer-label { left: 34px; right: auto; text-align: left; }
+#stage[data-slider="left"] .gl-tick-mark { left: 12px; right: auto; }
+#stage[data-slider="left"] .gl-tick-label { left: 30px; right: auto; }
+#stage[data-slider="left"] .gl-tick-delete { left: -8px; right: auto; }
+#stage[data-slider="left"] #legend { left: var(--legend-left); right: auto; max-width: calc(100% - var(--legend-left) - var(--stage-inset)); }
+#stage[data-slider="left"] #notes { right: var(--stage-inset); max-width: min(300px, calc(100% - var(--legend-left) - var(--stage-inset))); }
+#stage[data-slider="left"] .gl-readout { left: max(var(--legend-left), 22%); }
+#stage[data-slider="left"] .gl-loading { left: auto; right: var(--stage-inset); }
+
 @media (max-width: 760px) {
   .gl-moves { left: 112px; right: 76px; }
-  .gl-readout { right: 76px; }
+  .gl-readout { left: 112px; }
 }
 
 /* "Show Center of Mass" (masses.js): a ball in quarters where each centre
