@@ -261,6 +261,7 @@ function drawDevice(answer) {
   line.textContent = online ? [r.said, r.file].filter(Boolean).join(' · ') : answer.said;
   line.title = online ? (r.message || '') : (answer.error || '');
   $('device-native').classList.toggle('offline', !online);
+  $('device-connect').classList.toggle('online', online);
   if (!answer.waiting && typeof hostHeard === 'function') hostHeard(online);
   // A Snapmaker U1's page has a layout of its own (device-u1.js).
   const u1 = isU1(caps);

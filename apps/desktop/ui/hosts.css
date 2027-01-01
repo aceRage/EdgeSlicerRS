@@ -70,6 +70,10 @@ label.device-pick[hidden] { display: none; }
 .device-pick > .lb { width: 220px; min-width: 96px; }
 #device-address { flex: 0 1 auto; max-width: 30%; margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--size-label) var(--font-mono); color: var(--text-3); text-align: right; }
 #device-bar button.tool { color: var(--text-2); }
+/* How the printer is reached, beside its name: green while it answers. */
+#device-bar #device-connect { color: var(--accent); }
+#device-bar #device-connect.online { color: var(--ok); }
+#device-connect svg { width: 17px; height: 17px; stroke-width: 1.6; }
 #device-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #device-view[hidden] { display: none; }
 /* The printer's page is its own: a plain white sheet behind it, as a
