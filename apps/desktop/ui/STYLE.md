@@ -1012,15 +1012,23 @@ Where each stands (`#stage` sets the margins, `--stage-inset` all round):
 | By the plate shown | Its own tools (`#plate-tools`), at its far right corner |
 | Top, from `--stage-left` | Prepare's toolbar, centred; under it at the right the panel of the tool that is on (`.edit-panel`), until it is moved by its header. Where the stage is narrower than 760 px the toolbar takes two rows and the panel stands under both |
 | Top right, `--stage-right` in | The legend (`--legend-width`); the layer slider's labels keep the band right of it |
-| Right | The layers slider and its one-layer button; on the slider, what is set at layers (below) |
+| Right | The layers slider and its one-layer button; on the slider, what is set at layers (below). Where it stands beside a column at the right is said under this table |
 | Right, under the legend | The G-code window (below); beside the legend, at its left, where the legend leaves too little room under it |
-| Bottom left | The navigator cube, and Fit / View (a toolbar) under it; "About this print" beside them |
-| Bottom | The moves slider; the position window over its right end; the progress at the right |
+| Bottom left | The navigator cube, and Fit / View (a toolbar) under it |
+| Bottom right, over the moves slider | "About this print" (`#notes`): small, at most 300 px wide; its first sentence in at most two lines with how many more there are, all of it once opened. Its chevron is in `--warn` or `--danger`, the text never. Closed, it stays away until the next slice or export |
+| Bottom | The moves slider; the position window over its left end; the progress at the right |
 | Middle | What there is to say where there is nothing to show (`#empty`) |
 
-Where the stage is too narrow for the legend and "About this print" side by
-side (a container query on `#stage`), the legend's height leaves the foot of
-the stage to the notes. Sliders: a track on the overlay surface, the part
+The legend's height leaves the foot of the stage to "About this print"
+(`--notes-height`). With a column at the right, the layers slider
+(`#stage[data-slider]`, side-columns.js) is
+
+- `under` a low column, at the edge of the view, in the height that leaves;
+  the legend then stands right beside the column;
+- at the `left`, beside the plates, and the legend after it, where the column
+  has the Process section or leaves the slider less than 160 px.
+
+Sliders: a track on the overlay surface, the part
 shown in the accent, thumbs of the accent ringed in `--surface-float`; the
 one the keys move is ringed in the accent, and the focus ring is a second
 ring of `--focus` outside it. The navigator's faces, the labels' frames

@@ -11,6 +11,10 @@
 // over the edge of the 3D view, which goes on below it. The stage's own
 // panels keep clear of both (style.css, `--under-left`).
 //
+// Preview's layers slider keeps to the edge of the view: under a low
+// column at the right, in what height that leaves it, and at the left,
+// the legend with it, where the column leaves too little (`sliderPlace`).
+//
 // What is kept does not change with the window: where there is no room
 // for a column, its sections are shown in the sidebar until there is.
 //
@@ -32,6 +36,8 @@ const SideColumns = (() => {
   let kept = null;
   let shown = { places: { side: MOVING, left: [], right: [] }, widths: { left: 0, right: 0 } };
   const listeners = [];
+  const slider = { top: 0 };
+  const sliderListeners = [];
 
   // ---- what there is room for; no page here ----
 
@@ -80,6 +86,18 @@ const SideColumns = (() => {
       free -= sizes[place];
     });
     return { places: out, widths: sizes };
+  }
+
+  // Where Preview's layers slider stands, in a stage `height` high: at the
+  // 'right', 'under' a low column there from `top` on, or at the 'left',
+  // beside a column as high as the page or too high to leave it room.
+  // `column`: the right column's height, 0 where none is shown.
+  const SLIDER = { least: 160, foot: 126, label: 40 };
+  function sliderPlace(column, compact, height) {
+    if (!column) return { at: 'right', top: 0 };
+    const top = Math.round(column) + SLIDER.label;
+    if (compact && height - SLIDER.foot - top >= SLIDER.least) return { at: 'under', top };
+    return { at: 'left', top: 0 };
   }
 
   // ---- the page ----
@@ -138,7 +156,20 @@ const SideColumns = (() => {
       grip.before(status, node('side-foot'));
     }
     if (focused && focused !== document.activeElement && document.contains(focused)) focused.focus({ preventScroll: true });
+    showSlider();
     if (!same) for (const listener of listeners) listener();
+  }
+
+  function showSlider() {
+    const stage = node('stage');
+    if (!stage.clientHeight) return;
+    const column = holder.right();
+    const { at, top } = sliderPlace(column.offsetHeight, column.classList.contains('compact'), stage.clientHeight);
+    if (stage.dataset.slider === at && slider.top === top) return;
+    slider.top = top;
+    stage.dataset.slider = at;
+    stage.style.setProperty('--slider-top', `${top}px`);
+    for (const listener of sliderListeners) listener();
   }
 
   function take(layout) {
@@ -372,15 +403,19 @@ const SideColumns = (() => {
     window.addEventListener('blur', () => endDrag(false));
     const again = () => show();
     new ResizeObserver(again).observe(node('plater'));
+    const sizes = new ResizeObserver(showSlider);
+    for (const each of [holder.right(), node('stage')]) sizes.observe(each);
     new MutationObserver(again).observe(node('plater'), { attributes: true, attributeFilter: ['class'] });
     show();
   }
 
   return {
-    MOVING, take, show, move, reset, menu, init, fit, moved, dropAt,
+    MOVING, take, show, move, reset, menu, init, fit, moved, dropAt, sliderPlace,
     get shown() { return shown; },
     // Where a section is shown now: 'side', 'left' or 'right'.
     of: (section) => placeOf(shown.places, section),
     onChange: (listener) => listeners.push(listener),
+    // The layers slider, and the legend with it, has moved.
+    onSlider: (listener) => sliderListeners.push(listener),
   };
 })();
