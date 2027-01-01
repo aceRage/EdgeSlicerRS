@@ -841,55 +841,69 @@ async function resetTools() {
   await nozzlesChanged(call('nozzle_processes_reset', { project: id }));
 }
 
-// The plate and the printer's nozzles over the pages. One quiet button
-// while the nozzles are of one size and nothing is set for one of them.
+// The icon after the process's preset: the nozzles one by one, or, while
+// they are shown, one process for all of them again.
+async function perNozzle() {
+  if (toolsOpen()) return resetTools();
+  kept(state.project.id).toolsOpen = true;
+  showNozzleProcesses();
+  showTools(processPages);
+}
+
+// The plate and the printer's nozzles over the pages, once the icon after
+// the preset has opened them, or something is set for one of them. The
+// icon goes where the nozzles are of two sizes: they always stand there.
 function showTools(book) {
   if (book.prefix !== 'process') return;
   const box = $('process-tools');
   const tiles = nozzleTiles();
-  box.hidden = book.kind !== 'process' || tiles.length < 2;
-  if (box.hidden) { box.replaceChildren(); return; }
+  const several = book.kind === 'process' && tiles.length > 1;
+  const open = several && toolsOpen();
+  const icon = $('process-per-nozzle');
+  icon.hidden = !several || toolsMixed();
+  icon.setAttribute('aria-pressed', String(open));
+  icon.title = open ? `${TOOL_WORDS.one}\n${TOOL_WORDS.oneTip}` : `${TOOL_WORDS.title}\n${TOOL_WORDS.about}`;
+  icon.setAttribute('aria-label', TOOL_WORDS.title);
+  box.hidden = !open;
+  if (box.hidden) {
+    // Put away from its own button: the keys go back to the icon.
+    if (several && box.contains(document.activeElement)) icon.focus();
+    box.replaceChildren();
+    return;
+  }
   const tool = shownTool();
   const mixed = toolsMixed();
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.pick : null;
   const parts = [];
-  if (!toolsOpen()) {
-    const open = el('button', { type: 'button', className: 'quiet', title: TOOL_WORDS.about, textContent: `${TOOL_WORDS.title}…` });
-    open.dataset.pick = 'open';
-    open.setAttribute('aria-expanded', 'false');
-    open.addEventListener('click', () => { kept(state.project.id).toolsOpen = true; showNozzleProcesses(); showTools(book); });
-    parts.push(open);
-  } else {
-    const chip = (pick, words, title, set) => {
-      const node = el('button', { type: 'button', title }, ...words);
-      node.dataset.pick = pick;
-      node.setAttribute('aria-pressed', String(tool === pick));
-      node.classList.toggle('set', set);
-      node.addEventListener('click', () => { if (tool !== pick) attempt(() => pickTool(pick)); });
-      return node;
-    };
-    const chips = el('div', { className: 'joined segmented' },
-      chip(0, [TOOL_WORDS.plate], TOOL_WORDS.shared, false),
-      ...tiles.map((tile, index) => {
-        const about = [`${tile.name}: ${tile.size} mm, ${flowName(tile.flow)}`, (tile.process && tile.process.name) || t("The plate's process")];
-        if (tile.filaments.length) about.push(fmt(t('Filaments on this nozzle: %s'), tile.filaments.join(', ')));
-        if (tile.edited) about.push(TOOL_WORDS.changed);
-        const words = mixed ? [`${tile.label} `, el('small', { textContent: tile.size })] : [tile.label];
-        return chip(index + 1, words, about.join('\n'), ownTool(tile));
-      }));
-    chips.setAttribute('role', 'group');
-    chips.setAttribute('aria-label', TOOL_WORDS.title);
-    parts.push(chips);
-    if (!mixed) {
-      const one = el('button', { type: 'button', className: 'quiet', title: TOOL_WORDS.oneTip, textContent: TOOL_WORDS.one });
-      one.dataset.pick = 'one';
-      one.addEventListener('click', () => attempt(resetTools));
-      parts.push(one);
-    }
-    const said = book.answer && book.answer.tool;
-    if (said && said.nozzle === tool && (said.refused || said.shared_out)) {
-      parts.push(el('p', { className: 'np-note warn', textContent: said.refused || TOOL_WORDS.sharedOut }));
-    }
+  const chip = (pick, words, title, set) => {
+    const node = el('button', { type: 'button', title }, ...words);
+    node.dataset.pick = pick;
+    node.setAttribute('aria-pressed', String(tool === pick));
+    node.classList.toggle('set', set);
+    node.addEventListener('click', () => { if (tool !== pick) attempt(() => pickTool(pick)); });
+    return node;
+  };
+  const chips = el('div', { className: 'joined segmented' },
+    chip(0, [TOOL_WORDS.plate], TOOL_WORDS.shared, false),
+    ...tiles.map((tile, index) => {
+      const about = [`${tile.name}: ${tile.size} mm, ${flowName(tile.flow)}`, (tile.process && tile.process.name) || t("The plate's process")];
+      if (tile.filaments.length) about.push(fmt(t('Filaments on this nozzle: %s'), tile.filaments.join(', ')));
+      if (tile.edited) about.push(TOOL_WORDS.changed);
+      const words = mixed ? [`${tile.label} `, el('small', { textContent: tile.size })] : [tile.label];
+      return chip(index + 1, words, about.join('\n'), ownTool(tile));
+    }));
+  chips.setAttribute('role', 'group');
+  chips.setAttribute('aria-label', TOOL_WORDS.title);
+  parts.push(chips);
+  if (!mixed) {
+    const one = el('button', { type: 'button', className: 'quiet', title: TOOL_WORDS.oneTip, textContent: TOOL_WORDS.one });
+    one.dataset.pick = 'one';
+    one.addEventListener('click', () => attempt(resetTools));
+    parts.push(one);
+  }
+  const said = book.answer && book.answer.tool;
+  if (said && said.nozzle === tool && (said.refused || said.shared_out)) {
+    parts.push(el('p', { className: 'np-note warn', textContent: said.refused || TOOL_WORDS.sharedOut }));
   }
   box.replaceChildren(...parts);
   if (focused !== null) {

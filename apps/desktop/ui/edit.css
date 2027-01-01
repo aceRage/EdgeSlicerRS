@@ -89,7 +89,7 @@
 .tree[hidden] { display: none; }
 .obj-head, .obj-row { display: grid; grid-template-columns: minmax(0, 1fr) var(--control-s) 54px; align-items: center; gap: var(--space-1); }
 .obj-head {
-  padding: 5px var(--space-1) 5px 10px;
+  padding: 3px var(--space-1) 3px 10px;
   border-bottom: 1px solid var(--line-1);
   color: var(--text-3);
   font-size: var(--size-caps);

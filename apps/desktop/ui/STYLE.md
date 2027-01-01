@@ -470,9 +470,19 @@ name, with the bed type and the nozzles in the tooltip and in the
 from their own line (`#nozzle-fold`, the section name `nozzles`), which
 then sums them up ("L 0.4 · R 6 × 0.4"; `summary` in `settled.nozzles` and
 `settled.nozzle_flow`).
+
+Every section of the sidebar is as dense: title bars of 30 px, controls and
+rows of 26 (`--control-m` inside `#side-scroll` and `#preset-scroll`), 28 px
+from setting to setting. The Filaments section has its name and all its
+buttons in one title line; folded, the filaments' colours stand in for the
+name (a "+n" for those that do not fit), named in the tooltip, and the
+buttons that change the list (`.of-list`) go with it. What was text there is
+an icon with a tooltip: "Flushing volumes", "Color Mixing Match", and
+"Process per nozzle" after the process's preset (pressed while the nozzles
+are shown one by one; pressed again, "Use one process").
 Folding hides both bodies. The panel of a filament's or the printer's
 pages has its head pinned the same way, with the same list. The
-sidebar's order is Printer, Filament Management, Objects, Process: the
+sidebar's order is Printer, Filaments, Objects, Process: the
 long one last, where it can have the whole height when scrolled to.
 
 ### What opens in place

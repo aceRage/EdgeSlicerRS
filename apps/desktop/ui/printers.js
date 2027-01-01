@@ -167,9 +167,12 @@ function showPrinterBlock() {
     fill($('nozzle-flow'), flow.flows, flow.flow, flow.flows.map(flowName));
     $('nozzle-flow').disabled = flow.flows.length < 2;
   }
-  $('nozzle-summary').textContent = (fitted || flow || {}).summary || (selected && selected.variant) || '';
+  nozzlesInShort = (fitted || flow || {}).summary || (selected && selected.variant) || '';
   showPrinterFolds();
 }
+
+// The nozzles in one line, as the session sums them up.
+let nozzlesInShort = '';
 
 // What the Printer section's two folds leave in sight: folded, its title
 // is the printer's picture and name, with the rest in the tooltip, and the
@@ -179,21 +182,24 @@ function showPrinterFolds() {
   const select = $('printer');
   const nozzles = $('nozzles').classList.contains('folded');
   $('nozzle-summary').hidden = !nozzles;
+  $('nozzle-summary').textContent = nozzles ? nozzlesInShort : '';
   // A long one is cut short: whole in the tooltip.
-  $('nozzle-fold').title = [...(nozzles ? [$('nozzle-summary').textContent] : []), t('Click to collapse / expand')].join('\n');
+  const line = $('nozzle-fold');
+  line.title = [...(nozzles ? [nozzlesInShort] : []), t('Click to collapse / expand')].join('\n');
+  if (nozzles) line.setAttribute('aria-label', `${$('nozzle-title').textContent}: ${nozzlesInShort}`); else line.removeAttribute('aria-label');
   const folded = $('s-printer').classList.contains('folded');
   const name = select.selectedOptions.length ? select.selectedOptions[0].text : '';
   const shown = folded && Boolean(name);
   const title = $('s-printer').querySelector('.fold-title');
   title.querySelector('.fold-word').hidden = shown;
   $('printer-folded').hidden = !shown;
-  $('printer-folded-name').textContent = name;
+  $('printer-folded-name').textContent = shown ? name : '';
   const about = [];
   if (shown) {
     about.push(select.title || name);
     const bed = $('bed').selectedOptions[0];
     if (bed) about.push(`${t('Bed type')}: ${bed.text}`);
-    if (!$('nozzles').hidden) about.push(`${$('nozzle-title').textContent}: ${$('nozzle-summary').textContent}`);
+    if (!$('nozzles').hidden) about.push(`${$('nozzle-title').textContent}: ${nozzlesInShort}`);
   }
   if (shown) title.setAttribute('aria-label', `${t('Printer')}: ${about.join(', ')}`);
   else title.removeAttribute('aria-label');

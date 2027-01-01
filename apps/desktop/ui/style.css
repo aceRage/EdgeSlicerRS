@@ -245,6 +245,8 @@ h3 {
 label { display: flex; flex-direction: column; gap: var(--space-1); color: var(--text-2); font-size: var(--size-label); }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Words for a screen reader alone. */
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .row { display: flex; gap: var(--space-2); }
 .row.end { justify-content: flex-end; }
@@ -1081,7 +1083,19 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
   background: var(--surface-panel);
 }
 #side-scroll .fold-pin > h2 { position: static; }
-.fold-pin > .fold-body { padding-bottom: 0; }
+/* The sidebar is dense: title bars of 30 px, controls and rows of 26, the
+   sections' parts closer together (SidebarLayout.hpp; the sizes are ours). */
+#side-scroll, #preset-scroll { --control-m: 26px; }
+#side-scroll .fold > h2, #side-scroll .fold-pin > h2 { height: 30px; gap: 0; }
+#side-scroll .fold-body { gap: 6px; padding-bottom: var(--space-2); }
+#side-scroll .fold-body .filaments-head { margin-bottom: -2px; }
+/* The filaments' colours in the folded section's title. */
+#filaments-folded { flex: 1; display: flex; align-items: center; gap: 2px; min-width: 0; height: 20px; overflow: hidden; }
+#filaments-folded[hidden] { display: none; }
+#filaments-folded .swatch { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--radius-s); background: var(--surface-well); box-shadow: inset 0 0 0 1px var(--line-swatch); font: 700 10px var(--font-mono); letter-spacing: 0; }
+#filaments-folded .more { color: var(--text-2); font-size: var(--size-label); letter-spacing: 0; }
+#s-filament.folded .of-list { display: none; }
+.fold-pin > .fold-body, #side-scroll .fold-pin > .fold-body { padding-bottom: 0; }
 .fold-pin + .fold-body { padding-top: var(--space-2); }
 /* What is gone to, or given the keys, under a pinned head (the Process
    section's, the panel's in settings.css) is not left behind it (app.js
@@ -1095,10 +1109,10 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
    filament will be able to do. */
 #filaments { display: flex; flex-direction: column; }
 #filaments:empty { display: none; }
-.filament { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); min-height: 32px; padding: 2px 2px 2px 5px; }
+.filament { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); min-height: 28px; padding: 0 2px 0 4px; }
 .filament .swatch {
   width: 22px;
-  height: 22px;
+  height: 20px;
   display: grid;
   place-items: center;
   background: var(--surface-well);
@@ -1109,7 +1123,7 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 .filament .swatch-pick { padding: 0; border: 0; border-radius: var(--radius-s); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--line-swatch); cursor: pointer; }
 .filament .swatch-pick:hover { box-shadow: inset 0 0 0 1px var(--line-3); }
 /* The mixed ones under them (mixed.js): what each is made of, a button. */
-#mixes-head { margin-top: var(--space-3); }
+#mixes-head { margin-top: 2px; }
 .mix-name { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; padding: 0 var(--space-2); border: 0; background: none; color: var(--text-1); text-align: left; }
 .mix-name:disabled { color: var(--text-2); }
 .mix-how { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font: 11px var(--font-mono); }
@@ -1168,9 +1182,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .filaments-head { display: flex; align-items: center; gap: var(--space-1); margin-bottom: var(--space-1); }
 .filaments-head h3 { flex: 1; display: flex; align-items: center; gap: var(--space-2); margin: 0; }
 .filaments-head h3::after { content: ""; flex: 1; height: 1px; background: var(--line-1); }
-/* "Flushing volumes", in the list's head when there is more than one. */
-.flush-open { flex: none; white-space: nowrap; height: var(--control-s); padding: 0 var(--space-2); font-size: var(--size-label); }
-/* Its dialog: the volumes from each filament (a row) to each (a column),
+/* "Flushing volumes": the volumes from each filament (a row) to each (a column),
    the head's corner "From" under "To" across a hairline; what is outside
    the suggested range in --danger. */
 #flush-dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); display: none; flex-direction: column; gap: var(--space-3); }
@@ -1197,7 +1209,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .flush-multiplier { grid-column: 1 / -1; justify-self: start; flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text-1); font-size: var(--size-body); }
 .flush-multiplier input { width: 72px; }
 /* "Apply All": one preset for every filament, over the list it acts on. */
-.apply-all { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); padding: 2px 2px 2px var(--space-1); }
+.apply-all { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); padding: 0 2px 0 var(--space-1); }
 .apply-all > button { height: var(--control-s); padding: 0 var(--space-2); font-size: var(--size-label); }
 
 /* Process: the settings set over the preset, a label and its number. */

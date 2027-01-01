@@ -72,7 +72,7 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
    force on the accent's tint, as a tool that is on; "Objects" carries the
    dot of what is set by hand while anything has settings of its own. To
    its right, what the pages are of, cut with an ellipsis. */
-.process-mode { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-1); }
+.process-mode { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .segmented { flex: none; }
 .segmented > button { position: relative; height: var(--control-s); padding: 0 var(--space-2); color: var(--text-2); font-size: var(--size-small); line-height: 1; }
 .segmented > button[aria-pressed="true"] { z-index: var(--z-raised); border-color: var(--accent); background: var(--accent-soft); color: var(--text-1); font-weight: 600; }
@@ -80,14 +80,13 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
 /* Whose speeds the "Speed" page shows (settings.js `showFlows`): the
    nozzles where they have their own, then the flows and "Both"; a dot in
    the colour of each filament that prints with a flow's values. */
-.process-flows { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; margin-top: var(--space-2); }
+.process-flows { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
 .process-flows[hidden] { display: none; }
 .process-flows .joined { min-width: 0; max-width: 100%; }
 .process-flows .segmented > button { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 /* The mark of a changed one stands clear of the filaments' dots. */
 .process-flows .segmented > button.set { padding-right: 13px; }
 /* Whose process the pages show (settings.js `showTools`). */
-#process-tools:not([hidden]) { margin-bottom: var(--space-2); }
 #process-tools .quiet, #process-flows .quiet { height: var(--control-s); padding: 0 var(--space-1); font-size: var(--size-small); }
 #process-tools small { color: var(--text-3); font: 500 var(--size-caps) var(--font-mono); }
 #process-tools [aria-pressed="true"] small { color: inherit; }
@@ -110,6 +109,7 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
 .np-note { margin: var(--space-1) 0 0; color: var(--text-2); font-size: var(--size-small); overflow-wrap: anywhere; }
 .np-note.warn { color: var(--warn); }
 .process-item { flex: 1; min-width: 0; overflow: hidden; color: var(--text-1); font-size: var(--size-label); white-space: nowrap; text-overflow: ellipsis; }
+button#process-per-nozzle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .process-item[hidden] { display: none; }
 .item-hint { margin: var(--space-2) 0; }
 /* An object's height ranges, "Layers" selected: "Range", bottom - top,
@@ -128,7 +128,6 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
    will hold them and as evenly filled as they can be (settings.js
    `layPageTabs` puts a .tab-break between rows), every row filled to the
    track's width. */
-#process-tabs, #preset-tabs { margin-top: var(--space-1); }
 .tabs.pages {
   flex-wrap: wrap;
   gap: 2px;
@@ -142,7 +141,7 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
   flex: 1 1 auto;
   justify-content: center;
   gap: var(--space-1);
-  height: 26px;
+  height: 24px;
   margin: 0;
   padding: 0 var(--space-1);
   border: 1px solid var(--line-2);
@@ -160,12 +159,12 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
 .process-count { color: var(--accent); font: 600 var(--size-caps) var(--font-mono); }
 
 #process-page, #preset-page { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.process-page { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.process-page { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 /* A group's label, as in any section: small capitals running on into a hairline. */
-.process-page > h3 { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+.process-page > h3 { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
 .process-page > h3::after { content: ""; flex: 1; height: 1px; background: var(--line-1); }
-.process-page > h3:first-child { margin-top: var(--space-1); }
-.opt-group { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.process-page > h3:first-child { margin-top: 0; }
+.opt-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 /* A group folds from its title (settings.js): the title is a button with
    the chevron of a section that folds, then the number of its settings
    set by hand (open or folded), then the hairline. Folded, its rows are

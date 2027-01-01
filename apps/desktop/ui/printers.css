@@ -41,9 +41,6 @@
 
 /* The section closes up: a lower title and rows, the picture beside two lines of text. Folded, the title is the
    printer itself: its picture and its name. */
-#s-printer > h2 { height: 30px; }
-#s-printer .fold-title { height: 26px; }
-#s-printer > .fold-body { padding-bottom: var(--space-2); }
 #printer-card > .card-row { min-height: 28px; padding-block: 1px; }
 #printer-card > .card-row .lb-trigger { height: 24px; }
 #printer-folded { flex: 1; display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-1); font-size: var(--size-body); font-weight: 600; letter-spacing: 0; text-transform: none; }
