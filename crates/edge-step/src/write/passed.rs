@@ -259,8 +259,23 @@ pub fn kept(data: &Data, solid: u64) -> Result<Vec<Kept>, &'static str> {
     Ok(kept)
 }
 
+/// Whether no stretch between the knots of a spline is lost beside another:
+/// Open CASCADE goes over a stretch of 1e9 for minutes.
+fn even(found: &Instance) -> bool {
+    let knots = (found.records.iter()).filter(|record| record.name.ends_with("_WITH_KNOTS"));
+    let mut lists = knots.flat_map(|record| record.values.iter().filter_map(Value::list));
+    lists.all(|list| {
+        let knots: Vec<f64> = list.iter().filter_map(Value::number).collect();
+        let steps = || (knots.windows(2).map(|two| (two[1] - two[0]).abs())).filter(|by| *by > 0.0);
+        steps().fold(0.0, f64::max) <= 1e7 * steps().fold(f64::MAX, f64::min)
+    })
+}
+
 fn how(reader: &Reader, id: u64, found: &Instance, drawn: bool) -> Option<How> {
     let record = &found.records[0];
+    if !even(found) {
+        return None;
+    }
     let triple = |link: &Value| -> Option<P3> {
         let found = reader.get(link.reference()?).ok()?;
         let values = found.record("DIRECTION")?.values.get(1)?.list()?;

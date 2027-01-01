@@ -393,6 +393,13 @@ fn what_others_may_not_read_is_flat() {
     let ends = "=EDGE_CURVE('',#12,#12,#10,.T.)";
     let text_of = change(ends, "=EDGE_CURVE('',#12,#11,#10,.T.)");
     assert_eq!(why(&text_of, &cylinder), cannot);
+    // A knot a billion beside the next.
+    let loft = fixture("lofted");
+    let knots = "B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.)";
+    assert_eq!(loft.matches(knots).count(), 2);
+    let far = loft.replacen(knots, &knots.replace("4.", "1.E9"), 1);
+    let lofted = part(&loft);
+    assert_eq!(why(&far, &lofted), cannot);
     // What a file says of its precision is taken for no more than is likely.
     let precise = |said: &str| {
         let text = change("LENGTH_MEASURE(1.E-06)", &format!("LENGTH_MEASURE({said})"));
