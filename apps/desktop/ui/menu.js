@@ -144,6 +144,40 @@ const Menu = (() => {
     uncut(answer.uncut);
   }
 
+  // "Export as STEP...": `which` as for an STL; without it, from the menu
+  // bar, the objects selected, or what is on the plate shown (Plater.cpp
+  // `export_step`). One at a time: a large mesh takes a while.
+  let writingStep = false;
+  async function exportStep(which = null) {
+    const edit = editor();
+    const scene = stage();
+    const chosen = edit && scene && state.tab === 'prepare' && edit.wholeObjects().length ? { copies: [...scene.selection()] } : {};
+    const all = { project: activeId(), ...(which || chosen) };
+    if (writingStep) return;
+    const { suggested } = await call('export_step', { ...all, suggest: true });
+    const path = await pick('step', suggested);
+    if (!path) return;
+    writingStep = true;
+    say(t('Exporting STEP...'));
+    try {
+      const answer = await written('export_step', { ...all, path });
+      say('');
+      if (!answer) return;
+      const done = `${fmt(t('Exported %1% part(s) to STEP, as the flat faces of their meshes.'), answer.parts)} ${answer.path}`;
+      const notes = [
+        answer.open && fmt(t('%1% part(s) have holes in their mesh and were written as surfaces, not solids.'), answer.open),
+        ...answer.warnings,
+      ].filter(Boolean);
+      if (notes.length) await inform(t('Export'), [done, '', ...notes].join('\n'));
+      else say(done);
+    } catch (error) {
+      say('');
+      throw error;
+    } finally {
+      writingStep = false;
+    }
+  }
+
   // "Export Toolpaths as OBJ...": the lines Preview shows, in the colours
   // it shows them in (src/api/scene/obj.rs). Not while they are on their
   // way, which the view says.
@@ -456,6 +490,7 @@ const Menu = (() => {
       case 'export.preset_bundle': return go(() => presets('export'));
       case 'export.stl': return go(() => exportStl());
       case 'export.stls': return go(() => exportStls());
+      case 'export.step': return go(() => exportStep());
       case 'export.gcode': return go(exportGcode);
       case 'export.toolpaths': return exportToolpaths();
       case 'export.plate_sliced': return go(() => exportSliced(false));
@@ -853,7 +888,7 @@ const Menu = (() => {
     return (item && item.key) || '';
   }
 
-  return { refresh, run, keyOf, pageState, exportSliced, exportStl, exportStls, showFolder, get tree() { return tree; } };
+  return { refresh, run, keyOf, pageState, exportSliced, exportStl, exportStls, exportStep, showFolder, get tree() { return tree; } };
 })();
 
 // The first menu, and again as the session changes (app.js `tick` calls

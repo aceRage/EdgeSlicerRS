@@ -22,7 +22,7 @@
 //!
 //! Also here: the recent projects (the reference's `recent_projects`,
 //! [`RECENT_MOST`] of them, the latest first), and "Export all objects as
-//! one STL..." / "Export all objects as STLs...".
+//! one STL..." / "Export all objects as STLs..." / "Export as STEP...".
 
 use std::path::{Path, PathBuf};
 
@@ -31,11 +31,12 @@ use serde_json::{Value, json};
 use super::{Session, i18n::tr, lock, shown, slot};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 5] = [
+pub(super) const JSON: [&str; 6] = [
     "menu",
     "recent_remove",
     "export_stl",
     "export_stls",
+    "export_step",
     "shortcuts",
 ];
 
@@ -253,7 +254,6 @@ use Node::{Item as I, Line};
 // What some entries wait for: this app's own words.
 const NO_HUB: &str = "not yet: there is no Home tab";
 const ONE_WINDOW: &str = "not yet: the app has one window";
-const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has not";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
@@ -331,8 +331,7 @@ static EXPORT: &[Node] = &[
         "Export the selected objects, or all objects on the current plate, as a STEP file of solids",
         When::Objects,
     )
-    .dots()
-    .waits(NO_STEP)),
+    .dots()),
     I(item(
         "export.generic_3mf",
         "Export Generic 3MF",
@@ -1786,6 +1785,7 @@ impl Session {
             }
             "export_stl" => self.export_stl(args),
             "export_stls" => self.export_stls(args),
+            "export_step" => self.export_step(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -1846,45 +1846,10 @@ impl Session {
     fn export_stl(&self, args: &Value) -> Result<Value, String> {
         let (model, name) = self.export_model(args)?;
         let picked = Picked::of(&model, args)?;
-        if args
-            .get("suggest")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            let stem = picked.name(&model).unwrap_or_else(|| {
-                model
-                    .path()
-                    .and_then(Path::file_stem)
-                    .map(|stem| stem.to_string_lossy().into_owned())
-                    .unwrap_or(name)
-            });
-            let file = format!("{stem}.stl");
-            let suggested = match model
-                .path()
-                .and_then(Path::parent)
-                .filter(|dir| !dir.as_os_str().is_empty())
-            {
-                Some(dir) => shown(&dir.join(file)),
-                None => file,
-            };
-            return Ok(json!({ "suggested": suggested }));
-        }
-        let mut path = PathBuf::from(super::needed(args, "path")?.trim());
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
-        {
-            let mut named = path.into_os_string();
-            named.push(".stl");
-            path = PathBuf::from(named);
-        }
-        let replace = args
-            .get("replace")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if path.exists() && !replace {
-            return Ok(json!({ "exists": true, "path": shown(&path) }));
-        }
+        let path = match Place::of(args, &model, &picked, name, &["stl"])? {
+            Place::Write(path) => path,
+            Place::Answer(answer) => return Ok(answer),
+        };
         let exported = picked.mesh(&model)?;
         let bytes = edge_engine::export::stl_binary(&exported.mesh);
         write_whole(&path, &bytes)?;
@@ -1893,6 +1858,59 @@ impl Session {
             "bytes": bytes.len(),
             "triangles": exported.mesh.triangles.len(),
             "uncut": exported.uncut,
+        }))
+    }
+
+    /// "Export as STEP..." (Plater.cpp `export_step`): solids of flat faces,
+    /// by name and colour, to `path` (".step" added to a name without it or
+    /// ".stp"), with `suggest` and `replace` as for an STL. `copies`, and
+    /// `part` of one of them, where they stand in the project; else what is
+    /// on `plate`, or the plate shown, from the plate's corner. Answers
+    /// `{ path, parts, open, solids, faces, warnings }`.
+    ///
+    /// **Differs**: one part alone can be written too, and a part that came
+    /// from a STEP file is flat faces as well (edge_engine::export_step).
+    fn export_step(&self, args: &Value) -> Result<Value, String> {
+        let (model, name) = self.export_model(args)?;
+        let picked = Picked::of(&model, args)?;
+        let of = match &picked {
+            Picked::Copies(copies) => edge_engine::StepOf::Copies(copies),
+            Picked::Part { copy, part } => edge_engine::StepOf::Part {
+                copy: *copy,
+                part: *part,
+            },
+            Picked::All => {
+                let plate = match args.get("plate").and_then(Value::as_u64) {
+                    Some(plate) => u32::try_from(plate).ok(),
+                    None => {
+                        let state = lock(&self.state);
+                        state.projects[state.target(args)?].plate
+                    }
+                };
+                let at = (model.plates().iter()).position(|held| Some(held.id()) == plate);
+                let mut copies = model.objects().iter().flat_map(|object| object.copies());
+                if !copies.any(|copy| model.plate_of(copy.id()) == Some(at.unwrap_or(0))) {
+                    return Err(tr(
+                        "Nothing to export as STEP: select objects, or place objects on the current plate.",
+                    ));
+                }
+                edge_engine::StepOf::Plate(at.unwrap_or(0))
+            }
+        };
+        let path = match Place::of(args, &model, &picked, name, &["step", "stp"])? {
+            Place::Write(path) => path,
+            Place::Answer(answer) => return Ok(answer),
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let written = edge_engine::export_step(&model, of, &model.filament_colours(), &path, &stop)
+            .map_err(|error| format!("{}\n{error}", tr("The STEP export failed.")))?;
+        Ok(json!({
+            "path": shown(&path),
+            "parts": written.parts,
+            "open": written.open_parts,
+            "solids": written.solids,
+            "faces": written.faces,
+            "warnings": written.warnings,
         }))
     }
 
@@ -1941,7 +1959,54 @@ impl Session {
     }
 }
 
-/// What of the model an STL is asked of.
+/// Where an export goes: a file to write, or first an answer to the page.
+enum Place {
+    Write(PathBuf),
+    Answer(Value),
+}
+
+impl Place {
+    /// With `suggest` the name the dialog offers; else `path`, the first of
+    /// `endings` put on a name with none of them, and asked about where a
+    /// file is there and `replace` does not say so.
+    fn of(
+        args: &Value,
+        model: &edge_engine::Model,
+        picked: &Picked,
+        project: String,
+        endings: &[&str],
+    ) -> Result<Self, String> {
+        let told = |name: &str| args.get(name).and_then(Value::as_bool).unwrap_or(false);
+        if told("suggest") {
+            let stem = picked.name(model).unwrap_or_else(|| {
+                (model.path().and_then(Path::file_stem))
+                    .map_or(project, |stem| stem.to_string_lossy().into_owned())
+            });
+            let file = format!("{stem}.{}", endings[0]);
+            let dir = model.path().and_then(Path::parent);
+            let suggested = match dir.filter(|dir| !dir.as_os_str().is_empty()) {
+                Some(dir) => shown(&dir.join(file)),
+                None => file,
+            };
+            return Ok(Self::Answer(json!({ "suggested": suggested })));
+        }
+        let mut path = PathBuf::from(super::needed(args, "path")?.trim());
+        let ends = |ext: &std::ffi::OsStr| endings.iter().any(|end| ext.eq_ignore_ascii_case(end));
+        if !path.extension().is_some_and(ends) {
+            let mut named = path.into_os_string();
+            named.push(format!(".{}", endings[0]));
+            path = PathBuf::from(named);
+        }
+        if path.exists() && !told("replace") {
+            return Ok(Self::Answer(
+                json!({ "exists": true, "path": shown(&path) }),
+            ));
+        }
+        Ok(Self::Write(path))
+    }
+}
+
+/// What of the model an export is asked of.
 enum Picked {
     All,
     Copies(Vec<u64>),
