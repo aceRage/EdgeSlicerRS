@@ -1030,10 +1030,14 @@ fn given(args: &Value, filaments: usize) -> Result<Arranged, String> {
     Ok(Arranged { map, trays, none })
 }
 
+/// "left" or "right", as the texts name a side.
+fn side_word(side: usize) -> String {
+    tr(if side == 0 { "left" } else { "right" })
+}
+
 impl Look {
     fn told(&self, now: &Arranged, why: Option<Reason>) -> Value {
         let printer = self.printer.as_ref().ok();
-        let side_word = |side: usize| tr(if side == 0 { "left" } else { "right" });
         // What cannot be confirmed so, and what is only said.
         let (mut wrong, mut said) = (Vec::new(), Vec::new());
         let on = |side: usize| -> Vec<&Used> {
