@@ -472,6 +472,46 @@ def rounded_disk():
 
 
 @case
+def torus_boss():
+    """A ring with a boss, no seam: the ring's face is all outside of its loop."""
+    s = Step()
+    high = lambda y, z: math.sqrt((8 + math.sqrt(9 - z * z)) ** 2 - y * y)
+    rim = lambda v: (high(math.cos(v), math.sin(v)), math.cos(v), math.sin(v))
+    slope = lambda v: [(b - a) / 2e-5 for a, b in zip(rim(v - 1e-5), rim(v + 1e-5))]
+    # Cubics that run along the meeting line of both, one for each 7.5 degrees.
+    count, points = 48, [rim(0)]
+    for k in range(count):
+        a, b = 2 * PI * k / count, 2 * PI * ((k + 1) % count) / count
+        third = 2 * PI / count / 3
+        points.append([p + d * third for p, d in zip(rim(a), slope(a))])
+        points.append([p - d * third for p, d in zip(rim(b), slope(b))])
+        points.append(rim(b))
+    points = [[round(c, 9) for c in p] for p in points]
+    start = tuple(points[0])
+    low = s.edge(start, start, s.spline(3, points, range(count + 1), [4] + [3] * (count - 1) + [4]))
+    top = s.edge((13, 1, 0), (13, 1, 0), s.circle(1, (13, 0, 0), (1, 0, 0), (0, 1, 0)))
+    faces = [
+        s.face(s.torus(8, 3), [-low]),
+        s.face(s.cylinder(1, (0, 0, 0), (1, 0, 0), (0, 1, 0)), [low], [-top]),
+        s.face(s.plane((13, 0, 0), (1, 0, 0), (0, 1, 0)), [top]),
+    ]
+    # Over the round of the boss, in rings of equal width.
+    fine, more, gone = 256, 0, 0
+    for i in range(fine):
+        for j in range(fine):
+            r, v = (i + 0.5) / fine, 2 * PI * j / fine
+            y, z = r * math.cos(v), r * math.sin(v)
+            x = high(y, z)
+            tube = math.sqrt(9 - z * z)
+            steep = [-y / x, -(8 + tube) * z / (tube * x)]
+            part = r * 2 * PI / fine / fine
+            more += (13 - x) * part
+            gone += math.hypot(1, *steep) * part
+    side = sum(13 - rim(2 * PI * j / fine)[0] for j in range(fine)) * 2 * PI / fine
+    return one(s, *faces), (1, 144 * PI**2 + more, 96 * PI**2 - gone + side + PI, (24, 22, 6))
+
+
+@case
 def apple():
     """The outside of a torus wider than its ring (degenerate)."""
     s = Step()

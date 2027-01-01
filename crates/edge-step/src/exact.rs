@@ -20,12 +20,12 @@ use edge_mesh::{Mesh, Transform};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::math::{P3, Placement, add, cross, distance, dot, length, sub, times, unit};
+use crate::math::{P2, P3, Placement, add, cross, distance, dot, length, sub, times, unit};
 use crate::part21::{Data, Value};
 use crate::shape::{Edge, Face, Kind, Loop, Reader, Shape, Units};
 use crate::solid::Cut;
 use crate::surface::Surface;
-use crate::write::passed::{Kept, UNKNOWN, kept};
+use crate::write::passed::{Kept, kept};
 use crate::{Fineness, StepError, StepFile};
 
 /// A STEP file that parts were made of, with what it says of its solids.
@@ -106,6 +106,7 @@ const MOST_SLACK: f64 = 0.02;
 const SQUARE: f64 = 1e-5;
 
 const UNSOUND: &str = "its source is not a sound solid";
+const MISREAD: &str = "other programs may read its source differently";
 const OFF: &str = "the part's mesh is no longer on the surface of its source";
 const CHANGED: &str = "the part or its source STEP file was changed since";
 
@@ -234,7 +235,7 @@ impl Source {
         let beside_pole = |surface: &Surface| matches!(surface, Surface::Offset { base, .. } if !base.poles().is_empty());
         let mut faces = solids().flat_map(|solid| &solid.shape().shells);
         if faces.any(|shell| shell.faces.iter().any(|face| beside_pole(&face.surface))) {
-            return Err(UNKNOWN);
+            return Err(MISREAD);
         }
         let units = solids().map(|solid| solid.shape().units);
         if units
@@ -271,11 +272,23 @@ impl Source {
             faces.all(|face| seams_fit(shape, face))
         });
         if !seams {
-            return Err(UNSOUND);
+            return Err(MISREAD);
         }
         // What this reader puts right another one may not.
         if cut.iter().any(|cut| cut.turned || !cut.notes.is_empty()) {
             return Err(UNSOUND);
+        }
+        for (solid, cut) in solids().zip(&cut) {
+            let shape = solid.shape();
+            let faces = shape.shells.iter().flat_map(|shell| &shell.faces);
+            let mut from = 0;
+            for (face, count) in faces.zip(&cut.of_faces) {
+                let own = &cut.triangles[from..from + count];
+                from += count;
+                if !has_a_side(shape, face, cut, own) {
+                    return Err(MISREAD);
+                }
+            }
         }
         let places = body.solids.iter().enumerate();
         let places: Vec<(usize, Placement)> = places.map(|(k, &(_, place))| (k, place)).collect();
@@ -456,46 +469,108 @@ fn across(points: impl Iterator<Item = P3>) -> f64 {
     }
 }
 
+/// The parameters of an edge on a surface.
+fn drawn(shape: &Shape, edge: &Edge, surface: &Surface) -> Vec<P2> {
+    let mut hint = None;
+    along(shape, edge)
+        .map(|point| {
+            let (at, _) = surface.place(point, hint);
+            hint = Some(at);
+            at
+        })
+        .collect()
+}
+
+/// Whether a line on a surface keeps one parameter at a value, but for whole
+/// periods.
+fn stays(surface: &Surface, line: &[P2], axis: usize, value: f64) -> bool {
+    let period = surface.periods()[axis];
+    line.iter().all(|&[u, v]| {
+        let off = [u, v][axis] - value;
+        let off = period.map_or(off, |period| off - period * (off / period).round());
+        let (_, du, dv) = surface.at(u, v);
+        off.abs() * length([du, dv][axis]) < MOST_SLACK
+    })
+}
+
 /// Whether every edge that has one face on both sides is a line of the face's
 /// surface along which that closes: of one parameter that comes round, and at
 /// its first and last value where it has such.
 fn seams_fit(shape: &Shape, face: &Face) -> bool {
-    let mut edges: Vec<usize> = crate::solid::edges_of(face).collect();
-    edges.sort_unstable();
-    let twice = edges.windows(2).filter(|two| two[0] == two[1]);
-    let (periods, domain) = (face.surface.periods(), face.surface.domain());
-    let ends = match &*face.surface {
+    let surface = &*face.surface;
+    let (periods, domain) = (surface.periods(), surface.domain());
+    let ends = match surface {
         Surface::Spline(_) | Surface::Offset { .. } => [true, true],
         Surface::Extrusion { .. } => [true, false],
         Surface::Revolution { .. } => [false, true],
         _ => [false, false],
     };
-    twice.map(|two| &shape.edges[two[0]]).all(|edge| {
-        let mut hint = None;
-        let line: Vec<_> = along(shape, edge)
-            .map(|point| {
-                let (at, _) = face.surface.place(point, hint);
-                hint = Some(at);
-                at
-            })
-            .collect();
+    seams(face).iter().all(|&edge| {
+        let line = drawn(shape, &shape.edges[edge], surface);
         let middle = line[line.len() / 2];
         (0..2).any(|axis| {
-            let Some(period) = periods[axis] else {
-                return false;
-            };
             let first = if ends[axis] {
                 domain[axis].0
             } else {
                 middle[axis]
             };
-            line.iter().all(|&[u, v]| {
-                let off = [u, v][axis] - first;
-                let (_, du, dv) = face.surface.at(u, v);
-                (off - period * (off / period).round()).abs() * length([du, dv][axis]) < MOST_SLACK
-            })
+            periods[axis].is_some() && stays(surface, &line, axis, first)
         })
     })
+}
+
+/// The edges a face has on both of their sides.
+fn seams(face: &Face) -> Vec<usize> {
+    let mut edges: Vec<usize> = crate::solid::edges_of(face).collect();
+    edges.sort_unstable();
+    (edges.windows(2).filter(|two| two[0] == two[1]))
+        .map(|two| two[0])
+        .collect()
+}
+
+/// Whether others find the side of its edges that a face is on. Open CASCADE
+/// takes the smaller side, or a part of it, where a face has a pole inside
+/// that none of its edges names and an edge that does not run around that,
+/// and where a ring is whole but for a hole.
+fn has_a_side(shape: &Shape, face: &Face, cut: &Cut, triangles: &[[u32; 3]]) -> bool {
+    let surface = &*face.surface;
+    let mut edges: Vec<usize> = crate::solid::edges_of(face).collect();
+    if edges.is_empty() {
+        return true;
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let near = |a: P3, b: P3| distance(a, b) < 1e-4;
+    for pole in surface.poles() {
+        let named = (edges.iter())
+            .flat_map(|&edge| shape.edges[edge].ends)
+            .any(|end| near(shape.points[end], pole.point));
+        let inside = || {
+            (triangles.as_flattened().iter()).any(|&at| near(cut.points[at as usize], pole.point))
+        };
+        let around = |&edge: &usize| {
+            let line = drawn(shape, &shape.edges[edge], surface);
+            stays(surface, &line, pole.fixed, line[0][pole.fixed])
+        };
+        if !named && inside() && !edges.iter().all(around) {
+            return false;
+        }
+    }
+    if !surface.periods().iter().all(Option::is_some) || !seams(face).is_empty() {
+        return true;
+    }
+    // By Euler: corners less sides and triangles, with the rims, is 2 but
+    // for the hole of a ring.
+    let mut corners = triangles.as_flattened().to_vec();
+    corners.sort_unstable();
+    corners.dedup();
+    let mut sides: Vec<[u32; 2]> = (triangles.iter())
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    sides.sort_unstable();
+    sides.dedup();
+    corners.len() + triangles.len() + face.loops.len() == sides.len() + 2
 }
 
 fn is_rigid(place: &Placement) -> bool {

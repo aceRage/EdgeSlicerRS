@@ -164,10 +164,13 @@ fn every_file_comes_back_with_its_own_surfaces() {
     assert_eq!(
         flat,
         [
+            "apple: its source has entities that cannot be passed on",
             "facets: its source has entities that cannot be passed on",
-            "sphere_offset: its source has entities that cannot be passed on",
+            "sphere_bitten: other programs may read its source differently",
+            "sphere_offset: other programs may read its source differently",
             "spheroid: its source is not a sound solid",
-            "tessellated: its source has triangles, no exact surfaces"
+            "tessellated: its source has triangles, no exact surfaces",
+            "torus_boss: other programs may read its source differently"
         ]
     );
     assert!(exact > 210, "{exact}");
@@ -379,7 +382,7 @@ fn what_was_changed_is_not_the_source() {
 #[test]
 fn what_others_may_not_read_is_flat() {
     let cannot = "its source has entities that cannot be passed on";
-    let unsound = "its source is not a sound solid";
+    let other = "other programs may read its source differently";
     let text = fixture("cylinder_seam");
     let cylinder = part(&text);
     let change = |from: &str, to: &str| {
@@ -407,7 +410,7 @@ fn what_others_may_not_read_is_flat() {
     assert_eq!(sphere.matches(axis).count(), 1);
     let tilted = "=AXIS2_PLACEMENT_3D('',#6,#900,#8);\n#900=DIRECTION('',(1.,0.,1.));\n#18=";
     let tilted = sphere.replace(axis, tilted);
-    assert_eq!(why(&tilted, &ball), unsound);
+    assert_eq!(why(&tilted, &ball), other);
     // Turned about its axis it is as good as it was.
     let about = "=AXIS2_PLACEMENT_3D('',#6,#16,#900);\n#900=DIRECTION('',(3.,4.,0.));\n#18=";
     let about = Source::parse(sphere.replace(axis, about).as_bytes()).unwrap();

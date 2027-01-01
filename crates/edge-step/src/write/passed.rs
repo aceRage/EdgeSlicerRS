@@ -15,8 +15,9 @@ use crate::part21::{Data, Instance, Value};
 use crate::shape::{Reader, Units};
 
 /// The entities a solid is made of that are known here to hold nothing else;
-/// one of any other name might be anything.
-const SPACE: [&str; 65] = [
+/// one of any other name might be anything. A ring that crosses itself is not
+/// among them: Open CASCADE makes another body of it.
+const SPACE: [&str; 64] = [
     "ADVANCED_FACE",
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_3D",
@@ -38,7 +39,6 @@ const SPACE: [&str; 65] = [
     "CONNECTED_FACE_SET",
     "CURVE",
     "CYLINDRICAL_SURFACE",
-    "DEGENERATE_TOROIDAL_SURFACE",
     "DIRECTION",
     "EDGE",
     "EDGE_CURVE",
@@ -208,8 +208,7 @@ fn fits(of: &Instance, named: &Instance) -> bool {
         | "CYLINDRICAL_SURFACE"
         | "CONICAL_SURFACE"
         | "SPHERICAL_SURFACE"
-        | "TOROIDAL_SURFACE"
-        | "DEGENERATE_TOROIDAL_SURFACE" => is(&["AXIS2_PLACEMENT_3D"]),
+        | "TOROIDAL_SURFACE" => is(&["AXIS2_PLACEMENT_3D"]),
         _ => true,
     })
 }
@@ -285,6 +284,11 @@ fn how(reader: &Reader, id: u64, found: &Instance, drawn: bool) -> Option<How> {
                 (false, 3, _) => How::Point,
                 _ => return None,
             }
+        }
+        // The same, as some programs write it.
+        "TOROIDAL_SURFACE" => {
+            let [major, minor] = [2, 3].map(|at| record.values.get(at)?.number());
+            (minor? <= major?).then_some(How::AsIs)?
         }
         "AXIS1_PLACEMENT" if triple(record.values.get(2)?).is_none() => How::Axes,
         "AXIS2_PLACEMENT_3D" => {
