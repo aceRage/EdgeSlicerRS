@@ -728,7 +728,7 @@
 
     // The G-code window, at the line of the move the print has got to
     // (the last of the layers shown when the slider is at its end), under
-    // the legend and right-aligned with it.
+    // the legend and aligned with it, at the side the legend is at.
     showGcode(range) {
       const legend = document.getElementById('legend');
       const stage = this.host.stage;
@@ -736,21 +736,24 @@
       // Down to the moves slider, or to "About this print" where the
       // window would reach over it.
       const notes = document.getElementById('notes');
-      const bottomFor = (right) => (notes && !notes.hidden && notes.offsetLeft + notes.offsetWidth > stage.clientWidth - right - 480
+      const side = stage.dataset.slider === 'left' ? 'left' : 'right';
+      // How far a node is in from the side the window stands at.
+      const from = (node) => (side === 'left' ? node.offsetLeft : stage.clientWidth - node.offsetLeft - node.offsetWidth);
+      const bottomFor = (aside) => (notes && !notes.hidden && from(notes) < aside + 480
         ? Math.max(64, stage.clientHeight - notes.offsetTop + 6)
         : 64);
-      let place = { top: inset, right: 104 };
+      let place = { top: inset, side, aside: { left: 184, under: inset }[stage.dataset.slider] || 104 };
       if (legend && !legend.hidden) {
-        const right = stage.clientWidth - legend.offsetLeft - legend.offsetWidth;
-        place = { top: legend.offsetTop + legend.offsetHeight + 6, right };
+        const aside = from(legend);
+        place = { top: legend.offsetTop + legend.offsetHeight + 6, side, aside };
         // Where a long legend leaves too little under it for eight
-        // lines, the window stands beside it instead, at its left, if a
+        // lines, the window stands beside it instead, towards the middle, if a
         // line can be read there.
-        const under = stage.clientHeight - bottomFor(right) - place.top;
-        const beside = stage.clientWidth - right - legend.offsetWidth - 20;
-        if (under < 8 * 17 && (beside >= 260 || under < 3 * 17)) place = { top: legend.offsetTop, right: right + legend.offsetWidth + 8 };
+        const under = stage.clientHeight - bottomFor(aside) - place.top;
+        const beside = stage.clientWidth - aside - legend.offsetWidth - 20;
+        if (under < 8 * 17 && (beside >= 260 || under < 3 * 17)) place = { top: legend.offsetTop, side, aside: aside + legend.offsetWidth + 8 };
       }
-      place.bottom = bottomFor(place.right);
+      place.bottom = bottomFor(place.aside);
       const plate = this.plateId();
       const args = { project: this.model.project.id, plate: plate === null ? undefined : plate };
       this.gcodeWindow.show(this.print, args, range.to - 1, this.prefs.gcodeWindow && range.to - 1 < this.path().loaded, place);
