@@ -126,6 +126,7 @@ mod sole_part;
 mod spiral;
 pub mod standing;
 mod step;
+mod step_export;
 mod sublayers;
 mod support_bridges;
 mod support_filaments;
@@ -265,6 +266,7 @@ pub use regions::{Scope, Settable, counts_on_a_part, scope, settable, unfollowed
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use sequential::InTheWay;
 pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
+pub use step_export::{StepOf, export_step};
 pub use toolpath::{Feature, Fed, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
 pub use toolpath_obj::{write_mtl, write_obj};
 pub use warnings::{Grip, Motion, ThinKind, ThinNotice, Warning};

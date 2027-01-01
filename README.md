@@ -12,7 +12,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-geom` | Fixed-point 2D geometry (nanometre `i64`, same scale as libslic3r): points, polygons, regions, convex hull |
 | `crates/edge-mesh` | Indexed triangle mesh, transforms, STL read/write, OBJ and glTF 2.0 (`gltf`) with the colours of their materials and vertices and the pictures they are covered with (`covering`); the triangle selector (`selector`: paint on a mesh's triangles, split as finely as a stroke needs, and the codes a project stores them as, a port of the reference's `TriangleSelector`) and a tree of boxes for what a line of sight meets (`raycast`), which the desktop app's painting tools work with; the Airbrush's field of sprayed colour, gradients and patterns, its bake into paint and its way onto a mesh made of the part (`airbrush`); a mesh cut in two by a plane (`cut`: both halves closed, each capped over the edges the cut opened by ear cutting that keeps every corner and refuses no outline, one that crosses itself by a hair included, the reference's `cut_mesh` made watertight), and the shapes of a cut's connectors (`connector`: prisms, frustums, a dowel's two cones, a snap, solids of revolution and prisms over an outline, which the engine's push-fit pin, `edge_engine::pushfit`, is made of), which the desktop app's "Cut" works with; corners a hair apart welded into one with the mesh kept closed (`tidy`); solid booleans (`boolean`: union, difference, intersection of two closed meshes, and `csg` for a model's parts in order, through the Manifold library's pure-Rust port `manifold-rust`, which only this module names). An operand must bound a volume: not empty, finite, closed and consistently wound (welded along open edges first, turned outward if inside out); one that is not is refused ("does not bound a volume"). Shells that cross one another are united first; a shell that crosses itself is taken (or refused, on request) and the result then checked against its complement by volume. A result is always closed, consistently wound and free of zero-area triangles in single precision, or an error; the same input gives the same bytes. Where two parts of a result only touch, or a sliver is thinner than single precision, the library's exact test can still find the result touching itself, by no more than the rounding |
 | `crates/edge-config` | Vendor presets resolved through `inherits`, `include` and `renamed_from`; a person's own presets (`user`), read, written, renamed and deleted in the reference's layout and format (`<data>/user/default/{machine,filament,process}/<name>.json` with `.info`, only what differs from the parent) and resolved through their chain into the vendor's; preset bundles imported and exported as the reference's "Import Configs" and "Export Preset Bundle" do (`bundle`: `.json`, `.zip`, `.orca_printer`, `.orca_filament`); the reference's defaults for every setting, and the text form it writes settings in |
-| `crates/edge-step` | STEP files (ISO 10303-21; the exact shapes of AP203, AP214 and AP242, and AP242's ready triangles) read and cut into meshes, without Open CASCADE or any other library: units, products and assemblies, every elementary surface, splines, extrusions, revolutions and offsets, each edge cut once so that a closed solid is a closed mesh. See "STEP files" |
+| `crates/edge-step` | STEP files (ISO 10303-21; the exact shapes of AP203, AP214 and AP242, and AP242's ready triangles) read and cut into meshes, without Open CASCADE or any other library: units, products and assemblies, every elementary surface, splines, extrusions, revolutions and offsets, each edge cut once so that a closed solid is a closed mesh. And the other way, meshes written as solids of flat faces. See "STEP files" and "Writing STEP files" |
 | `crates/edge-3mf` | AMF files (`amf`), and 3MF projects: objects, parts and their roles, instances, plates, project settings, and colours painted onto triangles; and writing a project back in the reference's own layout (`write`), keeping what was read and not changed (every kind of paint, per-object and per-part settings, layer ranges and heights, cut information and the recipes of cuts kept editable, a plate's settings and pictures, every other entry) and leaving out print-host addresses and keys; the G-code set at each plate's layers (pauses, custom G-code, filament changes), read and written as the reference does |
 | `crates/edge-fuzzy` | Fuzzy skin: walls roughened by moving their points or changing their width, with the noise it is drawn from (a port of the reference's FuzzySkin and of the libnoise modules it uses) |
 | `crates/edge-avoid` | Travel routed round the inside of a part's walls where a straight move would cross them: what a layer's moves are routed by, and the way round for each (a port of the reference's AvoidCrossingPerimeters) |
@@ -102,6 +102,9 @@ cargo run --release -p edge-cli -- bake project.3mf --out baked.3mf
 # --timings says how long each stage of a slice took (on stdout, never in the G-code).
 cargo run --release -p edge-cli -- save model.stl --out model.3mf --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1"
+# Every object of a model as one STEP file of solids, as the reference's --export-step; every part is the
+# flat faces of its mesh ("Writing STEP files")
+cargo run --release -p edge-cli -- export-step project.3mf --out project.step
 ```
 
 ## The desktop app
@@ -8531,6 +8534,53 @@ reading; one of 33 MB (420 bodies, 4.1 million triangles) 2.1 s, and 71 s
 in the reference. A face with very many holes is slow: 1600 take 1.1 s, 10 000 take
 45 s. Files cut short or garbled (560 000 tried) end in a mesh or an
 error, none in a panic, the slowest in under 20 s.
+
+### Writing STEP files
+
+`edge export-step` writes a model's objects as solids (ISO 10303-21, AP214,
+millimetres), as the reference's `--export-step` does with Open CASCADE
+(Format/STEPExport.cpp, BRep/MeshToBRep.cpp); here `edge_step::write` does
+it, without a library. Each printed part is a solid by its name in its
+filament's colour, an object of several parts an assembly of them, each copy
+an object ("name #2"), several objects an assembly by the file's name, all
+where they stand. Triangles in one plane are one face with its holes, a
+straight run of sides is one edge, a closed piece that faces inward is a
+cavity of the solid around it. Negative parts are not cut out, and they, the
+modifiers and the support and seam parts are left out with a note. An open
+mesh is a surface, with a note. The file holds no time, user or folder, and
+is the same bytes on every run; it is written beside its place and put there
+when it is whole.
+
+**Every part is flat faces**, one that came from a STEP file too: a cylinder
+is as many strips as its mesh has. The reference gives such a part the exact
+surfaces of its source, while it can read that and the part is unchanged.
+
+What differs on purpose, on the 3DBenchy (225,154 triangles, a closed mesh of
+15,550.53 mm³), both files read back here and by the reference:
+
+| | here | reference |
+| --- | --- | --- |
+| written in | 0.7 s | 13 s |
+| faces | 185,211 | 174,582 |
+| of them with a corner more than 0.0001 mm off their plane | 0 | 11,082 (by up to 0.024 mm) |
+| read back | one closed solid, 15,550.53 mm³ | open at 62 sides, 15,539.62 mm³ |
+| read by the reference in | 117 s | 125 s |
+
+- A triangle without width stays, as a part of the face beside it. The
+  reference drops it, which tears the surface there.
+- Where more than two triangles meet in a side, those with material between
+  them are joined, so two boxes that touch along an edge are two solids. The
+  reference writes one open surface.
+- All corners of a face are in its plane to 0.0001 mm (or the precision of
+  the mesh, where that is coarser). The reference asks it of one corner of
+  each triangle, which is how it comes to fewer faces.
+- A shell's faces are written so that each joins on to one before it. Open
+  CASCADE puts a shell together in the order of the file and goes over all
+  the faces left again for one that does not fit yet (`GetShells`): with its
+  faces by size the same Benchy took it 26 minutes.
+
+Only this reader and the reference have read the files; no other CAD program
+was tried.
 
 ### Simplify and Repair/Remesh
 

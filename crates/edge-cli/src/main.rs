@@ -1,4 +1,11 @@
-use std::{fmt::Write as _, fs, path::PathBuf, process::ExitCode, time::Instant};
+use std::{
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::atomic::AtomicBool,
+    time::Instant,
+};
 
 use clap::{Args, Parser, Subcommand};
 use edge_3mf::{PartKind, Project};
@@ -45,6 +52,16 @@ enum Command {
     /// fins..." and "Bake stabilizers..." do, and save it as a project file:
     /// any slicer then prints it.
     Bake(Box<BakeArgs>),
+    /// Write every object of a model as one STEP file of solids, as the
+    /// reference's `--export-step` does; every part as the flat faces of its
+    /// mesh, one that came from a STEP file too.
+    ExportStep {
+        /// STL (binary or ASCII), OBJ, STEP or 3MF file.
+        model: PathBuf,
+        /// The STEP file to write.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Write where each object of a project stands, plate by plate, as
     /// JSON: its outline on the bed and its transform.
     Layout {
@@ -299,6 +316,7 @@ fn main() -> ExitCode {
         Command::Arrange(args) => arrange(*args),
         Command::Orient(args) => orient(*args),
         Command::Bake(args) => bake(*args),
+        Command::ExportStep { model, out } => export_step(&model, &out),
         Command::Layout { project, json } => {
             edge_engine::Model::open(&project).and_then(|model| write_layout(&model, &json))
         }
@@ -501,6 +519,33 @@ fn save(args: SaveArgs) -> Result<(), Failure> {
         args.out.display(),
         saved.bytes,
         saved.entries.len()
+    );
+    Ok(())
+}
+
+fn export_step(model: &Path, out: &Path) -> Result<(), Failure> {
+    let started = Instant::now();
+    let model = edge_engine::Model::open(model)?;
+    let stop = AtomicBool::new(false);
+    // A mesh alone has no filaments, so no colours.
+    let colours = match model.settings() {
+        Some(settings) if settings.get("filament_colour").is_some() => model.filament_colours(),
+        _ => Vec::new(),
+    };
+    let all = edge_engine::StepOf::All;
+    let written = edge_engine::export_step(&model, all, &colours, out, &stop)?;
+    for warning in &written.warnings {
+        eprintln!("note: {warning}");
+    }
+    println!(
+        "{}: {} parts of {} objects, {} solids with {} flat faces, {} parts open, in {:.2?}",
+        out.display(),
+        written.parts,
+        written.objects,
+        written.solids,
+        written.faces,
+        written.open_parts,
+        started.elapsed()
     );
     Ok(())
 }
