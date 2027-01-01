@@ -271,9 +271,24 @@ fn even(found: &Instance) -> bool {
     })
 }
 
+/// Whether the degrees of a spline, and how often each knot counts, are
+/// written as whole numbers. Here "1." is read as one too.
+fn whole(found: &Instance) -> bool {
+    let whole = |value: &Value| matches!(value, Value::Int(_));
+    let splines = (found.records.iter()).filter(|record| record.name.starts_with("B_SPLINE_"));
+    splines.into_iter().all(|record| {
+        let degrees = record.values.iter().filter(|v| v.number().is_some());
+        let numbers: Vec<&[Value]> = (record.values.iter().filter_map(Value::list))
+            .filter(|list| list.iter().all(|value| value.number().is_some()))
+            .collect();
+        let often = &numbers[..numbers.len() / 2];
+        degrees.into_iter().all(whole) && often.iter().all(|list| list.iter().all(whole))
+    })
+}
+
 fn how(reader: &Reader, id: u64, found: &Instance, drawn: bool) -> Option<How> {
     let record = &found.records[0];
-    if !even(found) {
+    if !even(found) || !whole(found) {
         return None;
     }
     let triple = |link: &Value| -> Option<P3> {

@@ -400,6 +400,14 @@ fn what_others_may_not_read_is_flat() {
     let far = loft.replacen(knots, &knots.replace("4.", "1.E9"), 1);
     let lofted = part(&loft);
     assert_eq!(why(&far, &lofted), cannot);
+    // A degree, and how often a knot counts, with a point.
+    for (from, to) in [
+        ("B_SPLINE_CURVE(2,", "B_SPLINE_CURVE(2.,"),
+        ("KNOTS((3,2,2,2,3),(0.", "KNOTS((3,2.,2,2,3),(0."),
+    ] {
+        assert!(loft.contains(from));
+        assert_eq!(why(&loft.replacen(from, to, 1), &lofted), cannot);
+    }
     // What a file says of its precision is taken for no more than is likely.
     let precise = |said: &str| {
         let text = change("LENGTH_MEASURE(1.E-06)", &format!("LENGTH_MEASURE({said})"));
