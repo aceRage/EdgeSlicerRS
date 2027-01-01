@@ -67,6 +67,7 @@ fn object_skirt_offset(
     settings: &Settings,
     short: bool,
     nozzle_height: f64,
+    brim: f64,
 ) -> Result<f64, Failure> {
     let skirt = edge_adhesion::AdhesionSettings::from_settings(settings)?;
     if skirt.skirt_loops == 0 || !skirt.skirt_per_object {
@@ -85,17 +86,62 @@ fn object_skirt_offset(
         reach
     } else if skirt.shield || skirt.skirt_height as f64 * most("max_layer_height")? > nozzle_height
     {
-        skirt.skirt_distance
-            + skirt
-                .initial_layer_line_width
-                .resolve(most("nozzle_diameter")?)
+        // "The head has to pass beside the whole width of a skirt this
+        // tall, which stands outside the object's brim": all its loops that
+        // are printed above the first layer.
+        let loops = match skirt.single_loop_above_first {
+            true => {
+                reach - skirt_reach_of(settings, skirt.skirt_loops)? + skirt_reach_of(settings, 1)?
+            }
+            false => reach,
+        };
+        brim + loops
     } else {
         (reach - clearance_radius(settings)? / 2.0).max(0.0)
     })
 }
 
+/// The widest brim among `copies`, each its outline across the bed and how
+/// tall it is, as far as that is known before the slice, with the gap it keeps
+/// (Print.cpp `object_skirt_offset`, `widest_brim`; Brim.cpp
+/// `estimated_brim_width`, which leaves out how well the filament sticks: an
+/// automatic brim is twice as wide for PETG, and is counted so here).
+pub(crate) fn widest_brim<'a>(
+    settings: &edge_adhesion::AdhesionSettings,
+    copies: impl Iterator<Item = (&'a Polygon, f64)>,
+) -> f64 {
+    use edge_adhesion::{BrimKind, Footing};
+    let width = match settings.brim {
+        BrimKind::Outer | BrimKind::OuterAndInner | BrimKind::Ears => settings.brim_width,
+        BrimKind::Auto => copies
+            .map(|(outline, height)| {
+                let footprint = [ExPolygon {
+                    contour: outline.clone(),
+                    holes: Vec::new(),
+                }];
+                let footing = Footing {
+                    footprint: &footprint,
+                    height,
+                    own: None,
+                    outline: None,
+                    ears: &[],
+                    materials: &[],
+                    groups: &[],
+                };
+                edge_adhesion::auto_width(&footing, settings)
+            })
+            .fold(0.0, f64::max),
+        _ => 0.0,
+    };
+    if width > 0.0 {
+        width + settings.brim_object_gap
+    } else {
+        0.0
+    }
+}
+
 /// Why a plate cannot be printed as it stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum InTheWay {
     /// The object of this name stands on ground the printer keeps clear.
     Excluded(String),
@@ -105,6 +151,10 @@ pub enum InTheWay {
     TooTall(String),
     /// Something the plate is set to.
     Setting(&'static str),
+    /// A skirt or draft shield round the whole plate, as tall as the first
+    /// when the next copy starts, where no more than the second fits under
+    /// the head, in mm.
+    Skirt(f64, f64),
 }
 
 impl std::fmt::Display for InTheWay {
@@ -122,6 +172,13 @@ impl std::fmt::Display for InTheWay {
                 write!(f, "{name} is too tall, and collisions will be caused.")
             }
             Self::Setting(why) => f.write_str(why),
+            Self::Skirt(tall, fits) => write!(
+                f,
+                "Printing by object, the head would hit the skirt or draft shield around the \
+                 plate: it is {tall:.2} mm tall when the next object starts, and only {fits:.2} \
+                 mm fit under the head. Set Skirt type to Per object, lower the skirt or turn \
+                 off the draft shield, or print by layer."
+            ),
         }
     }
 }
@@ -171,18 +228,25 @@ pub(crate) fn unit(copy: Polygon, tower: Option<&Polygon>) -> Polygon {
 /// mm, and how far of that a skirt round each asks for (Print.cpp
 /// `object_tower_unit_distance`).
 pub(crate) fn distance(copies: &[Copy<'_>], settings: &Settings) -> Result<(f64, f64), Failure> {
-    distance_of(copies.iter().map(Copy::top), settings)
+    let placed: Vec<(Polygon, f64)> = (copies.iter())
+        .map(|copy| (copy.placed(), copy.top()))
+        .collect();
+    distance_of(&placed, settings)
 }
 
-/// The same from how far over the bed each copy ends.
+/// The same from each copy's outline and how far over the bed it ends.
 pub(crate) fn distance_of(
-    mut tops: impl Iterator<Item = f64>,
+    copies: &[(Polygon, f64)],
     settings: &Settings,
 ) -> Result<(f64, f64), Failure> {
     let nozzle_height = settings.float("nozzle_height")?.unwrap_or(2.5);
     // `Print::is_all_objects_are_short`.
-    let short = tops.all(|top| top < nozzle_height);
-    let skirt = object_skirt_offset(settings, short, nozzle_height)?;
+    let short = copies.iter().all(|(_, top)| *top < nozzle_height);
+    let brim = widest_brim(
+        &edge_adhesion::AdhesionSettings::from_settings(settings)?,
+        copies.iter().map(|(outline, top)| (outline, *top)),
+    );
+    let skirt = object_skirt_offset(settings, short, nozzle_height, brim)?;
     Ok((
         if short {
             (0.5 * MAX_OUTER_NOZZLE_DIAMETER).max(skirt) - 0.1
@@ -212,8 +276,14 @@ pub(crate) fn skirt_reach(settings: &Settings) -> Result<f64, Failure> {
     if skirt.skirt_loops == 0 || !skirt.skirt_per_object {
         return Ok(0.0);
     }
+    skirt_reach_of(settings, skirt.skirt_loops)
+}
+
+/// The same of a skirt of `loops` loops.
+fn skirt_reach_of(settings: &Settings, loops: usize) -> Result<f64, Failure> {
+    let skirt = edge_adhesion::AdhesionSettings::from_settings(settings)?;
     let flow = skirt.skirt_flow(settings.float("initial_layer_print_height")?.unwrap_or(0.2))?;
-    Ok(skirt.skirt_distance + flow.width + (skirt.skirt_loops - 1) as f64 * flow.spacing)
+    Ok(skirt.skirt_distance + flow.width + (loops - 1) as f64 * flow.spacing)
 }
 
 /// What the check knows of one copy (`print_instance_info`).
@@ -257,7 +327,10 @@ pub(crate) struct Judged {
 /// Prepare to show before it ([`crate::Model::clearances`]).
 pub(crate) fn judge(units: Vec<Unit>, settings: &Settings) -> Result<Judged, Failure> {
     let limits = Heights::of(settings)?;
-    let (distance, _) = distance_of(units.iter().map(|unit| unit.top), settings)?;
+    let placed: Vec<(Polygon, f64)> = (units.iter())
+        .map(|unit| (unit.placed.clone(), unit.top))
+        .collect();
+    let (distance, _) = distance_of(&placed, settings)?;
     let points = settings.texts("bed_exclude_area").unwrap_or_default();
     let excluded = crate::excluded::areas(&crate::excluded::points(points))?;
     let mut refused = Vec::new();
@@ -578,11 +651,11 @@ pub(crate) fn validate(
         );
     }
     // A shield round everything goes up with the first copy, and the head
-    // would then have to pass over it to the next. The reference does not
-    // look (Print.cpp l.11175 only has skirts round each copy). A skirt
-    // round each copy is told from the next by [`object_skirt_offset`].
-    if let Some(why) = shield_in_the_way(settings, order.len())? {
-        return Err(why.into());
+    // would then have to pass over it to the next. A skirt round each copy
+    // is told from the next by [`object_skirt_offset`].
+    let tops: Vec<f64> = order.iter().map(|&at| copies[at].top()).collect();
+    if let Some(why) = skirt_in_the_way(settings, &tops)? {
+        return Err(why.to_string().into());
     }
     Ok(Some(order))
 }
@@ -594,19 +667,33 @@ pub(crate) fn smooth_timelapse(settings: &Settings) -> Option<&'static str> {
     )
 }
 
-/// Why `copies` copies are not printed so with a shield round them all.
-pub(crate) fn shield_in_the_way(
+/// Why copies that end `tops` mm over the bed, in the order they are printed
+/// in, are not printed so with a skirt or shield round them all: it goes up
+/// with the first, and "only a skirt lower than the nozzle tip is long stays
+/// clear of the head. The layers the last copy prints are laid as by layer, so
+/// they don't count" (Print.cpp `by_object_combined_skirt_error`). Its height
+/// by `skirt_height` is reckoned with the plate's layer height, not with an
+/// object's own.
+pub(crate) fn skirt_in_the_way(
     settings: &Settings,
-    copies: usize,
-) -> Result<Option<&'static str>, Failure> {
-    let there = copies > 1
-        && settings.text("skirt_type") != Some("perobject")
-        && settings.text("draft_shield") == Some("enabled")
-        && settings.integer("skirt_loops")?.unwrap_or(0) > 0;
-    Ok(there.then_some(
-        "draft_shield with print_sequence \"by object\": the shield would stand in the way \
-         of every copy after the first; no G-code was written",
-    ))
+    tops: &[f64],
+) -> Result<Option<InTheWay>, Failure> {
+    let skirt = edge_adhesion::AdhesionSettings::from_settings(settings)?;
+    let there = skirt.skirt_loops > 0 && (skirt.shield || skirt.skirt_height > 0);
+    let [before @ .., _] = tops else {
+        return Ok(None);
+    };
+    if before.is_empty() || !there || skirt.skirt_per_object {
+        return Ok(None);
+    }
+    let mut tall = before.iter().copied().fold(0.0, f64::max);
+    if !skirt.shield {
+        let first = settings.float("initial_layer_print_height")?.unwrap_or(0.2);
+        let layer = settings.float("layer_height")?.unwrap_or(0.2);
+        tall = tall.min(first + (skirt.skirt_height as f64 - 1.0) * layer);
+    }
+    let fits = settings.float("nozzle_height")?.unwrap_or(2.5);
+    Ok((tall >= fits).then_some(InTheWay::Skirt(tall, fits)))
 }
 
 #[cfg(test)]
@@ -675,6 +762,67 @@ mod tests {
             said(&[("A", block(40.0, 40.0, 20.0, 10.0))], &u1(corner)),
             Err("A is too close to exclusion area, there may be collisions when printing.".into())
         );
+    }
+
+    #[test]
+    fn a_skirt_round_the_plate_ends_below_the_head() {
+        let refused = |tops: &[f64], more: &str| {
+            let settings = u1(&format!(r#", "skirt_loops": "2"{more}"#));
+            skirt_in_the_way(&settings, tops).unwrap()
+        };
+        let shield = r#", "draft_shield": "enabled""#;
+        // As tall as the tallest that is not the last.
+        assert_eq!(
+            refused(&[12.0, 20.0, 30.0], shield),
+            Some(InTheWay::Skirt(20.0, 2.5))
+        );
+        assert_eq!(refused(&[2.0, 30.0], shield), None);
+        assert_eq!(refused(&[30.0], shield), None);
+        // One round each copy is told from the next by the clearance.
+        let each = format!(r#"{shield}, "skirt_type": "perobject""#);
+        assert_eq!(refused(&[20.0, 30.0], &each), None);
+        // Of so many layers, the first 0.25 mm and the others 0.2.
+        let layers = |count: usize| {
+            let height = r#", "initial_layer_print_height": "0.25", "layer_height": "0.2""#;
+            refused(
+                &[20.0, 30.0],
+                &format!(r#", "skirt_height": "{count}"{height}"#),
+            )
+        };
+        assert_eq!(layers(12), None);
+        assert!(matches!(layers(13), Some(InTheWay::Skirt(tall, _)) if (tall - 2.65).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_shield_round_each_copy_asks_for_its_loops_and_the_brim() {
+        let blocks = [
+            block(20.0, 120.0, 20.0, 10.0),
+            block(180.0, 120.0, 20.0, 10.0),
+        ];
+        let copies = blocks.each_ref().map(|mesh| Copy {
+            name: "A",
+            mesh,
+            lift: 0.0,
+            grown: (1.0, [0.0; 2]),
+        });
+        let asked = |loops: usize, more: &str| {
+            let settings = u1(&format!(
+                r#", "skirt_type": "perobject", "draft_shield": "enabled", "skirt_distance": "2",
+                    "initial_layer_line_width": "0.5", "skirt_loops": "{loops}"{more}"#
+            ));
+            distance(&copies, &settings).unwrap().1
+        };
+        let bare = r#", "brim_type": "no_brim""#;
+        let one = asked(1, bare);
+        assert!((one - 2.5).abs() < 1e-9, "{one}");
+        // Each loop beside the first, but not those of the first layer alone.
+        let four = asked(4, bare);
+        assert!((1.3..1.5).contains(&(four - one)), "{four}");
+        let single = format!(r#"{bare}, "single_loop_draft_shield": "1""#);
+        assert!((asked(4, &single) - one).abs() < 1e-9);
+        // Outside the brim and its gap.
+        let brim = r#", "brim_type": "outer_only", "brim_width": "5", "brim_object_gap": "0.1""#;
+        assert!((asked(1, brim) - one - 5.1).abs() < 1e-9);
     }
 
     #[test]

@@ -187,10 +187,13 @@ fn a_shield_goes_up_to_the_top_round_everything() {
     let single = slice(&model, &set(r#", "single_loop_draft_shield": "1""#)).unwrap();
     assert_eq!(of(&single, 0, Role::Skirt).len(), 2);
     assert_eq!(of(&single, 5, Role::Skirt).len(), 1);
-    // Object by object the head would have to pass over it.
+    // Object by object the head would come down inside it.
     let refused = slice(&model, &set(r#", "print_sequence": "by object""#));
     let refused = refused.err().unwrap();
-    assert!(refused.starts_with("draft_shield"), "{refused}");
+    assert!(
+        refused.contains("the head would hit the skirt or draft shield"),
+        "{refused}"
+    );
 }
 
 /// The least and greatest x of each skirt loop of a layer, in order.
