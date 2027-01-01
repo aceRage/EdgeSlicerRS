@@ -210,7 +210,7 @@ pub use model::printed::{block as settings_block, settings_in};
 pub use model::sculpted;
 pub use model::textured;
 pub use model::{
-    AlignTo, Aligned, Applied, ArrangeOptions, ArrangeScope, Arranged, BakedInto, Bed,
+    AlignTo, Aligned, Applied, ArrangeOptions, ArrangeScope, Arranged, AutoFitted, BakedInto, Bed,
     BooleanFailure, BrimEar, BrimEars, BuildVolume, CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX,
     Changed, Connector, ConnectorKind, ConnectorShape, ConnectorStyle, CutDone, CutEdit,
     CutOptions, CutPieces, CutSection, CutStanding, CutThickness, DrawnCut, EAR_RADIUS, FILL_CAP,

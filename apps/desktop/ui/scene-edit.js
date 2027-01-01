@@ -1027,6 +1027,7 @@
         [
           // `append_menu_item_merge_to_multipart_object`.
           copies.length > 1 && [t('Assemble'), () => this.commit({ op: 'assemble', copies: ids }, { select: true }), { title: t('Assemble the selected objects to an object with multiple parts') }],
+          objects.length > 1 && [t('Auto-Fit Assembly'), () => this.commit({ op: 'auto_fit', copies: ids }, { select: true }), { title: t('Auto-assemble the selected objects: the largest stays fixed as the target, the rest mate into it by best-fit faces/holes, then merge into one multi-part object') }],
           object && GL.objects && [t('Rename'), () => GL.objects.rename(object.id)],
           [t('Clone'), () => LayingOut.clone([...selection]), { key: Menu.keyOf('edit.clone') }],
           // `append_menu_item_fill_bed`.
