@@ -169,7 +169,7 @@
     widgets({ target = 'all', query, max_nodes: most = 400, menus = true, under }) {
       let rows = [];
       const dialog = innermost();
-      const popups = () => [...document.querySelectorAll('.menu, .lb-list, [role="listbox"]')].filter(seen);
+      const popups = () => [...document.querySelectorAll('#menu, .menu, .lb-list, [role="listbox"]')].filter(seen);
       if (under) rows = walk(nodeOf(under));
       else if (target === 'dialog') {
         if (!dialog) throw refuse('no_dialog', 'No dialog is open');
@@ -361,16 +361,17 @@
   // lead to it.
   function entries(items, before = '', depth = 0, on = true, out = []) {
     const met = new Map();
+    let section = null;
     for (const item of items) {
-      if (!item) continue;
+      // A line, or the heading of the rows under it.
+      if (!item || typeof item === 'string') { section = item || null; continue; }
       const [said, , more = {}] = item;
-      // Its key stands after a wide space.
-      const [label] = said.split('\u2003');
+      const label = said.trim();
       const count = (met.get(label) || 0) + 1;
       met.set(label, count);
       const path = `${before}${label}${count > 1 ? ` #${count}` : ''}`;
       const enabled = on && !more.disabled;
-      out.push({ path, label, kind: more.items ? 'menu' : 'item', enabled, depth, ...('checked' in more ? { checked: Boolean(more.checked) } : {}), help: more.title || null });
+      out.push({ path, label, kind: more.items ? 'menu' : 'item', enabled, depth, ...('checked' in more ? { checked: Boolean(more.checked) } : {}), ...(section ? { section } : {}), ...(more.key ? { key: more.key } : {}), help: (!enabled && more.why) || more.title || null });
       Object.defineProperty(out.at(-1), 'item', { value: item });
       if (more.items) entries(more.items, `${path}>`, depth + 1, enabled, out);
     }
@@ -379,7 +380,9 @@
   function pickIn(items, path, menu) {
     const plain = (text) => String(text).toLowerCase().split('>').map((part) => part.trim().replace(/(\.\.\.|…)$/, '')).join('>');
     const all = entries(items);
-    const found = all.find((one) => plain(one.path) === plain(path));
+    // The end of a path does where one entry alone has it ("Mirror" may stand in a sub-menu).
+    const ends = all.filter((one) => plain(one.path).endsWith(`>${plain(path)}`));
+    const found = all.find((one) => plain(one.path) === plain(path)) || (ends.length === 1 ? ends[0] : null);
     if (!found) throw refuse('no_such_entry', `The menu has no entry "${path}"`, { [menu]: all.map((one) => one.path) });
     if (found.kind === 'menu') throw refuse('invalid_argument', `"${found.path}" is a submenu: pick one of its entries`, { [menu]: all.filter((one) => one.path.startsWith(`${found.path}>`)).map((one) => one.path) });
     if (!found.enabled) throw refuse('disabled', `"${found.path}" is disabled`, { why: found.help });

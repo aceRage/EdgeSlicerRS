@@ -33,23 +33,16 @@
     const put = (to, name) => () => commit({ op: 'support_group_set', object, parts: ids, to, name });
     const all = (group) => parts.every((item) => (item.part.group || '') === group);
     const names = [...new Set(objectOf(object).part_list.map((part) => part.group).filter(Boolean))];
+    const fromSets = sets.map((name) => [name, put('set', name), { title: t('Create a group named after the set and write its resolved values onto the selection') }]);
     return [[t('Support group'), null, {
       title: t('Assign the selection to a named support group. On a modifier, the group\'s support interface is printed where the modifier covers the supported surface'),
-      items: [
-        [t('None (object settings)'), put('none'), { checked: all(''), title: t('Take the selection out of its support group: parts follow the object\'s own support settings again, and a modifier stops acting on supports') }],
-        ...(names.length ? [null] : []),
-        ...names.map((name) => [name, put('group', name), { checked: all(name), title: fmt(t('Put the selection in the support group "%1%"'), name) }]),
-        null,
-        // The sets stand under their heading: the menus go one deep.
-        ...(sets.length ? [
-          [t('New group from support set'), null, { disabled: true, title: t('Create a group named after the set and write its resolved values onto the selection') }],
-          ...sets.map((name) => [`  ${name}`, put('set', name)]),
-          null,
-        ] : []),
-        [t('New group'), put('new'), { title: t('Create a support group seeded with the object\'s current support settings') }],
-        null,
-        [t('Support groups...'), () => show(object), { title: t('Open the Support groups window for this object') }],
-      ],
+      items: menuGroups(
+        [[t('None (object settings)'), put('none'), { checked: all(''), title: t('Take the selection out of its support group: parts follow the object\'s own support settings again, and a modifier stops acting on supports') }]],
+        names.map((name) => [name, put('group', name), { checked: all(name), title: fmt(t('Put the selection in the support group "%1%"'), name) }]),
+        fromSets.length ? [t('New group from support set'), ...fromSets] : [],
+        [[t('New group'), put('new'), { title: t('Create a support group seeded with the object\'s current support settings') }],
+          [t('Support groups...'), () => show(object), { title: t('Open the Support groups window for this object') }]],
+      ),
     }]];
   }
 

@@ -96,25 +96,30 @@
       const project = this.project();
       const on = this.copiesOn(id);
       const count = project.plates.length;
-      this.host.menu(x, y, [
-        [t('Select All'), () => this.host.stage.select(on), { disabled: !on.length, title: t('select all objects on current plate') }],
-        [t('Delete All'), () => this.commit({ op: 'delete', copies: on }), { disabled: !on.length, title: t('delete all objects on current plate') }],
-        [t('Arrange'), () => this.commit({ op: 'arrange', plate: id }), { disabled: !on.length, title: t('arrange current plate') }],
-        // Every plate's objects, as there (Plater.cpp `reload_all_from_disk`
-        // selects them all).
-        [t('Reload All'), () => this.edit().reload({ all: true }), { disabled: !on.length, title: t('reload all from disk') }],
-        [t('Auto Rotate'), () => this.commit({ op: 'orient', plate: id }), { disabled: !on.length, title: t('auto rotate current plate') }],
-        [t('Delete Plate'), () => this.commit({ op: 'delete_plate', plate: id }), { disabled: count < 2, title: t('Remove the selected plate') }],
-        null,
-        ...this.adding(id),
-        null,
-        [plate.locked ? t('Unlock') : t('Lock'), () => this.commit({ op: 'plate_lock', plate: id, value: !plate.locked })],
-        [t('Edit Plate Name'), () => this.rename(id)],
-        [t('Customize current plate'), () => this.customize(id)],
-        [t('Print history'), () => this.history(id)],
-        [t('Move plate to the front'), () => this.commit({ op: 'plate_front', plate: id }), { disabled: id === 1 }],
-        [t('Duplicate Current Plate'), () => this.commit({ op: 'plate_duplicate', plate: id }, { select: true }), { title: t('Duplicate the current plate') }],
-      ]);
+      const empty = { disabled: !on.length, why: t('Nothing stands on this plate') };
+      this.host.menu(x, y, menuGroups(
+        [[t('Add'), null, { items: this.adding(id) }]],
+        [
+          t('Objects'),
+          [t('Select All'), () => this.host.stage.select(on), { ...empty, title: t('select all objects on current plate') }],
+          [t('Arrange'), () => this.commit({ op: 'arrange', plate: id }), { ...empty, title: t('arrange current plate') }],
+          [t('Auto Rotate'), () => this.commit({ op: 'orient', plate: id }), { ...empty, title: t('auto rotate current plate') }],
+          // Every plate's objects, as there (Plater.cpp `reload_all_from_disk`
+          // selects them all).
+          [t('Reload All'), () => this.edit().reload({ all: true }), { ...empty, title: t('reload all from disk') }],
+          [t('Delete All'), () => this.commit({ op: 'delete', copies: on }), { ...empty, title: t('delete all objects on current plate') }],
+        ],
+        [
+          t('Plate'),
+          [t('Edit Plate Name'), () => this.rename(id)],
+          [t('Customize current plate'), () => this.customize(id)],
+          [plate.locked ? t('Unlock') : t('Lock'), () => this.commit({ op: 'plate_lock', plate: id, value: !plate.locked })],
+          [t('Move plate to the front'), () => this.commit({ op: 'plate_front', plate: id }), { disabled: id === 1, why: t('It is the first plate') }],
+          [t('Duplicate Current Plate'), () => this.commit({ op: 'plate_duplicate', plate: id }, { select: true }), { title: t('Duplicate the current plate') }],
+          [t('Print history'), () => this.history(id)],
+        ],
+        [[t('Delete Plate'), () => this.commit({ op: 'delete_plate', plate: id }), { disabled: count < 2, why: t('It is the only plate'), title: t('Remove the selected plate') }]],
+      ));
     },
 
     // The ways to add an object, on the plate `id` or where there is room
@@ -123,16 +128,17 @@
       const edit = this.edit();
       const plate = id === null ? {} : { plate: id };
       const disabled = !edit.hasPrinter();
+      const why = t('Choose a printer first');
       const shape = (one, size) => this.commit({ op: 'primitive_add', ...plate, shape: one, size }, { select: true });
       const handy = async (paths, arrange) => {
         if (await edit.addFiles(paths, 'leave', { shipped: true, ...plate }) && arrange) await this.commit({ op: 'arrange', plate: this.shown || id || 1 });
       };
       return [
+        [t('Add Models'), () => edit.add(), { disabled, why }],
         [t('Add Primitive'), null, { items: window.Shapes.items(shape, disabled).concat([null, ...edit.drawings('part', null)]) }],
         [t('Add Handy models'), null, { items: window.Shapes.handy(handy, disabled) }],
         [t('Add Custom Models'), null, { items: window.CustomModels.items((path) => edit.addFiles([path], 'keep', { shipped: true, ...plate }), edit.wholeObjects(), disabled) }],
-        [t('Add Models'), () => edit.add(), { disabled }],
-        [`${t('Image to object')}...`, () => window.ImageObject.add(id), { disabled, title: t('Make a printable object from the outline of a PNG or JPG image: a cookie cutter, a box with a lid or a clicker') }],
+        [`${t('Image to object')}...`, () => window.ImageObject.add(id), { disabled, why, title: t('Make a printable object from the outline of a PNG or JPG image: a cookie cutter, a box with a lid or a clicker') }],
       ];
     },
 

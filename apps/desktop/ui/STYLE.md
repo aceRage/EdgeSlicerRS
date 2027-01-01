@@ -1057,7 +1057,21 @@ the plates' columns show none.
   click or Right, and Left or Escape closes it. An entry's `title` is its
   tooltip (the C++ help text). An entry that is one of several choices
   (`checked`) carries the accent's tick when it is the one in force, in
-  the menu beside as in the first.
+  the menu beside as in the first. An entry that is off is
+  `aria-disabled`, so its tooltip still comes, and `why` is what the
+  tooltip then says. `key` is its shortcut, at the right.
+- How such a menu is laid out: groups with a hairline between them
+  (`menuGroups`), what is used most first, "Delete" last and alone. Every
+  action once. About fourteen rows at most; what is used less goes in a
+  menu beside, named by one plain word ("Position", "Shape", "File"), two
+  rows at least (`menuSub`). What can never apply to what is selected is
+  left out; what could, but not now, is off and says why. A string among
+  the items is a heading in small capitals (`.menu-head`; the rows under
+  it are a `role="group"` named by it, and the keys pass over it): only
+  where the rows' own words leave it open what they are about, as
+  "Objects" and "Plate" in a plate's menu. The menus of an object, of
+  several and of parts have the same groups in the same order.
+  `tools/mcp/menus.py` checks all of this in a hidden test copy.
 - The menu bar (`menu.js`, `menu.css`): in the app's window it is the
   system's, and the page draws nothing. In a browser it is a row of
   `--menubar-height` across the top of the page, over the strip and the

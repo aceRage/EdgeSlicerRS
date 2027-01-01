@@ -78,11 +78,11 @@
       return [t('Repair/Remesh'), () => this.repair(object, parts), { title: t('Rebuild the selected parts as watertight meshes (detail below ~0.1mm may be lost)'), disabled: !object || this.repairing }];
     },
 
-    // The same in the part menu, for the one part selected.
+    // The same in the part menu; "Simplify Model" for the one part selected.
     partItems(object, parts) {
       return [
         this.repairItem(object, parts),
-        [t('Simplify Model'), () => this.start(object, parts.length === 1 ? parts[0] : -1), { disabled: this.active() }],
+        parts.length === 1 && [t('Simplify Model'), () => this.start(object, parts[0]), { disabled: this.active() }],
       ];
     },
 
