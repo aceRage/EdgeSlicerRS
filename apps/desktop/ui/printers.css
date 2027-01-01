@@ -19,10 +19,10 @@
    opens the list of printers. */
 .printer-pick {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 20px;
+  grid-template-columns: 30px minmax(0, 1fr) 20px;
   align-items: center;
-  gap: 10px;
-  padding: var(--space-2);
+  gap: var(--space-2);
+  padding: 3px var(--space-1);
   border-radius: var(--radius-l) var(--radius-l) 0 0;
   background: var(--mark-chevron) no-repeat right 12px center / 9px 6px;
   cursor: pointer;
@@ -33,19 +33,65 @@
 .printer-pick:hover, .printer-pick[aria-expanded="true"] { background-color: var(--fill-hover); }
 .printer-pick:focus-visible { outline-offset: -2px; }
 .printer-pick[aria-disabled="true"] { cursor: default; }
-#printer-cover { width: 52px; height: 52px; }
-.printer-pick-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+#printer-cover { width: 30px; height: 30px; }
+.printer-pick-text { display: flex; flex-direction: column; min-width: 0; line-height: 15px; }
 .printer-pick .lb-value { font-weight: 650; }
 #printer-info { font-size: var(--size-label); font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #printer-info:empty { display: none; }
 
+/* The section closes up: a lower title and rows, the picture beside two lines of text. Folded, the title is the
+   printer itself: its picture and its name. */
+#s-printer > h2 { height: 30px; }
+#s-printer .fold-title { height: 26px; }
+#s-printer > .fold-body { padding-bottom: var(--space-2); }
+#printer-card > .card-row { min-height: 28px; padding-block: 1px; }
+#printer-card > .card-row .lb-trigger { height: 24px; }
+#printer-folded { flex: 1; display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-1); font-size: var(--size-body); font-weight: 600; letter-spacing: 0; text-transform: none; }
+#printer-folded[hidden], .fold-word[hidden] { display: none; }
+#printer-folded-cover { width: 20px; height: 20px; }
+#printer-folded-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* In the list: each printer with its picture. */
 .lb-option .cover { width: 28px; height: 28px; }
 
-/* The nozzles are one block of the card: their title, a cell for each where there are several, in a strip
-   the width of the card, and the diameter. */
-.nozzle-row { flex-wrap: wrap; row-gap: 0; min-height: 0; padding-top: 9px; }
-#nozzle-tiles { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); gap: var(--space-1); padding: 6px 7px 2px 0; }
+/* The nozzles are one block of the card: a line that folds them, with what they are in short while they are
+   folded; then a cell for each where there are several, and the diameter and the flow beside each other. */
+.nozzle-row { display: flex; align-items: center; gap: var(--space-2); height: 24px; padding: 0 3px 0 4px; }
+.nozzle-row h3 { flex: 1; min-width: 0; margin: 0; }
+#nozzle-fold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+}
+#nozzle-fold:hover { background: var(--fill-hover); color: var(--text-1); }
+#nozzle-fold::before { content: ""; flex: none; width: 5px; height: 5px; margin: -3px 1px 0; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); transition: transform var(--time) var(--ease); }
+#nozzle-fold[aria-expanded="false"]::before { margin-top: 0; transform: rotate(-45deg); }
+#nozzle-title { flex: none; }
+#nozzle-summary { flex: 1; min-width: 0; overflow: hidden; color: var(--text-1); font-size: var(--size-label); font-variant-numeric: tabular-nums; letter-spacing: 0; text-align: right; text-overflow: ellipsis; text-transform: none; white-space: nowrap; }
+#nozzles.folded > #nozzle-body { display: none; }
+#nozzle-body { display: flex; flex-direction: column; gap: 3px; padding: 0 3px 3px; }
+#nozzle-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); gap: 3px; padding: 0 4px; }
+.nozzle-picks { display: flex; flex-wrap: wrap; }
+.nozzle-pick { flex: 1 1 auto; display: flex; align-items: center; min-width: 0; height: 26px; padding-left: 7px; }
+.nozzle-pick > label { flex: none; }
+/* Beside several nozzles the diameter stands on their line, its label left to screen readers and the tooltip. */
+.nozzle-row > .nozzle-pick { flex: none; padding: 0; }
+.nozzle-row > .nozzle-pick > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#nozzles.folded .nozzle-pick { display: none; }
+.nozzle-picks:not(:has(> .nozzle-pick:not([hidden]))) { display: none; }
+.nozzle-pick > .lb { flex: 1 1 auto; }
+.nozzle-pick .lb-trigger { justify-content: flex-end; height: 24px; }
 dialog.rack-dialog { width: 400px; }
 dialog.rack-dialog .rack-head { display: flex; align-items: center; gap: var(--space-2); }
 dialog.rack-dialog .rack-head .np-note { flex: 1; }
@@ -60,12 +106,12 @@ dialog.rack-dialog .card-row > .lb { flex: 0 0 116px; }
   align-items: center;
   column-gap: 4px;
   min-width: 0;
-  padding: 3px 7px 4px;
+  padding: 2px 6px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-s);
   background: var(--surface-well);
   color: var(--text-1);
-  line-height: 17px;
+  line-height: 14px;
   text-align: left;
   cursor: pointer;
 }

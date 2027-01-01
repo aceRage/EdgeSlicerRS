@@ -1079,6 +1079,7 @@ async function showSidebar() {
     }
   }
   $('printer-info').textContent = facts.join(' · ');
+  showPrinterFolds();
 
   // Filaments: one for each the project has (filaments.js).
   if (!favourites.loaded) await loadFavourites();
@@ -1296,11 +1297,20 @@ $('process').addEventListener('change', () => attempt(async () => {
   row.append(label, save, manage, cog);
 }
 $('bed').addEventListener('change', () => attempt(() => setProject({ bed_type: $('bed').value })));
-for (const title of document.querySelectorAll('.fold-title')) {
-  title.addEventListener('click', () => {
-    const folded = title.closest('.fold').classList.toggle('folded');
-    title.setAttribute('aria-expanded', String(!folded));
-  });
+// The sidebar's sections, and the nozzles within the Printer section, fold
+// from their titles; which are folded is kept for every project (`layout`,
+// put on the page by i18n.js before it is first shown).
+function foldSection(name, folded) {
+  I18n.foldSection(name, folded);
+  showPrinterFolds();
+  attempt(() => call('layout_set', { folded: { [name]: folded } }));
+}
+// Opens a section something in it is gone to.
+function openSection(name) {
+  if (I18n.sectionFolded(name)) foldSection(name, false);
+}
+for (const name of I18n.SECTIONS) {
+  I18n.sectionTitle(name).addEventListener('click', () => foldSection(name, !I18n.sectionFolded(name)));
 }
 $('profiles').addEventListener('click', () => attempt(async () => {
   const dir = await pick('folder', $('profiles-dir').textContent);

@@ -90,7 +90,7 @@
       <div id="side-scroll">
         <section class="fold" id="s-printer">
           <h2 class="with-tools">
-            <button type="button" class="fold-title" title="Click to collapse / expand" aria-expanded="true">Printer</button>
+            <button type="button" class="fold-title" title="Click to collapse / expand" aria-expanded="true"><span class="fold-word">Printer</span><span id="printer-folded" data-no-t hidden><span id="printer-folded-cover" class="cover" aria-hidden="true"></span><span id="printer-folded-name"></span></span></button>
             <button type="button" id="nozzle-sync" class="icon tool" title="Synchronize nozzle information" aria-label="Synchronize nozzle information" hidden>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3,7a5,5 0 0 1 9,-2.5M12,2v2.8H9.2M13,9a5,5 0 0 1 -9,2.5M4,14v-2.8h2.8"/></svg>
             </button>
@@ -122,18 +122,23 @@
               </div>
               <label class="card-row">Bed type <select id="bed"></select></label>
               <div id="nozzles" hidden>
-                <div class="card-row nozzle-row">
-                  <h3 id="nozzle-title">Nozzle</h3>
+                <!-- The line folds the nozzles by themselves, and then sums them up. -->
+                <div class="nozzle-row">
+                  <h3><button type="button" id="nozzle-fold" aria-expanded="true" aria-controls="nozzle-body" title="Click to collapse / expand"><span id="nozzle-title">Nozzle</span><span id="nozzle-summary" data-no-t hidden></span></button></h3>
                   <button type="button" id="nozzle-settings" class="quiet" aria-haspopup="dialog" hidden>Settings</button>
+                </div>
+                <div id="nozzle-body">
                   <div id="nozzle-tiles" hidden></div>
-                </div>
-                <div class="card-row">
-                  <label for="nozzle-diameter">Diameter</label>
-                  <select id="nozzle-diameter"></select>
-                </div>
-                <div class="card-row" id="nozzle-flow-row" hidden>
-                  <label for="nozzle-flow">Flow</label>
-                  <select id="nozzle-flow"></select>
+                  <div class="nozzle-picks">
+                    <div class="nozzle-pick" id="nozzle-diameter-row">
+                      <label for="nozzle-diameter">Diameter</label>
+                      <select id="nozzle-diameter"></select>
+                    </div>
+                    <div class="nozzle-pick" id="nozzle-flow-row" hidden>
+                      <label for="nozzle-flow">Flow</label>
+                      <select id="nozzle-flow"></select>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

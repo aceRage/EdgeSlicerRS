@@ -1287,6 +1287,7 @@ function showSettingsSearch(book) {
 
 // Opens the page an option is on and goes to its row.
 function jumpToSetting(book, hit) {
+  if (book.prefix === 'process') openSection('process');
   $(`${book.prefix}-search`).value = '';
   showSettingsSearch(book);
   openSettingsPage(book, hit.page);

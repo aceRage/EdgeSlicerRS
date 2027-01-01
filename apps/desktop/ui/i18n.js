@@ -143,9 +143,19 @@ const I18n = (() => {
   // for beside the words, and the sidebar's width put on the page before
   // it is first shown, so it does not jump once app.js has run.
   let layout = null;
+  const SECTIONS = ['printer', 'nozzles', 'filament', 'objects', 'process'];
+  const section = (name) => document.getElementById(name === 'nozzles' ? 'nozzles' : `s-${name}`);
+  const sectionTitle = (name) => (name === 'nozzles' ? document.getElementById('nozzle-fold') : section(name).querySelector('.fold-title'));
+  const sectionFolded = (name) => section(name).classList.contains('folded');
+  function foldSection(name, folded) {
+    section(name).classList.toggle('folded', folded);
+    sectionTitle(name).setAttribute('aria-expanded', String(!folded));
+  }
   function takeLayout() {
     const plater = document.getElementById('plater');
-    if (!layout || !plater || layout.sidebar_width === null) return;
+    if (!layout || !plater) return;
+    for (const name of layout.folded || []) foldSection(name, true);
+    if (layout.sidebar_width === null) return;
     plater.classList.add('side-sized');
     plater.style.setProperty('--side-width', `${layout.sidebar_width}px`);
   }
@@ -184,6 +194,7 @@ const I18n = (() => {
   }
 
   return {
+    SECTIONS, sectionTitle, sectionFolded, foldSection,
     get table() { return table; },
     get language() { return current.language; },
     get languages() { return current.languages; },

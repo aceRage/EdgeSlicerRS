@@ -457,6 +457,19 @@ starts under it. The search's list (`role="listbox"`, `.found-row`s) stands
 in the body in place of the page and has no scroll of its own; while it is
 shown the body is at least the scroll's height (`--room`), and typing in
 the search brings the head to the top, so the list is read under it.
+Which sections are folded is kept by the session for every project
+(`layout_set` with `folded: { printer: true }`, names in
+`src/api/layout.rs` `SECTIONS`) and put on the page by `i18n.js` before it
+is first shown; `foldSection` and `openSection` in `app.js` do it by name.
+A section gone to (a setting searched for) is opened.
+
+The Printer section is the compact one: a title bar of 30 px, a card of
+rows of 24 to 36 px. Folded, its title is the printer's small picture and
+name, with the bed type and the nozzles in the tooltip and in the
+`aria-label`; the buttons after it stay. The nozzles fold by themselves
+from their own line (`#nozzle-fold`, the section name `nozzles`), which
+then sums them up ("L 0.4 · R 6 × 0.4"; `summary` in `settled.nozzles` and
+`settled.nozzle_flow`).
 Folding hides both bodies. The panel of a filament's or the printer's
 pages has its head pinned the same way, with the same list. The
 sidebar's order is Printer, Filament Management, Objects, Process: the
