@@ -99,6 +99,38 @@ pub(crate) fn hindered(settings: &Settings) -> Result<Option<&'static str>, Fail
     Ok(None)
 }
 
+/// How far, in mm, an object's supports and raft reach past its outline on
+/// the bed, from its settings (`text`) alone: what a tower beside it keeps
+/// clear of before anything is sliced (WipeTower.cpp
+/// `object_support_reach`, aceRage/EdgeSlicer#1765).
+pub(crate) fn support_reach<'a>(text: &dyn Fn(&str) -> Option<&'a str>) -> f64 {
+    // What normal supports keep round an overhang and the grid they are laid
+    // on; tree branches lean out about as far.
+    const MARGIN: f64 = 2.0;
+    let number = |key: &str| {
+        text(key)
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let supports = matches!(text("enable_support"), Some("1" | "true"))
+        || number("enforce_support_layers") > 0.0;
+    let raft = number("raft_layers") > 0.0;
+    if !supports && !raft {
+        return 0.0;
+    }
+    let tree = text("support_type").is_some_and(|kind| kind.starts_with("tree"));
+    let round = match supports {
+        true if tree => MARGIN,
+        true => number("support_expansion").max(0.0) + MARGIN,
+        false => 0.0,
+    };
+    let under = match raft {
+        true => number("raft_expansion").max(0.0),
+        false => 0.0,
+    };
+    number("raft_first_layer_expansion").max(0.0) + round.max(under)
+}
+
 /// What a copy's tower depends on besides where the copy stands.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Wish {
@@ -109,12 +141,25 @@ pub(crate) struct Wish {
     pub layer_height: f64,
     /// How wide its brim is, in mm; 0 without one.
     pub brim: f64,
+    /// How far its supports and raft are thought to reach ([`support_reach`]).
+    pub reach: f64,
     /// `prime_tower_offset_x`, `prime_tower_offset_y`; 0 and 0 leave the
     /// place to the planner.
     pub offset: [f64; 2],
     /// The hull of the copy and its supports, for a tower that would stand
     /// in them ([`Plan::in_supports`]).
     pub propped: Option<Polygon>,
+}
+
+impl Wish {
+    /// What the copy has round it on the bed, in mm: its brim, or its
+    /// supports or raft where they reach farther.
+    fn foot(&self) -> f64 {
+        match self.propped {
+            Some(_) => self.brim,
+            None => self.brim.max(self.reach),
+        }
+    }
 }
 
 /// Where a copy's tower goes.
@@ -130,6 +175,8 @@ pub(crate) struct Placed {
     pub asked: Option<[f64; 2]>,
     pub size: edge_tower::Size,
     pub height: f64,
+    /// How far past it a skirt reaches that goes round it, in mm.
+    pub skirt: f64,
     /// The middle of its copy's box, which it is dragged from.
     pub middle: [f64; 2],
 }
@@ -160,6 +207,8 @@ pub enum Trouble {
     /// It cannot stand where it was dragged to, and stands elsewhere.
     MovedAside,
     NoRoom,
+    /// There is room only where the skirt round it would leave the plate.
+    SkirtOff,
     /// There is room only where it leaves no order to print the copies in.
     NoOrder,
     /// It came out larger than planned, and meets something.
@@ -186,6 +235,11 @@ impl Trouble {
             ),
             Self::NoRoom => (
                 "%1% prints without a prime tower: there is no room for one beside it.",
+                "",
+            ),
+            Self::SkirtOff => (
+                "%1% prints without a prime tower: the skirt around the tower would leave the \
+                 plate. Move the object away from the edge, or turn off the skirt.",
                 "",
             ),
             Self::NoOrder => (
@@ -219,8 +273,7 @@ impl Plan {
     /// The hull of copy and supports for each of `wishes` whose tower would
     /// stand in what holds its own copy up: `supports` are each copy's lines.
     /// Whether any does. The reference plans before there are supports and
-    /// does not look again, so that it lays tower and supports through each
-    /// other (Print.cpp `plan_object_towers`).
+    /// prints that copy without a tower (Print.cpp `support_in_object_tower`).
     pub(crate) fn in_supports(
         &self,
         supports: &[Vec<Vec<Point2>>],
@@ -271,7 +324,10 @@ impl Plan {
             contour: self.kept_off[placed.copy].clone(),
             holes: Vec::new(),
         }];
-        if !self.bed.takes(laid, false)? || meet(&ground, &own)? {
+        if !self.bed.takes(laid, false)?
+            || !self.bed.holds(&grown(laid.clone(), placed.skirt)?)?
+            || meet(&ground, &own)?
+        {
             return Ok(false);
         }
         let towers = self.outlines(self.hulls.len());
@@ -426,6 +482,116 @@ fn meet(a: &[ExPolygon], b: &[ExPolygon]) -> Result<bool, Failure> {
     Ok(!edge_clip::intersection(a, b)?.is_empty())
 }
 
+/// Each other copy: its place, it and its tower as one, and that grown.
+type Others = [(usize, Polygon, Vec<ExPolygon>)];
+
+/// The skirt, which goes round the towers too: the combined one round
+/// everything, one per object round a tower it would run into (Print.cpp
+/// `plan_object_towers`, `skirt_reach_of`; aceRage/EdgeSlicer#1765).
+struct SkirtRound {
+    loops: usize,
+    per_object: bool,
+    distance: f64,
+    spacing: f64,
+    /// With a least length, that and how much filament 1 mm of skirt takes of
+    /// each filament of the plate.
+    least: Option<(f64, Vec<f64>)>,
+    /// What each copy has round it on the bed.
+    feet: Vec<f64>,
+}
+
+impl SkirtRound {
+    fn of(settings: &Settings, wishes: &[Wish], height: f64) -> Result<Self, Failure> {
+        let own = edge_adhesion::AdhesionSettings::from_settings(settings)?;
+        let there = own.skirt_loops > 0 && (own.skirt_height > 0 || own.shield);
+        let flow = own.skirt_flow(height)?;
+        let least = match own.min_skirt_length > 0.0 {
+            false => None,
+            true => {
+                let diameters = settings.floats("filament_diameter")?.unwrap_or_default();
+                let ratios = settings.floats("filament_flow_ratio")?.unwrap_or_default();
+                let of = |list: &[Option<f64>], at: usize, other: f64| {
+                    (list.get(at).or(list.first()).copied().flatten()).unwrap_or(other)
+                };
+                let used: std::collections::BTreeSet<usize> = (wishes.iter())
+                    .flat_map(|wish| wish.filaments.iter().copied())
+                    .collect();
+                let per_mm = (used.into_iter())
+                    .map(|filament| {
+                        let radius = of(&diameters, filament, 1.75) / 2.0;
+                        let area = std::f64::consts::PI * radius * radius;
+                        flow.mm3_per_mm() * of(&ratios, filament, 1.0) / area
+                    })
+                    .collect::<Vec<f64>>();
+                Some((own.min_skirt_length, per_mm)).filter(|(_, per_mm)| !per_mm.is_empty())
+            }
+        };
+        Ok(Self {
+            loops: if there { own.skirt_loops } else { 0 },
+            per_object: own.skirt_per_object,
+            distance: own.skirt_distance,
+            spacing: flow.spacing,
+            least,
+            feet: wishes.iter().map(Wish::foot).collect(),
+        })
+    }
+
+    /// How far past `tower`, beside the copy of `hull` with `foot` mm round
+    /// it, the skirt reaches; 0 where it does not go round the tower. The
+    /// bed is convex, so a skirt stays on it that does round each part.
+    fn past(
+        &self,
+        tower: &Polygon,
+        hull: &Polygon,
+        foot: f64,
+        others: &Others,
+    ) -> Result<f64, Failure> {
+        if self.loops == 0 {
+            return Ok(0.0);
+        }
+        let reach = self.distance + self.loops as f64 * self.spacing;
+        let ground = [ExPolygon {
+            contour: tower.clone(),
+            holes: Vec::new(),
+        }];
+        let mut round = tower.points.clone();
+        let mut joined = !self.per_object;
+        let feet = |at: usize| self.feet.get(at).copied().unwrap_or(0.0);
+        let units = std::iter::once((hull, foot))
+            .chain((others.iter()).map(|(at, whole, _)| (whole, feet(*at))));
+        for (unit, foot) in units {
+            if self.per_object {
+                if !meet(&grown(unit.clone(), foot + reach)?, &ground)? {
+                    continue;
+                }
+                joined = true;
+            }
+            round.extend(unit.points.iter().copied());
+        }
+        let Some((least, per_mm)) = self.least.as_ref().filter(|_| joined) else {
+            return Ok(if joined { reach } else { 0.0 });
+        };
+        // Loops more than asked for until each filament has laid its least.
+        const MOST_LOOPS: usize = 1000;
+        let length = edge_geom::convex_hull(round).perimeter_mm();
+        let mut laid = vec![0.0; per_mm.len()];
+        let mut distance = self.distance - 0.5 * self.spacing;
+        let (mut left, mut filament, mut loops) = (self.loops, 0, 0);
+        while left > 0 && loops < MOST_LOOPS {
+            distance += self.spacing;
+            laid[filament] += (length + std::f64::consts::TAU * distance) * per_mm[filament];
+            if laid[filament] < *least {
+                left = left.max(2);
+            } else if filament + 1 < laid.len() {
+                filament += 1;
+            }
+            left -= 1;
+            loops += 1;
+        }
+        Ok(distance + 0.5 * self.spacing)
+    }
+}
+
 /// Places the towers of `copies`, which `wishes` go with, on a plate whose
 /// towers are laid by `tower` (Print.cpp `plan_object_towers`).
 pub(crate) fn plan(
@@ -444,7 +610,7 @@ pub(crate) fn plan(
         .float("extruder_clearance_height_to_rod")?
         .unwrap_or(40.0);
     let (distance, skirt) = crate::sequential::distance(copies, settings)?;
-    let round = crate::sequential::skirt_reach(settings)?;
+    let skirt_round = SkirtRound::of(settings, wishes, first_layer_height)?;
     let scrape = edge_tower::type1::scrape_reach(settings)?;
     let hulls: Vec<Polygon> = copies.iter().map(Copy::placed).collect();
     let mut plan = Plan {
@@ -499,7 +665,7 @@ pub(crate) fn plan(
         };
         // Between a tower and its copy: what a scrape on its side reaches
         // and a little air, and the copy's own brim and skirt.
-        let gap = scaled((scrape + 2.0).max(3.0) + wish.brim + skirt);
+        let gap = scaled((scrape + 2.0).max(3.0) + wish.foot() + skirt);
         let local = size.outline((0.0, 0.0), 0.0);
         let whole = wish.propped.as_ref().unwrap_or(&hulls[at]);
         let own = Box2::of(whole);
@@ -528,6 +694,9 @@ pub(crate) fn plan(
         // Whether a place clear across the bed was passed over because no
         // order of the copies would then do.
         let mut blocked = false;
+        // Whether one clear in every other way was, because the skirt round
+        // the tower would leave the bed.
+        let mut skirt_off = false;
         // Whether a tower with its corner at `anchor` is clear, and then how
         // far it is from the nearest of the others.
         let mut clear_at = |anchor: Point2| -> Result<Option<(Polygon, f64)>, Failure> {
@@ -541,11 +710,6 @@ pub(crate) fn plan(
             };
             let outline = moved(&local);
             if !bed.takes(&outline, true)? {
-                return Ok(None);
-            }
-            // And the skirt round copy and tower on the bed: the reference
-            // does not look, and lays it off the bed.
-            if round > 0.0 && !bed.holds(&grown(outline.clone(), round)?)? {
                 return Ok(None);
             }
             let wide: Vec<ExPolygon> = (kept_off.iter())
@@ -580,6 +744,11 @@ pub(crate) fn plan(
                         return Ok(None);
                     }
                 }
+            }
+            let round = skirt_round.past(&outline, &hulls[at], wish.foot(), &others)?;
+            if round > 0.0 && !bed.holds(&grown(outline.clone(), round)?)? {
+                skirt_off = true;
+                return Ok(None);
             }
             Ok(Some((outline, far)))
         };
@@ -633,16 +802,19 @@ pub(crate) fn plan(
             }
         }
         if placed.is_none() {
-            let why = match blocked {
-                true => Trouble::NoOrder,
-                false => Trouble::NoRoom,
+            let why = match (skirt_off, blocked) {
+                (true, _) => Trouble::SkirtOff,
+                (false, true) => Trouble::NoOrder,
+                (false, false) => Trouble::NoRoom,
             };
             plan.warnings.push((at, why));
         }
         let (anchor, outline) = placed.map_or((None, Polygon::default()), |(anchor, outline)| {
             (Some(mm(anchor)), outline)
         });
+        let mut skirt = 0.0;
         if anchor.is_some() {
+            skirt = skirt_round.past(&outline, &hulls[at], wish.foot(), &others)?;
             towers[at] = Some(outline.clone());
         }
         plan.towers.push(Placed {
@@ -652,6 +824,7 @@ pub(crate) fn plan(
             asked,
             size,
             height,
+            skirt,
             middle: mm(middle),
         });
     }
@@ -1035,5 +1208,97 @@ impl ObjectTower {
                 Some((square(ground), corners))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supports_and_a_raft_reach_as_far_as_their_settings_let_them() {
+        let reach = |set: &str| {
+            let set = Settings::from_json(set).unwrap();
+            support_reach(&|key| set.text(key))
+        };
+        for (set, expected) in [
+            (r#"{"support_expansion": "5", "raft_expansion": "6"}"#, 0.0),
+            (r#"{"enable_support": "1"}"#, 2.0),
+            (
+                r#"{"enforce_support_layers": "3", "support_expansion": "5"}"#,
+                7.0,
+            ),
+            (r#"{"enable_support": "1", "support_expansion": "-3"}"#, 2.0),
+            // Trees take no expansion.
+            (
+                r#"{"enable_support": "1", "support_expansion": "5", "support_type": "tree(auto)"}"#,
+                2.0,
+            ),
+            (r#"{"raft_layers": "2", "raft_expansion": "1.5"}"#, 1.5),
+            // The wider of both, and the first layer wider than the rest.
+            (
+                r#"{"raft_layers": "2", "raft_expansion": "1.5", "enable_support": "1",
+                    "raft_first_layer_expansion": "3"}"#,
+                5.0,
+            ),
+        ] {
+            assert_eq!(reach(set), expected, "{set}");
+        }
+        // The brim where that is wider, and beside supports already laid
+        // nothing for what they might have reached.
+        let wish = |brim, reach| Wish {
+            brim,
+            reach,
+            ..Wish::default()
+        };
+        assert_eq!([wish(5.0, 2.0).foot(), wish(1.0, 2.0).foot()], [5.0, 2.0]);
+        let propped = Wish {
+            propped: Some(Polygon::default()),
+            ..wish(1.0, 2.0)
+        };
+        assert_eq!(propped.foot(), 1.0);
+    }
+
+    #[test]
+    fn a_skirt_goes_round_the_towers_it_meets() {
+        let square = |x: f64, y: f64, side: f64| Polygon {
+            points: [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)]
+                .map(|(dx, dy)| Point2::from_mm(x + dx, y + dy))
+                .to_vec(),
+        };
+        let past = |set: &str, tower: &Polygon| {
+            let set = Settings::from_json(&format!(
+                r#"{{"skirt_distance": "4", "initial_layer_line_width": "0.5",
+                    "filament_diameter": ["1.75", "1.75"]{set}}}"#
+            ))
+            .unwrap();
+            let wishes = [Wish {
+                filaments: vec![0, 1],
+                ..Wish::default()
+            }];
+            let round = SkirtRound::of(&set, &wishes, 0.2).unwrap();
+            let reach = round.past(tower, &square(0.0, 0.0, 20.0), 0.0, &[]);
+            (reach.unwrap(), round.spacing)
+        };
+        let (near, far) = (square(23.0, 0.0, 30.0), square(40.0, 0.0, 30.0));
+        assert_eq!(past(r#", "skirt_loops": "0""#, &near).0, 0.0);
+        assert_eq!(
+            past(r#", "skirt_loops": "2", "skirt_height": "0""#, &near).0,
+            0.0
+        );
+        // One round everything, near or far.
+        let (reach, spacing) = past(r#", "skirt_loops": "2""#, &far);
+        assert!((reach - 4.0 - 2.0 * spacing).abs() < 1e-9, "{reach}");
+        // One to each object only where it would run into the tower.
+        let each = r#", "skirt_loops": "2", "skirt_type": "perobject""#;
+        assert_eq!(past(each, &far).0, 0.0);
+        assert!((past(each, &near).0 - reach).abs() < 1e-9);
+        // The least length takes loops more, for each filament in turn.
+        let least = |mm: u32| {
+            let set = format!(r#", "skirt_loops": "2", "min_skirt_length": "{mm}""#);
+            (past(&set, &near).0 - 4.0) / spacing
+        };
+        assert!((least(1) - 2.0).abs() < 1e-6, "{}", least(1));
+        assert!(least(60) > 2.5 && least(200) > least(60) + 2.5);
     }
 }

@@ -536,8 +536,9 @@ fn brims_and_skirts_have_room_between_an_object_and_its_tower() {
     }
 }
 
-/// Not as the reference, which places a tower by its object's hull and lays
-/// it through the edge of the object's raft.
+/// A tower keeps off what the settings let supports and raft reach, and is
+/// placed again where they reach farther; the reference then prints without
+/// one.
 #[test]
 fn a_tower_stands_clear_of_its_objects_raft_and_supports() {
     let overhung = |at: [f64; 2]| {

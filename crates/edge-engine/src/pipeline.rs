@@ -13764,6 +13764,7 @@ pub(crate) fn tower_wish(
             .collect(),
         layer_height: number("layer_height").unwrap_or(layer_height),
         brim,
+        reach: crate::object_towers::support_reach(&text),
         offset: ["prime_tower_offset_x", "prime_tower_offset_y"]
             .map(|key| number(key).unwrap_or(0.0)),
         propped: None,

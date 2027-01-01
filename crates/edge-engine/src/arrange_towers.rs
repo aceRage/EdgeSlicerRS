@@ -110,7 +110,8 @@ impl Reserve {
         };
         // As the plan keeps, and 1 mm more, so that the side kept here is
         // clear for it too.
-        let gap = scaled((self.scrape + 2.0).max(3.0) + brim + skirt + 1.0);
+        let foot = brim.max(crate::object_towers::support_reach(&text));
+        let gap = scaled((self.scrape + 2.0).max(3.0) + foot + skirt + 1.0);
         let (low, high) = reach(&piece.outline);
         let (near, far) = reach(&tower);
         let middle = |low: i64, high: i64| (low + high) / 2;
