@@ -181,15 +181,9 @@ impl IroningSettings {
         };
         let pattern = match settings.text("ironing_pattern") {
             None => defaults.pattern,
-            Some("rectilinear") => IroningPattern::Rectilinear,
             Some("concentric") => IroningPattern::Concentric,
-            Some(other) => {
-                return Err(ConfigError::BadValue {
-                    key: "ironing_pattern".into(),
-                    found: other.to_owned(),
-                    expected: "rectilinear or concentric",
-                });
-            }
+            // Any other is said where the fill is read.
+            Some(_) => IroningPattern::Rectilinear,
         };
         // A percentage whether or not the sign is written.
         let percent = |key: &str, text: &str| -> Result<f64, ConfigError> {

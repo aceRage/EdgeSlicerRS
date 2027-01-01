@@ -873,6 +873,16 @@ impl InfillSettings {
         } else {
             None
         };
+        // A pattern of infill, but none surfaces are ironed in
+        // (`enum_values_only`, aceRage/EdgeSlicer#1791).
+        if let Some(other) = settings.text("ironing_pattern")
+            && !matches!(other, "rectilinear" | "zig-zag" | "concentric")
+        {
+            unsupported.push(format!(
+                "ironing_pattern \"{other}\": not a pattern surfaces are ironed in; straight \
+                 lines are laid"
+            ));
+        }
         // Straight lines and loops are what this engine lays on a surface; any other
         // pattern is laid as joined lines and said so.
         let mut lines = |key: &str, joined: bool, ordered: bool| {
@@ -3546,5 +3556,16 @@ mod tests {
             bed.depth,
             0.5 - 0.5 * less(0.2) + 4.0 * (0.5 - less(0.2))
         ));
+    }
+
+    #[test]
+    fn a_pattern_nothing_is_ironed_in_is_said() {
+        let notes = |pattern: &str| {
+            let set = format!(r#"{{"ironing_pattern": "{pattern}"}}"#);
+            let read = InfillSettings::from_settings(&Settings::from_json(&set).unwrap());
+            read.unwrap().unsupported
+        };
+        assert!(notes("zig-zag").is_empty() && notes("concentric").is_empty());
+        assert!(notes("lightning")[0].starts_with("ironing_pattern \"lightning\""));
     }
 }

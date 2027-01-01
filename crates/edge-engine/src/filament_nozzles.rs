@@ -323,7 +323,7 @@ impl Model {
         };
         let set = |key| numbers(held, key).iter().any(|nozzle| *nozzle > 0);
         let kept = kind_pins(held, self.filament_count());
-        let pinned = crate::rack::any_pins(held) || kept.iter().any(Option::is_some);
+        let pinned = crate::rack::any_pins_kept(held) || kept.iter().any(Option::is_some);
         if !set(TOOLS) && !set(PINS) && !by_hand(held) && !pinned {
             return arranged;
         }

@@ -168,10 +168,10 @@ fn settings_default_to_the_references_and_read_what_is_set() {
     }
     // As older files and other slicers' have them.
     assert_eq!(read(r#"{"ironing_angle": "-1"}"#).unwrap().angle, 0.0);
-    assert_eq!(
-        read(r#"{"ironing_pattern": "zig-zag"}"#).unwrap().pattern,
-        IroningPattern::Rectilinear
-    );
+    for pattern in ["zig-zag", "lightning"] {
+        let found = read(&format!(r#"{{"ironing_pattern": "{pattern}"}}"#)).unwrap();
+        assert_eq!(found.pattern, IroningPattern::Rectilinear);
+    }
     // A top surface direction below zero is none.
     assert_eq!(
         read(r#"{"top_layer_direction": "-1"}"#)
@@ -185,7 +185,6 @@ fn settings_default_to_the_references_and_read_what_is_set() {
 fn bad_settings_are_errors() {
     for json in [
         r#"{"ironing_type": "sideways"}"#,
-        r#"{"ironing_pattern": "gyroid"}"#,
         r#"{"ironing_flow": "150%"}"#,
         r#"{"ironing_flow": "-5%"}"#,
         r#"{"ironing_flow": "plenty"}"#,

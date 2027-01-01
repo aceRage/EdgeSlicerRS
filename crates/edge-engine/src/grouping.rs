@@ -440,7 +440,6 @@ pub(crate) fn group(
     {
         reach.on_map(&input.manual_map, bodies)?;
     }
-    crate::rack::check_pins(settings, mode == Mode::Manual)?;
     // ToolOrdering.cpp l.1985 and l.2155: on a printer with a rack, every
     // filament onto a nozzle of the size it prints with and of the slot
     // it is pinned to, and checked so.
@@ -1043,6 +1042,17 @@ mod tests {
         h3c.insert("filament_rack_nozzle_slot", many(&["0", "3"]));
         let on = (by_hand(&h3c).unwrap().grouping.unwrap().result).nozzle_map();
         assert_eq!(on[1], 2);
+        // Of two nozzles of its size, one of 1.75 mm goes on the one made for
+        // it, though the other stands first.
+        let mut pair = h3c.clone();
+        pair.remove("filament_rack_nozzle_slot");
+        pair.insert(
+            "extruder_rack_nozzle_override",
+            many(&["0.6:tpu285,0.4,0.6"]),
+        );
+        pair.insert("filament_rack_nozzle_diameter", many(&["0", "0.6"]));
+        let on = (by_hand(&pair).unwrap().grouping.unwrap().result).nozzle_map();
+        assert_eq!(on, [1, 2]);
         // Both on the 0.6 mm nozzle print with it, or one of them.
         let mut sized = h3c.clone();
         sized.remove("filament_rack_nozzle_slot");
