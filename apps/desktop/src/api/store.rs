@@ -130,6 +130,9 @@ pub struct Data {
     /// each by the reference's message id: true open, false folded. A
     /// group not here is as [`super::layout`] has it at first.
     pub groups: BTreeMap<(String, String, String), bool>,
+    /// The sections of the sidebar that are folded, by name
+    /// ([`super::layout::SECTIONS`]); the others are open.
+    pub folded: BTreeSet<String>,
     /// The widths a table's columns were dragged to, by table
     /// (`layout.columns`), as the reference keeps them for its tables.
     pub columns: BTreeMap<String, Vec<u32>>,
@@ -313,6 +316,11 @@ impl Data {
                 .get("sidebar_width")
                 .and_then(Value::as_u64)
                 .and_then(|width| u32::try_from(width).ok());
+            data.folded = (layout.get("folded").and_then(Value::as_array))
+                .into_iter()
+                .flatten()
+                .filter_map(|section| section.as_str().map(str::to_owned))
+                .collect();
             for (table, widths) in layout
                 .get("columns")
                 .and_then(Value::as_object)
@@ -519,6 +527,9 @@ impl Data {
             }
             layout.insert("groups".into(), Value::Object(kinds));
         }
+        if !self.folded.is_empty() {
+            layout.insert("folded".into(), json!(self.folded));
+        }
         if !self.columns.is_empty() {
             layout.insert("columns".into(), json!(self.columns));
         }
@@ -638,6 +649,7 @@ mod tests {
         data.arrange
             .insert("enable_rotation_fff".into(), "1".into());
         data.sidebar_width = Some(420);
+        data.folded.insert("nozzles".into());
         data.groups.insert(
             (
                 "process".into(),
@@ -696,6 +708,7 @@ mod tests {
         );
         // The page's layout in a section of its own.
         assert_eq!(written["layout"]["sidebar_width"], 420);
+        assert_eq!(written["layout"]["folded"], json!(["nozzles"]));
         assert_eq!(
             written["layout"]["groups"]["process"]["Strength"]["Top/bottom shells"],
             false

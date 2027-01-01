@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::Session;
+use super::{Held, Session, nozzle_text, summary};
 use edge_config::variants::offers_high_flow;
 
 fn reference(path: &str) -> PathBuf {
@@ -75,6 +75,49 @@ fn set(session: &Arc<Session>, id: u64, nozzle: usize, size: &str, flow: &str) {
         session,
         "nozzle_set",
         json!({ "project": id, "nozzle": nozzle, "size": size, "flow": flow }),
+    );
+}
+
+/// The reference's own cases (tests/libslic3r/test_printer_section_layout.cpp
+/// "Folded nozzle section: one line that tells the nozzles apart").
+#[test]
+fn the_nozzles_are_summed_up_in_one_line() {
+    let one = |size: f64| Held::One(nozzle_text(size, "Standard"));
+    let rack = |nozzles: &[(f64, &str)]| {
+        let each = nozzles.iter().map(|(size, flow)| nozzle_text(*size, flow));
+        Held::Rack(each.collect())
+    };
+    let std = |size: f64, count: usize| vec![(size, "Standard"); count];
+    let sides = ["L", "R"].map(str::to_owned);
+    let h2c = |nozzles: &[(f64, &str)]| summary(&sides, false, &[one(0.4), rack(nozzles)]);
+    assert_eq!(h2c(&std(0.4, 6)), "L 0.4 · R 6 × 0.4");
+    let mixed = [std(0.4, 5), vec![(0.6, "High Flow")]].concat();
+    assert_eq!(h2c(&mixed), "L 0.4 · R 5 × 0.4, 1 × 0.6 HF");
+    assert_eq!(h2c(&[]), "L 0.4 · R -");
+    let h2d = [one(0.4), Held::One(nozzle_text(0.4, "High Flow"))];
+    assert_eq!(summary(&sides, false, &h2d), "L 0.4 · R 0.4 HF");
+    // Two sides alike are not run together.
+    assert_eq!(
+        summary(&sides, false, &[one(0.4), one(0.4)]),
+        "L 0.4 · R 0.4"
+    );
+
+    let tools: Vec<String> = (1..=4).map(|tool| format!("T{tool}")).collect();
+    let u1 = |sizes: [f64; 4]| summary(&tools, true, &sizes.map(one));
+    assert_eq!(u1([0.4; 4]), "T1-T4 0.4");
+    assert_eq!(u1([0.4, 0.4, 0.4, 0.6]), "T1-T3 0.4 · T4 0.6");
+    assert_eq!(u1([0.4, 0.6, 0.4, 0.4]), "T1, T3-T4 0.4 · T2 0.6");
+    let racked = [one(0.4), rack(&[(0.4, "Standard"), (0.6, "Standard")])];
+    assert_eq!(
+        summary(&tools[..2], true, &racked),
+        "T1 0.4 · T2 1 × 0.4, 1 × 0.6"
+    );
+
+    // One extruder with a rack has no name to show.
+    let alone = [std(0.4, 2), vec![(0.4, "TPU285")]].concat();
+    assert_eq!(
+        summary(&[], true, &[rack(&alone)]),
+        "2 × 0.4, 1 × 0.4 TPU285"
     );
 }
 
@@ -1241,6 +1284,8 @@ fn a_racks_nozzles_are_set_and_filaments_pinned_to_them() {
     ask(&session, "printers_save", json!({ "models": models }));
     let id = new_project(&session);
     select(&session, id, H2C);
+    let line = || ask(&session, "settled", json!({ "project": id }))["nozzles"]["summary"].clone();
+    assert_eq!(line(), "L 0.4 · R 6 × 0.4");
     let rack = |session: &Arc<Session>| shown(session, id)["tiles"][1]["rack"].clone();
     // The left one has none; the right one's are of the printer's size.
     assert_eq!(shown(&session, id)["tiles"][0]["rack"], Value::Null);
@@ -1638,9 +1683,12 @@ fn a_single_nozzles_flow_is_chosen() {
     select(&session, id, X1C);
     let flow = || ask(&session, "settled", json!({ "project": id }))["nozzle_flow"].clone();
     // One that takes Standard nozzles only.
-    assert_eq!(flow(), json!({ "flow": "Standard", "flows": ["Standard"] }));
+    assert_eq!(
+        flow(),
+        json!({ "flow": "Standard", "flows": ["Standard"], "summary": "0.4" })
+    );
     select(&session, id, h2s);
-    let both = json!({ "flow": "Standard", "flows": ["Standard", "High Flow"] });
+    let both = json!({ "flow": "Standard", "flows": ["Standard", "High Flow"], "summary": "0.4" });
     assert_eq!(flow(), both);
     let set = |flow: &str| {
         let args = json!({ "project": id, "nozzle": 1, "flow": flow });

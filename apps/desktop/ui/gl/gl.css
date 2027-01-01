@@ -7,7 +7,7 @@
 #view3d.dragging { cursor: grabbing; }
 /* In 3D the view from above, its buttons and its slider make way. */
 #stage.gl #view, #stage.gl #fit, #stage.gl #vslider { display: none; }
-#stage.gl #notes { left: 112px; }
+#stage.gl #notes { left: calc(112px + var(--rail)); }
 
 #gl-note {
   position: absolute;
@@ -23,7 +23,7 @@
 
 /* The 3D navigator: the face colours are the reference's
    (GLCanvas3D.cpp `_render_3d_navigator`): 0.77 light, 0.23 dark. */
-.gl-navigator { position: absolute; left: 16px; bottom: 54px; width: 84px; height: 84px; perspective: 420px; pointer-events: none; }
+.gl-navigator { position: absolute; left: calc(16px + var(--rail, 0px)); bottom: 54px; width: 84px; height: 84px; perspective: 420px; pointer-events: none; }
 .gl-cube { position: absolute; inset: 0; transform-style: preserve-3d; }
 .gl-face {
   position: absolute;
@@ -49,7 +49,7 @@
 :root:not(.light) .gl-face { background: rgb(59, 59, 59); color: rgb(224, 224, 224); border-color: rgba(255, 255, 255, 0.3); }
 
 /* Fit, and the View menu: a toolbar at the foot of the stage. */
-.gl-tools { position: absolute; left: var(--stage-inset); bottom: var(--stage-inset); z-index: var(--z-overlay); }
+.gl-tools { position: absolute; left: calc(var(--stage-inset) + var(--rail, 0px)); bottom: var(--stage-inset); z-index: var(--z-overlay); }
 
 .gl-loading {
   position: absolute;
@@ -222,7 +222,7 @@
 #legend-gcode[aria-pressed="true"] { color: var(--accent); background-color: var(--accent-soft); }
 
 @media (max-width: 760px) {
-  .gl-moves { left: 112px; right: 76px; }
+  .gl-moves { left: calc(112px + var(--rail, 0px)); right: 76px; }
   .gl-readout { right: 76px; }
 }
 

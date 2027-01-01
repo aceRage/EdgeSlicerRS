@@ -112,7 +112,7 @@ function showPrinterBlock() {
 
   // The picture of the model the project is on, where it is known.
   const onModel = selected && selected.vendor && selected.model ? selected : null;
-  showCover($('printer-cover'), onModel ? onModel.vendor : '', onModel ? onModel.model : '');
+  for (const id of ['printer-cover', 'printer-folded-cover']) showCover($(id), onModel ? onModel.vendor : '', onModel ? onModel.model : '');
   // The printers that say what they hold: a U1's toolheads, a Bambu Lab
   // printer's AMS (Plater.cpp `update_filament_sync_button`).
   const ams = Boolean(onModel && onModel.vendor === 'BBL');
@@ -150,6 +150,11 @@ function showPrinterBlock() {
   $('nozzle-tiles').replaceChildren(...(fitted ? fitted.tiles : []).flatMap((tile, index) => (tile.rack
     ? Array.from({ length: Math.max(tile.rack.holds, tile.rack.sizes.length) }, (_, slot) => placeTile(fitted, tile, index, slot))
     : [nozzleTile(fitted, tile, index)])));
+  // The size they all have stands on the nozzles' line where there are
+  // tiles, beside the flow where there is one nozzle.
+  const size = $('nozzle-diameter-row');
+  size.title = fitted ? t('Diameter') : '';
+  if (fitted) $('nozzle-settings').before(size); else $('nozzle-flow-row').before(size);
   const settings = $('nozzle-settings');
   settings.hidden = !fitted;
   settings.textContent = `${t('Settings')} ›`;
@@ -162,6 +167,43 @@ function showPrinterBlock() {
     fill($('nozzle-flow'), flow.flows, flow.flow, flow.flows.map(flowName));
     $('nozzle-flow').disabled = flow.flows.length < 2;
   }
+  nozzlesInShort = (fitted || flow || {}).summary || (selected && selected.variant) || '';
+  showPrinterFolds();
+}
+
+// The nozzles in one line, as the session sums them up.
+let nozzlesInShort = '';
+
+// What the Printer section's two folds leave in sight: folded, its title
+// is the printer's picture and name, with the rest in the tooltip, and the
+// nozzles' line sums them up (Plater.cpp `update_printer_section_title`,
+// `set_nozzle_section_collapsed`).
+function showPrinterFolds() {
+  const select = $('printer');
+  const nozzles = $('nozzles').classList.contains('folded');
+  $('nozzle-summary').hidden = !nozzles;
+  $('nozzle-summary').textContent = nozzles ? nozzlesInShort : '';
+  // A long one is cut short: whole in the tooltip.
+  const line = $('nozzle-fold');
+  line.title = [...(nozzles ? [nozzlesInShort] : []), t('Click to collapse / expand')].join('\n');
+  if (nozzles) line.setAttribute('aria-label', `${$('nozzle-title').textContent}: ${nozzlesInShort}`); else line.removeAttribute('aria-label');
+  const folded = $('s-printer').classList.contains('folded');
+  const name = select.selectedOptions.length ? select.selectedOptions[0].text : '';
+  const shown = folded && Boolean(name);
+  const title = $('s-printer').querySelector('.fold-title');
+  title.querySelector('.fold-word').hidden = shown;
+  $('printer-folded').hidden = !shown;
+  $('printer-folded-name').textContent = shown ? name : '';
+  const about = [];
+  if (shown) {
+    about.push(select.title || name);
+    const bed = $('bed').selectedOptions[0];
+    if (bed) about.push(`${t('Bed type')}: ${bed.text}`);
+    if (!$('nozzles').hidden) about.push(`${$('nozzle-title').textContent}: ${nozzlesInShort}`);
+  }
+  if (shown) title.setAttribute('aria-label', `${t('Printer')}: ${about.join(', ')}`);
+  else title.removeAttribute('aria-label');
+  title.title = [...about, t('Click to collapse / expand')].join('\n');
 }
 
 // The flow a place of a rack has where it names none (ToolSlots.cpp
