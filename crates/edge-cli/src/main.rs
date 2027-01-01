@@ -53,8 +53,9 @@ enum Command {
     /// any slicer then prints it.
     Bake(Box<BakeArgs>),
     /// Write every object of a model as one STEP file of solids, as the
-    /// reference's `--export-step` does; every part as the flat faces of its
-    /// mesh, one that came from a STEP file too.
+    /// reference's `--export-step` does; a part that came from a STEP file
+    /// with the exact surfaces of that, any other as the flat faces of its
+    /// mesh.
     ExportStep {
         /// STL (binary or ASCII), OBJ, STEP or 3MF file.
         model: PathBuf,
@@ -525,7 +526,12 @@ fn save(args: SaveArgs) -> Result<(), Failure> {
 
 fn export_step(model: &Path, out: &Path) -> Result<(), Failure> {
     let started = Instant::now();
-    let model = edge_engine::Model::open(model)?;
+    let project = (model.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"));
+    let mut model = edge_engine::Model::open(&std::path::absolute(model)?)?;
+    // A project's parts say themselves where they are from.
+    if !project {
+        model.note_sources();
+    }
     let stop = AtomicBool::new(false);
     // A mesh alone has no filaments, so no colours.
     let colours = match model.settings() {
@@ -538,10 +544,12 @@ fn export_step(model: &Path, out: &Path) -> Result<(), Failure> {
         eprintln!("note: {warning}");
     }
     println!(
-        "{}: {} parts of {} objects, {} solids with {} flat faces, {} parts open, in {:.2?}",
+        "{}: {} parts of {} objects, {} exact and {} from their meshes, {} solids with {} faces, {} parts open, in {:.2?}",
         out.display(),
         written.parts,
         written.objects,
+        written.exact,
+        written.parts - written.exact,
         written.solids,
         written.faces,
         written.open_parts,
