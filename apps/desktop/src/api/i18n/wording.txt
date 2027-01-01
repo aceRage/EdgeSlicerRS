@@ -17,12 +17,18 @@ Only for a preset inside the project: list it for every printer, and keep it sel
 or raise the clearance.	GUI/Gizmos/GLGizmoCut.cpp:7741
 will fuse this clearance shut. Keep it below	GUI/Gizmos/GLGizmoCut.cpp:7739
 Extras	GUI/Preferences.cpp:1832
+Settings pages	GUI/Preferences.cpp:2634
+Text tabs	GUI/Preferences.cpp:2640
+Icons beside the sidebar	GUI/Preferences.cpp:2640
+Fold all on this page	GUI/TabCustomView.cpp:79
+Unfold all on this page	GUI/TabCustomView.cpp:79
 Painted supports, seams and colours are cleared by a remesh.	GUI/RemeshDialog.cpp:187
 Printer:	GUI/PrinterWebView.cpp:158
 
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
+How the sidebar shows the pages of the process, object and plate settings (Quality, Strength, Speed...).\nText tabs: tabs with names above the settings.\nIcons beside the sidebar: small icons that stick out of the sidebar into the 3D view, which leaves more room for the settings. Point at an icon to see its name.
 It answers so while a head is set to manual.
 Not understood in multiACE's answer, and left out: %s
 %1%: the unit is not connected.

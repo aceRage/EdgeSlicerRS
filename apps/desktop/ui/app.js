@@ -3276,6 +3276,7 @@ async function reopenProjects() {
 (async () => {
   showStripShape();
   initPrinters();
+  PageRail.init();
   try {
     await loadLibrary(await call('library'));
     // Preferences (prefs.js): the theme, the camera, the timers; and a

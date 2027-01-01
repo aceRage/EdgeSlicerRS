@@ -1251,9 +1251,10 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
    layers slider keeps --stage-right free at the right. */
 #stage {
   --stage-inset: var(--space-3);
-  --stage-left: 84px;
+  --stage-left: calc(84px + var(--rail));
   --stage-right: 104px;
   --legend-width: 280px;
+  --rail: 0px;                 /* what the pages' icons take at the left (page-rail.js) */
   position: relative;
   min-width: 0;
   container-type: size;
@@ -1286,7 +1287,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #plates {
   position: absolute;
   top: var(--stage-inset);
-  left: var(--stage-inset);
+  left: calc(var(--stage-inset) + var(--rail));
   z-index: var(--z-overlay);
   max-height: calc(100% - 2 * var(--stage-inset));
   overflow-y: auto;
@@ -1323,7 +1324,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #plates button.all + button { margin-top: 4px; }
 
 /* Fit part, fit bed: the view from above, where there is no 3D. */
-#fit { position: absolute; left: var(--stage-inset); bottom: var(--stage-inset); z-index: var(--z-overlay); }
+#fit { position: absolute; left: calc(var(--stage-inset) + var(--rail)); bottom: var(--stage-inset); z-index: var(--z-overlay); }
 
 /* The legend: what the colours stand for, each to show or hide, and what
    the print comes to. The colours are the reference's (they are data). */

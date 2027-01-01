@@ -485,6 +485,19 @@ pages has its head pinned the same way, with the same list. The
 sidebar's order is Printer, Filaments, Objects, Process: the
 long one last, where it can have the whole height when scrolled to.
 
+### The settings pages as icons
+
+"Settings pages" (Preferences, or a right click on a tab or an icon) has
+the process's pages as text tabs or as icons beside the sidebar
+(`page-rail.js`). The icons are the same `#process-tabs`, moved into the
+stage as one column at its left edge (`.tabs.pages.rail`): the same roles,
+names and keys (Up and Down too), the name shown beside the icon pointed at
+or focused, the number of settings changed as a badge. They stand at the
+top of the page's settings and move up in a low window; they are put away
+while the sidebar or the Process section is folded or a preset's panel is
+open. What stands at the stage's left keeps clear by `--rail`: anything new
+there adds it to its `left`. In the one-column layout there are only tabs.
+
 ### What opens in place
 
 `<details><summary>` (the stage's "About this print") carries the same

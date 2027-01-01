@@ -662,6 +662,14 @@ function buildSettingsPage(book, page) {
     node.append(head, body);
     const built = { head, body, lines, fold, count, named, key: foldKey(named.kind, named.page, named.group) };
     if (fold) fold.addEventListener('click', () => foldGroups(book, [built], !groupOpen(book, built)));
+    // Every group of the page at once (TabCustomView.cpp `fold_all_entries`).
+    if (fold) head.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      const box = head.getBoundingClientRect();
+      const shown = shownGroups(book);
+      const all = (words, open) => [words, () => foldGroups(book, shown, open), { disabled: shown.every((group) => groupOpen(book, group) === open) }];
+      showMenu(event.clientX || box.left, event.clientY || box.bottom, [all(t('Fold all on this page'), false), all(t('Unfold all on this page'), true)]);
+    });
     return built;
   });
   return { node, groups };
@@ -731,6 +739,7 @@ function showSettingsPage(book) {
     tab.addEventListener('click', () => openSettingsPage(book, each.title));
     return tab;
   }));
+  if (prefix === 'process') PageRail.dress();
   layPageTabs($(`${prefix}-tabs`));
   showTools(book);
   showFlows(book);
@@ -749,6 +758,8 @@ function showSettingsPage(book) {
 // bold), so that opening another moves none to another row.
 function layPageTabs(row) {
   for (const old of row.querySelectorAll('.tab-break')) old.remove();
+  // Icons beside the sidebar stand in one column (page-rail.js).
+  if (row.classList.contains('rail')) return;
   const tabs = [...row.children].filter((each) => each.getAttribute('role') === 'tab');
   const style = getComputedStyle(row);
   const room = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
@@ -1459,8 +1470,8 @@ function wireSettings(book) {
     const pages = [...$(`${prefix}-tabs`).querySelectorAll('[role="tab"]')].map((tab) => tab.dataset.page);
     const at = pages.indexOf(each.page);
     let to = -1;
-    if (event.key === 'ArrowRight') to = (at + 1) % pages.length;
-    else if (event.key === 'ArrowLeft') to = (at + pages.length - 1) % pages.length;
+    if (event.key === 'ArrowRight' || (event.key === 'ArrowDown' && PageRail.on)) to = (at + 1) % pages.length;
+    else if (event.key === 'ArrowLeft' || (event.key === 'ArrowUp' && PageRail.on)) to = (at + pages.length - 1) % pages.length;
     else if (event.key === 'Home') to = 0;
     else if (event.key === 'End') to = pages.length - 1;
     if (to < 0 || !pages.length) return;
