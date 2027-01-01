@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::math::{P3, Placement, add, cross, distance, dot, length, sub, times, unit};
 use crate::part21::{Data, Value};
-use crate::shape::{Kind, Loop, Reader, Units};
+use crate::shape::{Edge, Face, Kind, Loop, Reader, Shape, Units};
 use crate::solid::Cut;
 use crate::surface::Surface;
 use crate::write::passed::{Kept, UNKNOWN, kept};
@@ -246,26 +246,33 @@ impl Source {
         let kept = solids()
             .map(|solid| kept(&self.data, solid.shape().id))
             .collect::<Result<Vec<_>, _>>()?;
-        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-        for point in self.corners(body) {
-            for k in 0..3 {
-                low[k] = low[k].min(point[k]);
-                high[k] = high[k].max(point[k]);
-            }
-        }
-        let across = if low[0] > high[0] {
-            0.0
-        } else {
-            distance(low, high)
-        };
+        let across = across(self.corners(body).into_iter());
+        // Something far out of all proportion would be cut for minutes.
+        let reach = solids().map(|solid| {
+            let shape = solid.shape();
+            let faces = shape.shells.iter().flat_map(|shell| &shell.faces);
+            let edges = shape.edges.iter().flat_map(|edge| along(shape, edge));
+            self::across(edges.chain(faces.flat_map(|face| face.surface.samples())))
+        });
+        let reach = reach.fold(0.0, f64::max);
         let fine = Fineness {
-            linear: (across * 5e-4).clamp(0.002, 0.02),
+            linear: (across * 5e-4).clamp(0.002, 0.02).max(reach * 1e-5),
             angular: 0.2,
         };
         let cut = solids()
             .map(|solid| solid.cut(fine, stop))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "its source cannot be measured")?;
+        // A surface that closes on itself is cut open along a line of its own,
+        // which is where others take its parameters to begin and end.
+        let seams = solids().all(|solid| {
+            let shape = solid.shape();
+            let mut faces = shape.shells.iter().flat_map(|shell| &shell.faces);
+            faces.all(|face| seams_fit(shape, face))
+        });
+        if !seams {
+            return Err(UNSOUND);
+        }
         // What this reader puts right another one may not.
         if cut.iter().any(|cut| cut.turned || !cut.notes.is_empty()) {
             return Err(UNSOUND);
@@ -365,7 +372,6 @@ impl Look {
     /// as exactly as the file was made: how far the edges of the faces are
     /// off them.
     fn most_off(&self, source: &Source, body: &Body) -> f64 {
-        const ALONG: u32 = 24;
         let shapes = body.solids.iter().map(|&(at, place)| {
             let shape = source.file.solids[at].shape();
             (shape, place)
@@ -379,18 +385,7 @@ impl Look {
             .flat_map_iter(|&(at, (shape, place, face))| {
                 let edges = crate::solid::edges_of(face).map(move |edge| &shape.edges[edge]);
                 edges.flat_map(move |edge| {
-                    (0..=ALONG).map(move |k| {
-                        let part = f64::from(k) / f64::from(ALONG);
-                        let [from, to] = edge.span;
-                        let point = match &edge.curve {
-                            Some(curve) => curve.at(from + (to - from) * part).0,
-                            None => {
-                                let [a, b] = edge.ends.map(|end| shape.points[end]);
-                                add(a, times(sub(b, a), part))
-                            }
-                        };
-                        (at, place.apply(point))
-                    })
+                    along(shape, edge).map(move |point| (at, place.apply(point)))
                 })
             })
             .map(|(face, point)| self.off_face(face, point, 1e-4))
@@ -430,6 +425,77 @@ impl<'a> Found<'a> {
                 .sum(),
         })
     }
+}
+
+/// Points all along an edge.
+fn along(shape: &Shape, edge: &Edge) -> impl Iterator<Item = P3> {
+    const ALONG: u32 = 24;
+    let ([from, to], [a, b]) = (edge.span, edge.ends.map(|end| shape.points[end]));
+    (0..=ALONG).map(move |k| {
+        let part = f64::from(k) / f64::from(ALONG);
+        match &edge.curve {
+            Some(curve) => curve.at(from + (to - from) * part).0,
+            None => add(a, times(sub(b, a), part)),
+        }
+    })
+}
+
+/// How far apart the corners of the box around points are.
+fn across(points: impl Iterator<Item = P3>) -> f64 {
+    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for point in points {
+        for k in 0..3 {
+            low[k] = low[k].min(point[k]);
+            high[k] = high[k].max(point[k]);
+        }
+    }
+    if low[0] > high[0] {
+        0.0
+    } else {
+        distance(low, high)
+    }
+}
+
+/// Whether every edge that has one face on both sides is a line of the face's
+/// surface along which that closes: of one parameter that comes round, and at
+/// its first and last value where it has such.
+fn seams_fit(shape: &Shape, face: &Face) -> bool {
+    let mut edges: Vec<usize> = crate::solid::edges_of(face).collect();
+    edges.sort_unstable();
+    let twice = edges.windows(2).filter(|two| two[0] == two[1]);
+    let (periods, domain) = (face.surface.periods(), face.surface.domain());
+    let ends = match &*face.surface {
+        Surface::Spline(_) | Surface::Offset { .. } => [true, true],
+        Surface::Extrusion { .. } => [true, false],
+        Surface::Revolution { .. } => [false, true],
+        _ => [false, false],
+    };
+    twice.map(|two| &shape.edges[two[0]]).all(|edge| {
+        let mut hint = None;
+        let line: Vec<_> = along(shape, edge)
+            .map(|point| {
+                let (at, _) = face.surface.place(point, hint);
+                hint = Some(at);
+                at
+            })
+            .collect();
+        let middle = line[line.len() / 2];
+        (0..2).any(|axis| {
+            let Some(period) = periods[axis] else {
+                return false;
+            };
+            let first = if ends[axis] {
+                domain[axis].0
+            } else {
+                middle[axis]
+            };
+            line.iter().all(|&[u, v]| {
+                let off = [u, v][axis] - first;
+                let (_, du, dv) = face.surface.at(u, v);
+                (off - period * (off / period).round()).abs() * length([du, dv][axis]) < MOST_SLACK
+            })
+        })
+    })
 }
 
 fn is_rigid(place: &Placement) -> bool {
@@ -710,7 +776,8 @@ fn precisions(data: &Data, wanted: &FxHashSet<u64>) -> FxHashMap<u64, f64> {
                 })
             })
             .reduce(f64::max)?;
-        (precise > 0.0 && precise.is_finite()).then_some(precise)
+        // What a file says of itself, no more than what it was found to be.
+        (precise > 0.0 && precise.is_finite()).then(|| precise.clamp(1e-7, MOST_SLACK))
     };
     let mut precise = FxHashMap::default();
     for id in &data.order {

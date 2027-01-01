@@ -96,13 +96,13 @@ pub fn export_step(
 struct Sources(FxHashMap<PathBuf, Result<Source, String>>);
 
 impl Sources {
-    fn of(parts: &[&Part]) -> Self {
+    fn of(parts: &[(&Part, String)]) -> Self {
         let mut read = FxHashMap::default();
-        for file in parts.iter().filter_map(|part| Some(source_of(part)?.file)) {
-            if !read.contains_key(&file) {
-                let source = open(&file);
-                read.insert(file, source);
-            }
+        for file in parts
+            .iter()
+            .filter_map(|(part, _)| Some(source_of(part)?.file))
+        {
+            read.entry(file).or_insert_with_key(|file| open(file));
         }
         Self(read)
     }
@@ -113,21 +113,21 @@ impl Sources {
     fn give<'a>(
         &'a self,
         objects: &mut [Object<'a>],
-        parts: &[&'a Part],
+        parts: &[(&'a Part, String)],
         stop: &AtomicBool,
     ) -> Vec<String> {
         // A part is looked for once, however many copies there are of it.
         let mut looked: FxHashMap<*const Part, Result<Found<'a>, &'a str>> = FxHashMap::default();
         let mut flat: Vec<String> = Vec::new();
         let shapes = objects.iter_mut().flat_map(|object| &mut object.parts);
-        for (shape, &part) in shapes.zip(parts) {
+        for (shape, &(part, ref name)) in shapes.zip(parts) {
             let Some(from) = source_of(part).filter(|_| !part.mesh.triangles.is_empty()) else {
                 continue;
             };
             let found = looked.entry(part).or_insert_with(|| {
                 let source = self.0[&from.file].as_ref().map_err(String::as_str)?;
-                let name = part.name.as_deref().unwrap_or_default();
-                source.find(name, &part.mesh, from.offset, stop)
+                let own = part.name.as_deref().unwrap_or_default();
+                source.find(own, &part.mesh, from.offset, stop)
             });
             let why = match found {
                 Ok(found) => {
@@ -136,7 +136,7 @@ impl Sources {
                 }
                 Err(why) => why,
             };
-            let said = format!("{}: exported from its mesh ({why})", shape.name);
+            let said = format!("{name}: exported from its mesh ({why})");
             if shape.exact.is_none() && !flat.contains(&said) {
                 flat.push(said);
             }
@@ -169,8 +169,8 @@ fn open(file: &Path) -> Result<Source, String> {
 /// The objects to write.
 struct ToWrite<'a> {
     objects: Vec<Object<'a>>,
-    /// The parts of all objects, one after the other.
-    parts: Vec<&'a Part>,
+    /// The parts of all objects, one after the other, and how to call them.
+    parts: Vec<(&'a Part, String)>,
     /// What is to be said of the parts left out.
     left_out: Vec<String>,
 }
@@ -189,17 +189,22 @@ fn objects<'a>(model: &'a Model, of: StepOf, colours: &[String]) -> ToWrite<'a> 
             .and_then(|at| *colours.get(at)?),
         exact: None,
     };
+    // The app's list shows an object of one part by the object's name alone.
+    let called = |object: &ModelObject, shape: &Shape| match object.name() {
+        name if object.parts() == 1 && !name.is_empty() => name.to_owned(),
+        _ => shape.name.clone(),
+    };
     let mut written = Vec::new();
     if let StepOf::Part { copy, part } = of {
         let found = model.objects().iter().find_map(|object| {
             let copy = object.copies().iter().find(|held| held.id() == copy)?;
             let at = (object.shape().part_ids().iter()).position(|id| *id == part)?;
             let part = object.shape().parts().get(at)?;
-            written.push(part);
-            let part = shape(object, part, at, &copy.world());
+            let made = shape(object, part, at, &copy.world());
+            written.push((part, called(object, &made)));
             Some(Object {
-                name: part.name.clone(),
-                parts: vec![part],
+                name: made.name.clone(),
+                parts: vec![made],
             })
         });
         return ToWrite {
@@ -233,8 +238,9 @@ fn objects<'a>(model: &'a Model, of: StepOf, colours: &[String]) -> ToWrite<'a> 
                 parts: (parts.iter().enumerate())
                     .filter(|(_, part)| part.kind == PartKind::Normal)
                     .map(|(at, part)| {
-                        written.push(part);
-                        shape(object, part, at, &place)
+                        let made = shape(object, part, at, &place);
+                        written.push((part, called(object, &made)));
+                        made
                     })
                     .collect(),
             });

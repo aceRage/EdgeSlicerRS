@@ -72,7 +72,8 @@ fn out(model: &Model, dir: &Path) -> Out {
 fn flat(model: &Model, dir: &Path, why: &str, volume: f64) {
     let out = out(model, dir);
     assert_eq!(out.written.exact, 0, "{why}");
-    let said = format!("part: exported from its mesh ({why})");
+    let name = model.objects()[0].name();
+    let said = format!("{name}: exported from its mesh ({why})");
     assert_eq!(out.written.warnings[0], said);
     assert!(!out.text.contains("CYLINDRICAL_SURFACE"), "{why}");
     let volumes: f64 = out.parts.iter().map(|part| part.1).sum();
@@ -186,6 +187,20 @@ fn what_is_not_the_files_any_more_is_flat_faces() {
     std::fs::remove_file(&path).unwrap();
     let gone = format!("its source STEP file is gone: {}", path.display());
     flat(&model, dir, &gone, ROUND);
+}
+
+/// What is made for others names the file without its folder: it is not
+/// looked for, wherever the program runs.
+#[test]
+fn a_file_without_its_folder_is_not_looked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, model) = imported(dir.path(), "cylinder_seam");
+    let project = dir.path().join("project.3mf");
+    let layout = edge_3mf::Layout::Core;
+    (model.save_as(&project, &Saving::None, None, layout)).unwrap();
+    let model = Model::open(&project).unwrap();
+    let why = "the project does not say the folder of its source STEP file";
+    flat(&model, dir.path(), why, std::f64::consts::PI * 300.0);
 }
 
 #[test]

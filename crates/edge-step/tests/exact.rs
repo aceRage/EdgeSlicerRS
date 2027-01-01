@@ -375,6 +375,73 @@ fn what_was_changed_is_not_the_source() {
     assert_eq!(inside_out, "the part's mesh has faces away from its source");
 }
 
+/// What is read here but what another program reads otherwise or not at all.
+#[test]
+fn what_others_may_not_read_is_flat() {
+    let cannot = "its source has entities that cannot be passed on";
+    let unsound = "its source is not a sound solid";
+    let text = fixture("cylinder_seam");
+    let cylinder = part(&text);
+    let change = |from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    };
+    // An edge that ends in a point, where a vertex belongs.
+    let ends = "=EDGE_CURVE('',#12,#12,#10,.T.)";
+    let text_of = change(ends, "=EDGE_CURVE('',#12,#11,#10,.T.)");
+    assert_eq!(why(&text_of, &cylinder), cannot);
+    // What a file says of its precision is taken for no more than is likely.
+    let precise = |said: &str| {
+        let text = change("LENGTH_MEASURE(1.E-06)", &format!("LENGTH_MEASURE({said})"));
+        let source = Source::parse(text.as_bytes()).unwrap();
+        written(&source, &cylinder, away()).unwrap().0
+    };
+    assert!(precise("1e9").contains("LENGTH_MEASURE(0.02)"));
+    assert!(precise("0.001").contains("LENGTH_MEASURE(0.001)"));
+
+    // A sphere is cut open from pole to pole: with its axis turned away from
+    // that cut it is the same sphere, but not one others can lay flat.
+    let sphere = fixture("sphere_seam");
+    let ball = part(&sphere);
+    let axis = "=AXIS2_PLACEMENT_3D('',#6,#16,#8);\n#18=";
+    assert_eq!(sphere.matches(axis).count(), 1);
+    let tilted = "=AXIS2_PLACEMENT_3D('',#6,#900,#8);\n#900=DIRECTION('',(1.,0.,1.));\n#18=";
+    let tilted = sphere.replace(axis, tilted);
+    assert_eq!(why(&tilted, &ball), unsound);
+    // Turned about its axis it is as good as it was.
+    let about = "=AXIS2_PLACEMENT_3D('',#6,#16,#900);\n#900=DIRECTION('',(3.,4.,0.));\n#18=";
+    let about = Source::parse(sphere.replace(axis, about).as_bytes()).unwrap();
+    assert!(written(&about, &ball, away()).is_ok());
+}
+
+/// A body its own file scales or mirrors, and one that is a surface only.
+#[test]
+fn what_is_no_solid_in_its_place_is_flat() {
+    let text = fixture("mapped");
+    let place = "=AXIS2_PLACEMENT_3D('',#125,#21,#7);";
+    assert_eq!(text.matches(place).count(), 1);
+    // The second of two blocks of 64 mm³, as the file would have it.
+    for (y, scale, volume) in [("1.", "2.", 576.0), ("-1.", "1.", 128.0)] {
+        let other = format!(
+            "=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#7,#900,#125,{scale},#21);\n\
+             #900=DIRECTION('',(0.,{y},0.));"
+        );
+        let text = text.replace(place, &other);
+        let pair = part(&text);
+        assert!((pair.mesh.signed_volume() - volume).abs() < 1e-3);
+        let within = "its source is mirrored or scaled within the file";
+        assert_eq!(why(&text, &pair), within);
+    }
+    let text = fixture("cylinder_seam");
+    let at = text.find("=MANIFOLD_SOLID_BREP('',").unwrap();
+    let (before, solid) = text.split_at(at);
+    let (solid, after) = solid.split_once(");").unwrap();
+    let shell = solid.strip_prefix("=MANIFOLD_SOLID_BREP('',").unwrap();
+    let text = format!("{before}=SHELL_BASED_SURFACE_MODEL('',({shell}));{after}");
+    let surface = "its source is an open surface, not a solid";
+    assert_eq!(why(&text, &part(&text)), surface);
+}
+
 /// What a file says beside its solid, and twice: names of any kind, and the
 /// curves on their surfaces, which are not read here.
 #[test]

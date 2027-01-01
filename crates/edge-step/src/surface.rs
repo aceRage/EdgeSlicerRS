@@ -308,6 +308,15 @@ impl Surface {
         }
     }
 
+    /// Points all over a surface that may go anywhere between its edges.
+    pub fn samples(&self) -> Vec<P3> {
+        match self {
+            Surface::Spline(net) => net.seeds.iter().map(|(_, point)| *point).collect(),
+            Surface::Offset { base, .. } => base.samples(),
+            _ => vec![],
+        }
+    }
+
     pub fn poles(&self) -> Vec<Pole> {
         match self {
             Surface::Cone {

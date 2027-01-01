@@ -1,7 +1,8 @@
 //! Solids written as another file has them: its own entities by new numbers,
 //! turned and moved, in its own unit. What is given there twice, a curve in
-//! space and on its surfaces, is written once, as it was read. Of the texts of that file none is
-//! passed on; they name things, and may name people and places.
+//! space and on its surfaces, is written once, as it was read. Of the texts of
+//! that file none is passed on; they name things, and may name people and
+//! places.
 
 use std::io::{self, Write};
 
@@ -175,6 +176,44 @@ fn links(found: &Instance) -> Result<Vec<u64>, &'static str> {
     Ok(links)
 }
 
+/// Whether what an entity of a solid names is of the kind it has to be. This
+/// reader takes a point where a vertex belongs; others do not.
+fn fits(of: &Instance, named: &Instance) -> bool {
+    let is = |kinds: &[&str]| (named.records.iter()).any(|held| kinds.contains(&&*held.name));
+    (of.records.iter()).all(|record| match &*record.name {
+        "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" | "ORIENTED_CLOSED_SHELL" => {
+            is(&["CLOSED_SHELL", "ORIENTED_CLOSED_SHELL"])
+        }
+        "CLOSED_SHELL" => is(&["ADVANCED_FACE", "FACE_SURFACE", "ORIENTED_FACE"]),
+        "ORIENTED_FACE" => is(&["ADVANCED_FACE", "FACE_SURFACE"]),
+        "FACE_BOUND" | "FACE_OUTER_BOUND" => is(&["EDGE_LOOP", "POLY_LOOP", "VERTEX_LOOP"]),
+        "EDGE_LOOP" => is(&["ORIENTED_EDGE"]),
+        "ORIENTED_EDGE" => is(&["EDGE_CURVE"]),
+        "VERTEX_LOOP" => is(&["VERTEX_POINT"]),
+        "EDGE_CURVE" => !is(&[
+            "CARTESIAN_POINT",
+            "DIRECTION",
+            "VECTOR",
+            "AXIS2_PLACEMENT_3D",
+        ]),
+        "VERTEX_POINT" | "POLY_LOOP" | "POLYLINE" => is(&["CARTESIAN_POINT"]),
+        "LINE" => is(&["CARTESIAN_POINT", "VECTOR"]),
+        "VECTOR" => is(&["DIRECTION"]),
+        "AXIS1_PLACEMENT" | "AXIS2_PLACEMENT_3D" => is(&["CARTESIAN_POINT", "DIRECTION"]),
+        "CIRCLE"
+        | "ELLIPSE"
+        | "HYPERBOLA"
+        | "PARABOLA"
+        | "PLANE"
+        | "CYLINDRICAL_SURFACE"
+        | "CONICAL_SURFACE"
+        | "SPHERICAL_SURFACE"
+        | "TOROIDAL_SURFACE"
+        | "DEGENERATE_TOROIDAL_SURFACE" => is(&["AXIS2_PLACEMENT_3D"]),
+        _ => true,
+    })
+}
+
 /// Everything a solid is made of, what an entity names before itself.
 pub fn kept(data: &Data, solid: u64) -> Result<Vec<Kept>, &'static str> {
     let reader = Reader { data };
@@ -210,6 +249,9 @@ pub fn kept(data: &Data, solid: u64) -> Result<Vec<Kept>, &'static str> {
         links.sort_unstable();
         links.dedup();
         for link in links {
+            if !drawn && !reader.get(link).is_ok_and(|named| fits(found, named)) {
+                return Err(UNKNOWN);
+            }
             if !matches!(seen.get(&link), Some((_, true))) {
                 waiting.push((link, drawn, false));
             }
