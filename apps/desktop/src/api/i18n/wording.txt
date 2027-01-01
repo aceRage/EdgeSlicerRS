@@ -20,6 +20,10 @@ Extras	GUI/Preferences.cpp:1832
 Settings pages	GUI/Preferences.cpp:2634
 Text tabs	GUI/Preferences.cpp:2640
 Icons beside the sidebar	GUI/Preferences.cpp:2640
+Own column on the left	GUI/Plater.cpp:4492
+Own column on the right	GUI/Plater.cpp:4493
+Back to the sidebar	GUI/Plater.cpp:4496
+Sidebar sections	GUI/MainFrame.cpp:4413
 Fold all on this page	GUI/TabCustomView.cpp:79
 Unfold all on this page	GUI/TabCustomView.cpp:79
 Painted supports, seams and colours are cleared by a remesh.	GUI/RemeshDialog.cpp:187
@@ -28,6 +32,9 @@ Printer:	GUI/PrinterWebView.cpp:158
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
+Column width
+Drag to widen or narrow the column; double-click for its usual width
+There is no room for it beside the 3D view in this window.
 How the sidebar shows the pages of the process, object and plate settings (Quality, Strength, Speed...).\nText tabs: tabs with names above the settings.\nIcons beside the sidebar: small icons that stick out of the sidebar into the 3D view, which leaves more room for the settings. Point at an icon to see its name.
 It answers so while a head is set to manual.
 Not understood in multiACE's answer, and left out: %s
@@ -105,7 +112,6 @@ Moved a little
 Only in A
 Only in B
 About this print
-Back to the sidebar
 Back to the sidebar [Esc]
 Browse ...
 Use automatic grouping
@@ -327,7 +333,6 @@ not yet: the app follows the system's dark or light
 not yet: the app has one window
 not yet: the app keeps no logs
 not yet: the firewall is not checked
-not yet: the sidebar's layout is not reset
 not yet: there are no releases to check for
 not yet: there are no tips
 not yet: there is no Home tab

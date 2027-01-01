@@ -9,10 +9,14 @@
 // reference draws its icons in the 3D view, out of the keys' reach).
 // The pages of a filament and of the printer keep their names.
 //
+// They stand beside the Process section: at the stage's left edge, or at
+// its right where the section is in the column there. With another column
+// between the sidebar and the stage the tabs with names are shown.
+//
 // Loaded before app.js, whose `$`, `t` and `showMenu` are used once the
 // page runs.
 
-/* global $, t, el, attempt, showMenu, I18n, Prefs, layPageTabs */
+/* global $, t, attempt, showMenu, I18n, Prefs, SideColumns, layPageTabs */
 
 const PageRail = (() => {
   // A page's icon, by its message id; one of none of them has the last.
@@ -34,6 +38,11 @@ const PageRail = (() => {
   // What keeps the place of the tabs in the sidebar.
   const place = document.createComment('process-tabs');
   let on = false;
+  // The stage's edge the Process section is at: 'left', 'right' or null.
+  function edge() {
+    const place = SideColumns.of('process');
+    return place !== 'side' ? place : SideColumns.shown.places.left.length ? null : 'left';
+  }
 
   // The tabs made anew are given their icons (settings.js `showSettingsPage`).
   function dress() {
@@ -46,13 +55,17 @@ const PageRail = (() => {
   }
 
   // Beside the top of the page's settings, and higher where the window is
-  // too low for all of them; the stage's own panels keep clear (--rail).
+  // too low for all of them; the stage's own panels keep clear (style.css,
+  // `--under-left`).
   function stand() {
     const stage = $('stage');
     const plater = $('plater').classList;
-    const shown = on && !plater.contains('side-off') && !plater.contains('presets-open') && !I18n.sectionFolded('process');
+    // A preset's pages take the place of the sidebar's sections, not of a column's.
+    const covered = plater.contains('presets-open') && SideColumns.of('process') === 'side';
+    const shown = on && !plater.contains('side-off') && !covered && !I18n.sectionFolded('process');
     tabs().classList.toggle('away', on && !shown);
-    stage.classList.toggle('railed', shown && !tabs().hidden);
+    tabs().classList.toggle('right', on && edge() === 'right');
+    for (const side of ['left', 'right']) plater.toggle(`rail-${side}`, shown && !tabs().hidden && edge() === side);
     if (!shown || tabs().hidden) return;
     const box = stage.getBoundingClientRect();
     const head = $('s-process').querySelector('.fold-pin').getBoundingClientRect();
@@ -61,7 +74,7 @@ const PageRail = (() => {
   }
 
   function refresh() {
-    const wanted = Prefs.get('settings_pages') === 'icons' && wide.matches;
+    const wanted = Prefs.get('settings_pages') === 'icons' && wide.matches && edge() !== null;
     if (wanted !== on) {
       on = wanted;
       const row = tabs();
@@ -88,19 +101,21 @@ const PageRail = (() => {
     const choose = (value) => () => attempt(() => Prefs.set('settings_pages', value));
     showMenu(x, y, [
       t('Settings pages'),
-      [t('Text tabs'), choose('tabs'), { checked: !on }],
-      [t('Icons beside the sidebar'), choose('icons'), { checked: on, disabled: !wide.matches }],
+      [t('Text tabs'), choose('tabs'), { checked: Prefs.get('settings_pages') !== 'icons' }],
+      [t('Icons beside the sidebar'), choose('icons'), { checked: Prefs.get('settings_pages') === 'icons', disabled: !wide.matches }],
     ]);
   }
 
   function init() {
     tabs().addEventListener('contextmenu', menu);
     Prefs.onChange(refresh);
+    SideColumns.onChange(refresh);
     wide.addEventListener('change', refresh);
     const moved = () => { if (on) stand(); };
-    $('side-scroll').addEventListener('scroll', moved, { passive: true });
+    // Whichever column scrolls.
+    $('plater').addEventListener('scroll', moved, { passive: true, capture: true });
     const sizes = new ResizeObserver(moved);
-    for (const node of [$('stage'), $('side-scroll'), tabs(), ...document.querySelectorAll('#side-scroll .fold, #s-process .fold-pin')]) sizes.observe(node);
+    for (const node of [$('stage'), $('side-scroll'), tabs(), ...document.querySelectorAll('.fold, #s-process .fold-pin')]) sizes.observe(node);
     const states = new MutationObserver(moved);
     for (const node of [$('plater'), $('s-process')]) states.observe(node, { attributes: true, attributeFilter: ['class'] });
     states.observe(tabs(), { attributes: true, attributeFilter: ['hidden'] });

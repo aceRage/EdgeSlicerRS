@@ -244,7 +244,26 @@ impl Session {
                 .get("at")
                 .and_then(Value::as_array)
                 .and_then(|at| Some((at.first()?.as_f64()?, at.get(1)?.as_f64()?)));
-            return Ok(Place::On { plate, near });
+            // `at` is a place in the scene: the plate it lies over, and where
+            // on that. Beside them all it is the place nearest on the plate
+            // shown.
+            let (Some((x, y)), Some(bed)) = (near, bed.as_ref()) else {
+                return Ok(Place::On { plate, near });
+            };
+            let count = model.plates().len();
+            let on = |index| {
+                let (left, front) = bed.origin(index, count);
+                (x - left, y - front)
+            };
+            let over = (0..count).find(|&index| {
+                let (x, y) = on(index);
+                (bed.min[0]..=bed.max[0]).contains(&x) && (bed.min[1]..=bed.max[1]).contains(&y)
+            });
+            let plate = over.unwrap_or(plate);
+            return Ok(Place::On {
+                plate,
+                near: Some(on(plate)),
+            });
         };
         let copy = whole(args, "copy")?;
         let met = match (args.get("origin"), args.get("direction")) {

@@ -8,16 +8,19 @@
    has it to give: 300 px in a narrow window, up to 380 px in a wide one.
    Under 761 px the page is one column (style.css), which this leaves be. */
 @media (min-width: 761px) {
-  #plater { grid-template-columns: clamp(300px, 24vw, 380px) minmax(0, 1fr); }
+  #plater { --side-track: clamp(300px, min(24vw, 100% - var(--stage-min) - var(--columns)), 380px); }
   /* A filament's or the printer's pages hold boxes of G-code: the
      sidebar is wider while they are open, the plate keeping the rest. */
-  #plater.presets-open { grid-template-columns: clamp(var(--side-panel-min), 30vw, 520px) minmax(0, 1fr); }
+  #plater.presets-open { --side-track: clamp(var(--side-panel-min), min(30vw, 100% - var(--stage-min) - var(--columns)), 520px); }
   /* A width dragged (app.js, kept by the session): the person's, never
      less than --side-min, and never leaving the stage less than
      --stage-min; with a filament's or the printer's pages open, at least
      --side-panel-min. */
-  #plater.side-sized { grid-template-columns: max(var(--side-min), min(var(--side-width), 100% - var(--stage-min))) minmax(0, 1fr); }
-  #plater.side-sized.presets-open { grid-template-columns: max(var(--side-min), min(max(var(--side-width), var(--side-panel-min)), 100% - var(--stage-min))) minmax(0, 1fr); }
+  #plater.side-sized { --side-track: max(var(--side-min), min(var(--side-width), 100% - var(--stage-min) - var(--columns))); }
+  #plater.side-sized.presets-open { --side-track: max(var(--side-min), min(max(var(--side-width), var(--side-panel-min)), 100% - var(--stage-min) - var(--columns))); }
+  /* Every section is in a column. */
+  #plater.side-empty { --side-track: 0px; }
+  #plater.side-empty > #side { display: none; }
 }
 
 /* ---- components ---- */
@@ -160,10 +163,11 @@ button#process-per-nozzle[aria-pressed="true"] { background: var(--accent-soft);
    the stage, joined to the sidebar's edge and round on the outer side; the
    words are kept for a screen reader, and shown beside the icon pointed at
    or given the keys; the number of settings changed is a badge. */
-#stage.railed { --rail: 36px; }
+#plater.rail-left { --rail-left: 36px; }
+#plater.rail-right { --rail-right: 36px; }
 .tabs.pages.rail {
   position: absolute;
-  left: 0;
+  left: -36px;
   z-index: var(--z-overlay);
   flex-flow: column nowrap;
   width: 36px;
@@ -173,6 +177,8 @@ button#process-per-nozzle[aria-pressed="true"] { background: var(--accent-soft);
   background: var(--surface-panel);
 }
 .tabs.pages.rail.away, .tabs.pages.rail[hidden] { display: none; }
+/* At the stage's right, where the Process section is in the column there. */
+.tabs.pages.rail.right { left: auto; right: -36px; padding: 3px 0 3px 3px; border-left: 1px solid var(--line-1); border-right: 0; border-radius: var(--radius-l) 0 0 var(--radius-l); }
 .tabs.pages.rail > [role="tab"] { position: relative; flex: none; width: 32px; height: 32px; padding: 0; border-left: 0; border-radius: 0 var(--radius-m) var(--radius-m) 0; font-size: 0; }
 .tabs.pages.rail > [role="tab"][aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .tabs.pages.rail > [role="tab"]:is(:hover, :focus-visible)::after {
@@ -191,6 +197,8 @@ button#process-per-nozzle[aria-pressed="true"] { background: var(--accent-soft);
   white-space: nowrap;
   pointer-events: none;
 }
+.tabs.pages.rail.right > [role="tab"] { border-left: 1px solid transparent; border-right: 0; border-radius: var(--radius-m) 0 0 var(--radius-m); }
+.tabs.pages.rail.right > [role="tab"]:is(:hover, :focus-visible)::after { left: auto; right: calc(100% + 8px); }
 .rail .process-count { position: absolute; top: 1px; right: 1px; min-width: 13px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: var(--on-accent); font: 700 9px/13px var(--font-mono); text-align: center; }
 .rail [aria-selected="true"] .process-count { background: var(--on-accent); color: var(--accent); }
 .process-count { color: var(--accent); font: 600 var(--size-caps) var(--font-mono); }
@@ -566,6 +574,7 @@ dialog.object-table { width: min(1080px, calc(100vw - 32px)); max-height: calc(1
 
 /* The sidebar put away (Shift+Tab, app.js `showSide`), and what brings it
    back, at the stage's left edge. */
-#plater.side-off, #plater.side-off.side-sized, #plater.side-off.presets-open, #plater.side-off.side-sized.presets-open { grid-template-columns: minmax(0, 1fr); }
-#plater.side-off > #side { display: none; }
+#plater.side-off { --over-left: 0px !important; --over-right: 0px !important; }
+#plater.side-off.side-off.side-off { --side-track: 0px; }
+#plater.side-off > :is(#side, .side-column) { display: none; }
 #side-back { position: absolute; left: 0; top: calc(50% - 22px); z-index: var(--z-overlay); width: 18px; height: 44px; padding: 0; border: 1px solid var(--line-2); border-left: 0; border-radius: 0 var(--radius-m) var(--radius-m) 0; background: var(--surface-float); }

@@ -1133,7 +1133,7 @@
     // was opened, the tool then open on it.
     addText(kind, copy, x, y) {
       if (!GL.texter || this.busy) return;
-      const rect = this.host.stageNode.getBoundingClientRect();
+      const rect = this.stage.canvas.getBoundingClientRect();
       if (GL.texter.active()) GL.texter.close();
       if (this.tool !== 'text') {
         this.setTool(null);
@@ -1147,7 +1147,7 @@
     // (GUI_Factories.cpp `append_menu_item_add_svg` and its fellows): what
     // is asked for is added where the menu was opened.
     drawings(kind, copy, x = null, y = null) {
-      const rect = this.host.stageNode.getBoundingClientRect();
+      const rect = this.stage.canvas.getBoundingClientRect();
       const at = x === null ? null : [x - rect.left, y - rect.top];
       return [
         [t('SVG'), () => GL.svger.add(kind, copy, at)],
@@ -1434,11 +1434,11 @@
     },
 
     // The menu of a plate (GUI_Factories.cpp `create_plate_menu`): see
-    // plates.js.
-    plateMenu(x, y, plate) {
+    // plates.js. `over`: opened on the 3D view, not on a list.
+    plateMenu(x, y, plate, over = false) {
       if (!GL.plateTools) return;
-      if (plate === null) GL.plateTools.defaultMenu(x, y);
-      else GL.plateTools.menu(x, y, plate);
+      if (plate === null) GL.plateTools.defaultMenu(x, y, over);
+      else GL.plateTools.menu(x, y, plate, over);
     },
 
     key(event) {
@@ -1561,7 +1561,7 @@
     renameChosen() {
       const data = this.data();
       if (!data || !GL.objects) return false;
-      if (!document.getElementById('side').offsetParent) window.showSide(true);
+      if (!document.getElementById('s-objects').offsetParent) window.showSide(true);
       if (this.partMode()) {
         const items = this.partItems();
         if (items.length !== 1) return false;

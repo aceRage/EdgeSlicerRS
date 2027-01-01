@@ -864,16 +864,21 @@ for (const row of document.querySelectorAll('.tabs.pages')) {
 // the room to let it (--room, the scroll's height).
 for (const pin of document.querySelectorAll('.fold-pin')) {
   const holder = pin.parentElement;
-  const scroller = pin.closest('#side-scroll, #preset-scroll');
+  // The Process section's is the sidebar's or a column's (side-columns.js).
+  const scrolls = '#side-scroll, .side-column > .sections, #preset-scroll';
+  const around = () => pin.closest(scrolls);
   new ResizeObserver(() => holder.style.setProperty('--pinned', `${pin.offsetHeight}px`)).observe(pin);
-  if (!scroller) continue;
-  new ResizeObserver(() => holder.style.setProperty('--room', `${scroller.clientHeight}px`)).observe(scroller);
+  if (!around()) continue;
+  const rooms = new ResizeObserver(() => holder.style.setProperty('--room', `${around().clientHeight}px`));
+  for (const scroller of document.querySelectorAll(scrolls)) rooms.observe(scroller);
+  SideColumns.onChange(() => holder.style.setProperty('--room', `${around().clientHeight}px`));
   const search = pin.querySelector('input[type="search"]');
   if (search) {
     search.addEventListener('input', () => requestAnimationFrame(() => {
       // The head is lower by the tabs the list hides: the room under it is
       // taken now, not when the resize is next seen.
       holder.style.setProperty('--pinned', `${pin.offsetHeight}px`);
+      const scroller = around();
       const below = pin.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
       if (search.value.trim() && below > 1) scroller.scrollTop += below;
     }));
@@ -882,6 +887,7 @@ for (const pin of document.querySelectorAll('.fold-pin')) {
   if (!tabs) continue;
   const toPageTop = () => requestAnimationFrame(() => {
     const body = pin.nextElementSibling;
+    const scroller = around();
     if (!body || scroller.scrollHeight <= scroller.clientHeight) return;
     const stuck = pin.getBoundingClientRect().top <= scroller.getBoundingClientRect().top + 1;
     if (!stuck) return;
@@ -2042,7 +2048,7 @@ for (const end of ['pointerup', 'pointercancel']) {
 // it was first shown. The limits are the session's (src/api/layout.rs):
 // never narrower than `sidebar_min`, never wider than `sidebar_max`, and
 // never leaving the stage less than `stage_min`.
-const sideWidth = { width: null, min: 300, max: 640, stage: 420, drag: null };
+const sideWidth = { width: null, min: 300, max: 640, stage: 420 };
 {
   const kept = I18n.layout;
   if (kept) {
@@ -2068,27 +2074,17 @@ try { if (sessionStorage.getItem(SIDE_KEY)) showSide(false); } catch { /* shown 
 
 // The least and the most the sidebar can be now, in this window.
 function sideLimits() {
-  const room = $('plater').clientWidth - sideWidth.stage;
+  const { left, right } = SideColumns.shown.widths;
+  const room = $('plater').clientWidth - sideWidth.stage - left - right;
   return [sideWidth.min, Math.max(sideWidth.min, Math.min(sideWidth.max, room))];
 }
 
-// Puts a width on the page (null: the usual one), and says it on the grip.
+// Puts a width on the page (null: the usual one).
 function showSideWidth(width) {
   const plater = $('plater');
   plater.classList.toggle('side-sized', width !== null);
   if (width !== null) plater.style.setProperty('--side-width', `${width}px`);
   else plater.style.removeProperty('--side-width');
-  saySideWidth();
-}
-
-function saySideWidth() {
-  const grip = $('side-grip');
-  const [least, most] = sideLimits();
-  const now = Math.round($('side').getBoundingClientRect().width);
-  grip.setAttribute('aria-valuemin', String(least));
-  grip.setAttribute('aria-valuemax', String(most));
-  grip.setAttribute('aria-valuenow', String(Math.max(least, Math.min(most, now))));
-  grip.setAttribute('aria-valuetext', `${now} px`);
 }
 
 // A width to keep: within the limits as they are now, said to the session.
@@ -2100,36 +2096,44 @@ function keepSideWidth(width) {
   return attempt(() => call('layout_set', { sidebar_width: kept }));
 }
 
-{
-  const grip = $('side-grip');
-  const at = () => Math.round($('side').getBoundingClientRect().width);
+// An edge that is dragged, or stepped with the keys, to widen or narrow
+// what it is the edge of: `at` its width now, `limits` the least and the
+// most it can have, `show` to put a width on the page while it is dragged,
+// `keep` to keep one (null: the usual one), `from` 1 where dragging to the
+// right widens it and -1 where it narrows it.
+function widthGrip(grip, { at, limits, show, keep, from }) {
+  let drag = null;
+  const within = (width) => {
+    const [least, most] = limits();
+    return Math.round(Math.max(least, Math.min(most, width)));
+  };
   grip.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     // Without this a drag that leaves the grip selects the page's text
     // (gl/controls.js has the same for the sliders).
     event.preventDefault();
     grip.setPointerCapture(event.pointerId);
-    sideWidth.drag = { from: event.clientX, width: at() };
+    drag = { from: event.clientX, width: at(), to: null };
     document.body.classList.add('side-dragging');
   });
   grip.addEventListener('pointermove', (event) => {
-    const drag = sideWidth.drag;
     if (!drag) return;
-    const [least, most] = sideLimits();
-    showSideWidth(Math.round(Math.max(least, Math.min(most, drag.width + event.clientX - drag.from))));
+    drag.to = within(drag.width + from * (event.clientX - drag.from));
+    show(drag.to);
   });
   const end = () => {
-    if (!sideWidth.drag) return;
-    sideWidth.drag = null;
+    if (!drag) return;
+    const { to } = drag;
+    drag = null;
     document.body.classList.remove('side-dragging');
     // What was dragged to is what the page shows; that is what is kept.
-    if ($('plater').classList.contains('side-sized')) keepSideWidth(at());
+    if (to !== null) keep(to);
   };
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) grip.addEventListener(name, end);
-  grip.addEventListener('dblclick', () => keepSideWidth(null));
+  grip.addEventListener('dblclick', () => keep(null));
   grip.addEventListener('keydown', (event) => {
-    const [least, most] = sideLimits();
-    const step = event.shiftKey ? 64 : 16;
+    const [least, most] = limits();
+    const step = from * (event.shiftKey ? 64 : 16);
     let to;
     if (event.key === 'ArrowLeft') to = at() - step;
     else if (event.key === 'ArrowRight') to = at() + step;
@@ -2138,13 +2142,29 @@ function keepSideWidth(width) {
     else if (event.key === 'Enter') to = null;
     else return;
     event.preventDefault();
-    keepSideWidth(to);
+    keep(to === null ? null : within(to));
   });
   // The limits move with the window; what the grip says follows.
-  new ResizeObserver(saySideWidth).observe($('plater'));
-  new ResizeObserver(saySideWidth).observe($('side'));
-  saySideWidth();
+  const say = () => {
+    const [least, most] = limits();
+    const now = Math.round(at());
+    grip.setAttribute('aria-valuemin', String(least));
+    grip.setAttribute('aria-valuemax', String(most));
+    grip.setAttribute('aria-valuenow', String(Math.max(least, Math.min(most, now))));
+    grip.setAttribute('aria-valuetext', `${now} px`);
+  };
+  const sizes = new ResizeObserver(say);
+  sizes.observe($('plater'));
+  sizes.observe(grip.parentElement);
+  say();
 }
+widthGrip($('side-grip'), {
+  at: () => Math.round($('side').getBoundingClientRect().width),
+  limits: sideLimits,
+  show: showSideWidth,
+  keep: keepSideWidth,
+  from: 1,
+});
 
 // ---- the stage: what Prepare and Preview show ----
 
@@ -3276,6 +3296,7 @@ async function reopenProjects() {
 (async () => {
   showStripShape();
   initPrinters();
+  SideColumns.init();
   PageRail.init();
   try {
     await loadLibrary(await call('library'));

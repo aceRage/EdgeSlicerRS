@@ -193,7 +193,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 
 #ears-panel .paint-foot { flex-wrap: wrap; }
 #ears-panel .paint-foot button { white-space: nowrap; }
-.ears-box { padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
+.ears-box { position: absolute; z-index: var(--z-raised); padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
 
 /* ---- "Measure" and "Assemble" (measure.js), "Edit" (shaping.js),
    "Sculpt" (sculpting.js) ---- */
@@ -214,7 +214,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 #measure-panel h4, #shape-panel h4 { margin: 0; font-size: var(--size-label); }
 #measure-panel .paint-foot { flex-wrap: wrap; justify-content: flex-start; }
 #measure-panel .paint-foot button { white-space: nowrap; }
-.measure-label { transform: translate(-50%, -150%); padding: 1px 6px; font: var(--size-small) var(--font-mono); white-space: nowrap; pointer-events: none; }
+.measure-label { position: absolute; z-index: var(--z-raised); transform: translate(-50%, -150%); padding: 1px 6px; font: var(--size-small) var(--font-mono); white-space: nowrap; pointer-events: none; }
 .edit-check.dim { opacity: .5; }
 .measure-copied { position: fixed; left: -999px; }
 
@@ -254,7 +254,7 @@ dialog label.fill-row { display: flex; flex-direction: row; align-items: center;
    the reference's icons do: plates.js gives the matrix as the scene is
    drawn, and `--plate-tool` for about the size they are seen at. Of the
    scene, so a tool's panel lies over them, and cut off where it ends. */
-.plate-tools-view { position: absolute; inset: 0; z-index: calc(var(--z-overlay) - 1); overflow: clip; pointer-events: none; }
+.plate-tools-view { position: absolute; inset: var(--view-inset); z-index: calc(var(--z-overlay) - 1); overflow: clip; pointer-events: none; }
 .toolbar.plate-tools { position: absolute; top: 0; left: 0; gap: calc(var(--plate-tool) * 0.12); padding: 0; transform-origin: 0 0; border: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; pointer-events: auto; }
 .toolbar.plate-tools[hidden] { display: none; }
 .toolbar.plate-tools button.icon.tool { width: var(--plate-tool); height: var(--plate-tool); border-radius: calc(var(--plate-tool) * 0.2); background: var(--surface-overlay); }
@@ -337,6 +337,10 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
    tools made it longer), it takes two, and the panel stands under both. */
 @container stage (max-width: 760px) {
   .edit-panel { top: calc(var(--stage-inset) + 2 * (var(--control-m) + 8px) + var(--space-2)); }
+}
+/* With a column at either side it has all of the stage's width. */
+@container stage (max-width: 520px) {
+  .edit-panel { max-width: calc(100% - 2 * var(--stage-inset)); }
 }
 
 /* The options beside the Arrange button (`#arrange-panel`, scene-edit.js):

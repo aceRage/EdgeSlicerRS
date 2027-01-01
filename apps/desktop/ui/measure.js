@@ -619,7 +619,7 @@
       if (!at.every(Number.isFinite) || at[0] < 0 || at[1] < 0 || at[0] > width || at[1] > height) return;
       this.label.hidden = false;
       if (this.label.textContent !== words) this.label.textContent = words;
-      Object.assign(this.label.style, { left: `${at[0]}px`, top: `${at[1]}px` });
+      Object.assign(this.label.style, { left: `${this.stage.canvas.offsetLeft + at[0]}px`, top: `${at[1]}px` });
     },
   };
 

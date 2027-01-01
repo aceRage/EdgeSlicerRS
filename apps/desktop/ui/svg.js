@@ -121,7 +121,7 @@
 
     // The copy and the part at a place of the page, and the pixel there.
     under(x, y) {
-      const rect = this.host.stageNode.getBoundingClientRect();
+      const rect = this.stage.canvas.getBoundingClientRect();
       const at = [x - rect.left, y - rect.top];
       const data = this.editor.data();
       const frame = this.stage.matrices();

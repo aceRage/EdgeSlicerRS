@@ -229,7 +229,7 @@
       if (grab.box) {
         const [left, top] = [Math.min(x, grab.box[0]), Math.min(y, grab.box[1])];
         const [width, height] = [Math.abs(x - grab.box[0]), Math.abs(y - grab.box[1])];
-        Object.assign(this.box.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+        Object.assign(this.box.style, { left: `${this.stage.canvas.offsetLeft + left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
         this.box.hidden = false;
         grab.area = [left, top, left + width, top + height];
       } else if (grab.move !== undefined) {

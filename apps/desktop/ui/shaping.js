@@ -415,7 +415,7 @@
       const words = `${tidy(Prefs.fromMm(by))} ${Prefs.lengthUnit()}`;
       if (this.label.textContent !== words) this.label.textContent = words;
       const at = this.edit.toView(frame, arrow.to);
-      Object.assign(this.label.style, { left: `${at[0]}px`, top: `${at[1]}px` });
+      Object.assign(this.label.style, { left: `${this.stage.canvas.offsetLeft + at[0]}px`, top: `${at[1]}px` });
     },
   };
 

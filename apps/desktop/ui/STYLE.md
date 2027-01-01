@@ -123,7 +123,7 @@ primary: make it plain.
 | `--bar-height` | 40 px | The tab bar, and the strip's head beside it, whose hairlines meet |
 | `--menubar-height` | 28 px | The menu bar, in a browser only, over both |
 | `--side-min`, `--side-panel-min`, `--stage-min` | 300, 340, 420 px | The sidebar dragged narrowest; the sidebar while a filament's or the printer's pages are open; the stage left beside a sidebar dragged wide (the session's `SIDEBAR_MIN`, `STAGE_MIN`, `src/api/layout.rs`) |
-| `--grip` | 8 px | What is dragged at an edge: the sidebar's |
+| `--grip` | 8 px | What is dragged at an edge: the sidebar's, a column's |
 | `--font-ui` | The system's | Everything |
 | `--font-mono` | The system's fixed-width | A value that is a number: a field's number, a size in a table, a nozzle, a path |
 | `--size-caps` | 10.5 px | Group labels, in capitals, spaced `--caps-spacing` |
@@ -492,13 +492,36 @@ long one last, where it can have the whole height when scrolled to.
 "Settings pages" (Preferences, or a right click on a tab or an icon) has
 the process's pages as text tabs or as icons beside the sidebar
 (`page-rail.js`). The icons are the same `#process-tabs`, moved into the
-stage as one column at its left edge (`.tabs.pages.rail`): the same roles,
+stage's margin as one column beside the Process section, at the left edge or,
+with the section in the column there, at the right (`.tabs.pages.rail`): the same roles,
 names and keys (Up and Down too), the name shown beside the icon pointed at
 or focused, the number of settings changed as a badge. They stand at the
 top of the page's settings and move up in a low window; they are put away
 while the sidebar or the Process section is folded or a preset's panel is
-open. What stands at the stage's left keeps clear by `--rail`: anything new
-there adds it to its `left`. In the one-column layout there are only tabs.
+open. In the one-column layout, and with another column between the sidebar
+and the stage, there are only tabs.
+
+### Sections beside the view
+
+Each section of the sidebar can stand in a column at the left or the right
+of the view instead (`side-columns.js`; `#column-left`, `#column-right`,
+`.side-column`): from its title's menu (right click, Shift+F10) or View >
+"Sidebar sections". A column with the Process section is a track of the page
+beside the stage; one without (`.compact`) is only as high as its sections
+and lies over the edge of the 3D view. A rule for the sidebar's sections is
+written for `:is(#side-scroll, .sections)`.
+
+The stage (`#stage`) is what is left free: its margins leave out the low
+columns and the pages' icons (`--under-left`, `--under-right` on `#plater`),
+and only the canvases and the layers drawn to them (`.gl-labels`,
+`.gl-masses`, `.plate-tools-view`) go on under those, by
+`inset: var(--view-inset)`. So what stands on the
+stage needs nothing of its own to keep clear. A place in the view is counted
+from the canvas: what is put on the stage at one adds `canvas.offsetLeft`.
+
+A column is as wide as the sidebar can be, and the stage keeps `--stage-min`
+beside all of them: where there is no room for a column, its sections are
+shown in the sidebar until there is, and what is kept stays as it was.
 
 ### What opens in place
 
