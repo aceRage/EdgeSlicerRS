@@ -284,6 +284,7 @@ const FOLLOWED: &str = "\
     slowdown_end_acc enable_overhang_speed slowdown_for_curled_perimeters \
     overhang_shadow_inner_wall overhang_shadow_speed_ratio overhang_shadow_distance \
     overhang_1_4_speed overhang_2_4_speed overhang_3_4_speed overhang_4_4_speed \
+    overhang_totally_speed \
     bridge_speed internal_bridge_speed wave_bridge_speed layer_time_speed_smoothing \
     layer_time_speed_max_variation layer_time_speed_max_speedup \
     layer_time_speed_max_slowdown layer_time_speed_max_time_increase \
