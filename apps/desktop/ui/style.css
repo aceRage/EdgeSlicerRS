@@ -1087,6 +1087,14 @@ dialog .row button { min-width: 84px; }
 #column-left.compact { justify-self: start; border-bottom-right-radius: var(--radius-l); }
 #column-right.compact { justify-self: end; border-bottom-left-radius: var(--radius-l); }
 
+/* A section dragged by its title (side-columns.js): where it lands, the
+   column as it will be or a bar between two sections. */
+#section-drop { position: fixed; z-index: var(--z-menu); border: 2px solid var(--accent); border-radius: var(--radius-m); background: var(--accent-soft); pointer-events: none; }
+#section-drop.bar { border: 0; border-radius: 2px; background: var(--accent); }
+#section-drop[hidden] { display: none; }
+body.section-dragging, body.section-dragging * { cursor: grabbing !important; }
+body.section-dragging { user-select: none; -webkit-user-select: none; }
+
 /* The sidebar: one scroll for its sections, in which each section's title
    bar stays in sight while its section is, and the Process section's head
    (title, preset, search, the pages' tabs) while its options scroll under
