@@ -100,6 +100,7 @@ mod plate_tower;
 mod plate_warnings;
 mod presets;
 mod preview;
+mod prime_into_model;
 mod priming;
 mod print_mode;
 mod printable;

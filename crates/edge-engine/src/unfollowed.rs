@@ -70,12 +70,6 @@ const SILENT: &[Silent] = &[
     // before may still ask for it.
     silent("min_layer_time_pause", Is("0")),
     // Flushing.
-    // PrimeIntoModel.cpp: with the prime tower off, each tool primes in the
-    // infill of its layer.
-    Silent {
-        with: Some(("flush_into_infill", Is("0"))),
-        ..silent("toolchange_prime_in_model", Is("0"))
-    },
     // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
     // of settings.
     silent("extruder_rack_nozzle_diameter", Blank),

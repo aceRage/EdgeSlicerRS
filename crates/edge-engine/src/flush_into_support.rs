@@ -192,6 +192,20 @@ pub(crate) fn flush(
     (taken, left)
 }
 
+/// Whether a layer is an object's own, over the raft of its `group`.
+pub(crate) fn over_raft(
+    rafts: &[OverRaft],
+    heights: &crate::layer_heights::LayerHeights,
+    layer: usize,
+    group: usize,
+) -> bool {
+    let top = heights.top_of(layer);
+    (rafts.iter().filter(|raft| raft.group == group)).all(|raft| {
+        let at = raft.tops.partition_point(|own| *own < top - 1e-4);
+        (raft.tops.get(at)).is_some_and(|own| crate::shared_pass::same_top(*own, top))
+    })
+}
+
 /// What the filament changes flush into supports.
 pub(crate) struct Flushes {
     /// By pass (its lowest layer) and object, what its supports take.
@@ -204,6 +218,16 @@ pub(crate) struct Flushes {
 }
 
 impl Flushes {
+    /// What tools are primed in without a tower (`crate::prime_into_model`):
+    /// `taken` by layer and object, `whose` the object of each support line.
+    pub(crate) fn primed(taken: Vec<Vec<Taken>>, whose: Vec<Vec<usize>>) -> Self {
+        Self {
+            taken,
+            whose,
+            left: Vec::new(),
+        }
+    }
+
     /// What the supports of the object `line` of `layer` is of take.
     pub(crate) fn taken(&self, pass: usize, layer: usize, line: usize) -> Taken {
         (self.taken.get(pass))
@@ -329,14 +353,6 @@ pub(crate) fn plan(
             .iter()
             .any(|all| all.get(filament).copied().unwrap_or(false))
     };
-    // Whether a layer is an object's own, over the raft of its group.
-    let over_raft = |layer: usize, group: usize| -> bool {
-        let top = heights.top_of(layer);
-        (rafts.iter().filter(|raft| raft.group == group)).all(|raft| {
-            let at = raft.tops.partition_point(|own| *own < top - 1e-4);
-            (raft.tops.get(at)).is_some_and(|own| crate::shared_pass::same_top(*own, top))
-        })
-    };
     // What each nozzle holds, on a printer of two.
     let mut held: BTreeMap<usize, usize> = BTreeMap::new();
     if let Some(map) = nozzles {
@@ -384,7 +400,7 @@ pub(crate) fn plan(
                     .collect();
                 for (line, path) in supports.get(layer).into_iter().flatten().enumerate() {
                     if support_filament[layer][line] != 0
-                        || !over_raft(layer, group_at(layer, line))
+                        || !over_raft(rafts, heights, layer, group_at(layer, line))
                     {
                         continue;
                     }
@@ -449,7 +465,7 @@ pub(crate) fn plan(
         .map(|(layer, lines)| {
             (lines.into_iter().enumerate())
                 .map(
-                    |(line, copy)| match over_raft(layer, group_at(layer, line)) {
+                    |(line, copy)| match over_raft(rafts, heights, layer, group_at(layer, line)) {
                         true => alike[copy],
                         false => usize::MAX,
                     },

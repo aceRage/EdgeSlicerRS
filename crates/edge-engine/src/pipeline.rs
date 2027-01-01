@@ -20,6 +20,7 @@ use edge_tower::{Tower, TowerSettings};
 use rayon::prelude::*;
 
 use crate::features::Features;
+use crate::prime_into_model::State as PrimeState;
 use crate::regions::Whose;
 use crate::warnings::Warning;
 use crate::{Failure, Job, Stage, Watcher};
@@ -5842,9 +5843,16 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         // The ground of the solid band behind light walls, on a plate whose
         // changes purge into the sparse fill (`crate::light_walls`).
         let light_depths: Vec<f64> = {
+            let tower = crate::layering::has_tower(plate_settings)?;
             let protects = sequence.is_none()
-                && crate::layering::has_tower(plate_settings)?
-                && crate::light_walls::flushes(plate_settings, plate, on_plate.used.len())?;
+                && match tower {
+                    true => {
+                        crate::light_walls::flushes(plate_settings, plate, on_plate.used.len())?
+                    }
+                    // Without one a tool changer may prime in the fill.
+                    false => PrimeState::of(plate_settings, &own, &on_plate.used, false)?
+                        .is_some_and(|state| state.active()),
+                };
             let colours = crate::light_walls::Colours::of(plate_settings, &mixed);
             (keys.iter().zip(&stages))
                 .map(|(key, stage)| {
@@ -7530,9 +7538,14 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             .and_then(|own| own.get(filament))
             .is_some_and(|own| own.trim() == "1")
     };
-    let mut pieces = match sequence.is_none() && crate::layering::has_tower(&settings)? {
-        false => None,
-        true => crate::flush_into_objects::Pieces::gather(
+    let with_tower = crate::layering::has_tower(&settings)?;
+    let mut prime_state = PrimeState::of(&settings, &own, &used, with_tower)?;
+    if let Some(why) = prime_state.and_then(|state| state.refused()) {
+        warnings.push((0, Warning::NotPrimed(why)));
+    }
+    prime_state = prime_state.filter(|state| state.active() && sequence.is_none());
+    let gather = |fill_only: bool| {
+        crate::flush_into_objects::Pieces::gather(
             &settings,
             &own,
             &regions,
@@ -7550,7 +7563,17 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 (rises.get(&slot).and_then(|own| own.get(layer))).is_some_and(Option::is_some)
             },
             &mixes,
-        )?,
+            fill_only,
+        )
+    };
+    let mut pieces = match sequence.is_none() && with_tower {
+        false => None,
+        true => gather(false)?,
+    };
+    // What the tools of a tool changer are primed in without one.
+    let mut primes = match prime_state {
+        Some(_) => gather(true)?,
+        None => None,
     };
     // The filaments `all` in the order the first layer takes them by their
     // pieces there, below.
@@ -9288,7 +9311,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
             .map(|(_, tool)| tools[*tool] - 1)
             .collect()
     };
-    let flushes = crate::flush_into_support::plan(
+    let mut flushes = crate::flush_into_support::plan(
         &settings,
         &tower_settings,
         nozzles.as_ref(),
@@ -9315,15 +9338,143 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         pieces.as_mut(),
         &on_top,
     )?;
-    support_tools.settle(
-        &supports,
-        &|layer| {
-            (on_top(passes.anchor(layer)).into_iter())
-                .map(|filament| filament + 1)
-                .collect()
-        },
-        &|layer, line| flushes.taken(passes.anchor(layer), layer, line),
-    );
+    let support_order = |layer: usize| -> Vec<usize> {
+        (on_top(passes.anchor(layer)).into_iter())
+            .map(|filament| filament + 1)
+            .collect()
+    };
+    if let (Some(state), Some(primes)) = (&prime_state, &mut primes) {
+        support_tools.settle(&supports, &support_order, &|_, _| Default::default());
+        let alike = crate::flush_into_support::print_objects(&objects, &instance_labels);
+        let whose: Vec<Vec<usize>> = (supports.iter().enumerate())
+            .map(|(layer, lines)| {
+                let owners = support_owner.get(layer);
+                (0..lines.len())
+                    .map(|line| owners.and_then(|own| own.get(line)).copied().unwrap_or(0))
+                    .collect()
+            })
+            .collect();
+        let object_of = |copy: usize| alike.get(copy).copied().unwrap_or(0);
+        let bodies =
+            crate::prime_into_model::bodies(&settings, &own, &alike, &supports, &|layer, line| {
+                let group = (support_group.get(layer).and_then(|own| own.get(line))).copied();
+                let lean = (support_leans.get(layer).and_then(|own| own.get(line)))
+                    .is_some_and(Option::is_some);
+                let woven = (support_woven.get(layer).and_then(|own| own.get(line)))
+                    .is_some_and(|woven| *woven);
+                let may = support_filament[layer][line] == 0
+                    && !lean
+                    && !woven
+                    && crate::flush_into_support::over_raft(
+                        &rafts,
+                        &heights,
+                        layer,
+                        group.unwrap_or(0),
+                    );
+                (whose[layer][line], support_tools.laid_in(layer, line), may)
+            })?;
+        let props: Vec<Vec<(usize, usize)>> = (whose.iter().enumerate())
+            .map(|(layer, own)| {
+                let all: BTreeSet<(usize, usize)> = (own.iter().enumerate())
+                    .map(|(line, copy)| (*copy, support_tools.laid_in(layer, line)))
+                    .filter(|(_, filament)| *filament > 0)
+                    .map(|(copy, filament)| (copy, filament - 1))
+                    .collect();
+                all.into_iter().collect()
+            })
+            .collect();
+        // The copies as they print, in the project's order where asked.
+        let visits: Vec<usize> = match settings.text("print_order") {
+            Some("as_obj_list") => copies_at.clone(),
+            _ => {
+                let points: Vec<[f64; 2]> = (copies_at.iter())
+                    .map(|at| {
+                        (object_middles.get(*at)).map_or([0.0; 2], |own| own.map(|c| c as f64))
+                    })
+                    .collect();
+                (edge_extrusion::chain_points(&points, None).into_iter())
+                    .map(|at| copies_at[at])
+                    .collect()
+            }
+        };
+        let visits = match visits.is_empty() {
+            true => (0..objects.len().max(1)).collect(),
+            false => visits,
+        };
+        let own_heat: Vec<bool> = (0..alike.len().max(1))
+            .map(|copy| {
+                let theirs = own.iter().find(|own| own.object == copy);
+                theirs
+                    .and_then(|own| {
+                        (own.settings.iter()).find(|(key, _)| key == "obj_nozzle_temperature_delta")
+                    })
+                    .and_then(|(_, value)| value.trim().parse::<f64>().ok())
+                    .is_some_and(|delta| delta != 0.0)
+            })
+            .collect();
+        let mut of_region = BTreeMap::new();
+        for key in primes.orders.keys() {
+            let set = regions
+                .own(*key)
+                .map_or(&settings, |region| &*region.settings);
+            let shells = ["top_shell_layers", "bottom_shell_layers"]
+                .iter()
+                .map(|key| Ok(set.integer(key)?.unwrap_or(1) > 0))
+                .collect::<Result<Vec<bool>, Failure>>()?;
+            of_region.insert(
+                *key,
+                (
+                    regions.features(*key).outer_wall().saturating_sub(1),
+                    set.float("print_flow_ratio")?.unwrap_or(1.0),
+                    shells.iter().all(|some| *some),
+                ),
+            );
+        }
+        let primed = crate::prime_into_model::plan(
+            state,
+            &crate::prime_into_model::Plate {
+                settings: &settings,
+                used: &used,
+                walls_by: &walls_by,
+                fills_by: &fills_by,
+                outlines: &|layer| &layers[layer].regions,
+                region: &|key| of_region[&key],
+                // Thinner layers, and layers of several heights in one pass,
+                // change tools on their own.
+                order: &|layer| {
+                    let apart = passes.members(passes.anchor(layer)).len() > 1
+                        || (rises
+                            .values()
+                            .any(|own| own.get(layer).is_some_and(Option::is_some)));
+                    if apart { Vec::new() } else { on_top(layer) }
+                },
+                mixes: &|layer| mixes.values().any(|own| layer < own.len()),
+                bodies: &bodies,
+                props: &props,
+                visits: &visits,
+                alike: &alike,
+                own_heat: &own_heat,
+            },
+            primes,
+        )?;
+        if primed.missed > 0 {
+            warnings.push((
+                0,
+                Warning::ShortPrimes {
+                    changes: primed.changes,
+                    missed: primed.missed,
+                    excluded: primed.excluded,
+                },
+            ));
+        }
+        let whose = (whose.into_iter())
+            .map(|own| own.into_iter().map(object_of).collect())
+            .collect();
+        flushes = crate::flush_into_support::Flushes::primed(primed.taken, whose);
+    }
+    support_tools.settle(&supports, &support_order, &|layer, line| {
+        flushes.taken(passes.anchor(layer), layer, line)
+    });
     // On Bambu's tower a filament changed to for a thinner layer is not
     // primed: the printer's change G-code flushes it (GCode.cpp
     // `emit_local_z_unplanned_toolchange`), and the layer's visit to the tower
@@ -9725,7 +9876,7 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
     // is left without its filament after the rest of the layer's last.
     // Which of them a slot is.
     let mut goes: Vec<std::cmp::Ordering> = vec![std::cmp::Ordering::Equal; used.len()];
-    let moved = (pieces.as_ref()).map_or_else(Vec::new, |pieces| {
+    let moved = (pieces.as_ref().or(primes.as_ref())).map_or_else(Vec::new, |pieces| {
         pieces.moved(&|layer| on_top(passes.anchor(layer)))
     });
     if !moved.is_empty() {
