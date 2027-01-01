@@ -1,5 +1,6 @@
 //! Reads STEP files (ISO 10303-21 with the exact shapes of AP203, AP214 and
-//! AP242, and AP242's ready triangles) and makes meshes of their solids.
+//! AP242, and AP242's ready triangles) and makes meshes of their solids, and
+//! writes meshes as the solids of flat faces they are ([`write`]).
 //!
 //! The C++ slicer has Open CASCADE do this (`src/libslic3r/Format/STEP.cpp`);
 //! nothing of that library is here. What is the same is what comes out: one
@@ -23,6 +24,7 @@ mod solid;
 mod spline;
 mod surface;
 mod tree;
+mod write;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +37,8 @@ use crate::math::Placement;
 use crate::shape::{Kind, Reader, Units};
 use crate::solid::Solid;
 use crate::tree::Body;
+
+pub use crate::write::{Object, Shape, WriteError, Written, write};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StepError {
