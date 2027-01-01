@@ -1,8 +1,8 @@
 //! A prime tower to each copy that changes filament, printed object by
 //! object (`prime_tower_per_object`): where each stands, how large it comes
 //! out and what is said where one has no room are held to what the reference
-//! makes of the same plates (EdgeSlicer at cff428bd5b and 6ebfe26d14, whose
-//! figures are given here).
+//! makes of the same plates (EdgeSlicer at cff428bd5b and 6ebfe26d14, and for
+//! the Snapmaker U1 at 4609f57f92, whose figures are given here).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -371,8 +371,8 @@ fn whole(tall: f64, at: [f64; 2], filament: usize) -> Object {
     }
 }
 
-const LEFT: [f64; 4] = [15.86, 24.43, 54.79, 63.46];
-const RIGHT: [f64; 4] = [183.0, 174.43, 221.92, 213.46];
+const LEFT: [f64; 4] = [17.57, 30.23, 56.50, 69.26];
+const RIGHT: [f64; 4] = [183.0, 170.23, 221.92, 209.26];
 
 /// Beside the object, away from the others, as large as its own changes
 /// need.
@@ -395,8 +395,8 @@ fn each_object_that_changes_filament_has_a_tower_beside_it() {
             &U1,
             6.45,
             [
-                u1([5.86, 39.43, 44.79, 78.46]),
-                Some(([173.0, 37.81, 218.76, 83.97], 1747.16)),
+                u1([7.57, 40.23, 46.50, 79.26]),
+                Some(([173.0, 36.81, 218.76, 82.97], 1747.16)),
                 None,
             ],
         ),
@@ -695,12 +695,12 @@ fn arranging_leaves_room_for_the_towers() {
             plain,
             [
                 (
-                    [103.143, 69.393, 122.723, 88.973],
-                    Some([92.362, 25.045, 131.287, 64.072]),
+                    [69.748, 104.446, 89.328, 124.026],
+                    Some([27.109, 94.467, 66.034, 133.494]),
                 ),
                 (
-                    [103.143, 183.027, 122.723, 202.607],
-                    Some([92.362, 205.813, 131.287, 244.840]),
+                    [181.672, 104.446, 201.252, 124.026],
+                    Some([204.458, 94.467, 243.383, 133.494]),
                 ),
             ],
         ),
@@ -709,10 +709,10 @@ fn arranging_leaves_room_for_the_towers() {
             out,
             [
                 (
-                    [103.143, 79.959, 122.723, 99.540],
-                    Some([92.362, 35.612, 131.287, 74.639]),
+                    [79.459, 104.446, 99.040, 124.026],
+                    Some([36.821, 94.467, 75.746, 133.494]),
                 ),
-                ([103.143, 183.027, 122.723, 202.607], None),
+                ([181.672, 104.446, 201.252, 124.026], None),
             ],
         ),
         (
@@ -720,12 +720,12 @@ fn arranging_leaves_room_for_the_towers() {
             moved,
             [
                 (
-                    [51.236, 100.598, 70.816, 120.178],
-                    Some([46.112, 130.474, 85.037, 169.501]),
+                    [64.945, 101.400, 84.525, 120.980],
+                    Some([59.821, 131.276, 98.746, 170.303]),
                 ),
                 (
-                    [159.960, 111.165, 179.541, 130.745],
-                    Some([182.746, 100.384, 221.671, 139.411]),
+                    [181.672, 101.400, 201.252, 120.980],
+                    Some([204.458, 91.422, 243.383, 130.449]),
                 ),
             ],
         ),
