@@ -326,18 +326,21 @@
         <div id="vtrack" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Layer"><div id="vfill"></div><div id="vthumb"></div></div>
       </div>
 
-      <details id="notes" class="overlay" open hidden>
-        <summary>About this print</summary>
-        <p id="gcode-error" class="error" hidden></p>
-        <ul id="problems" class="error"></ul>
-        <ul id="remarks" class="plain"></ul>
-        <details id="gaps">
-          <summary></summary>
-          <p class="quiet">The profile turns these on. The print goes ahead without them.</p>
-          <ul></ul>
+      <div id="notes" class="overlay" hidden>
+        <details id="notes-all">
+          <summary><span id="notes-title">About this print</span><span id="notes-line"></span><span id="notes-more"></span></summary>
+          <p id="gcode-error" class="error" hidden></p>
+          <ul id="problems"></ul>
+          <ul id="remarks" class="plain"></ul>
+          <details id="gaps">
+            <summary></summary>
+            <p class="quiet">The profile turns these on. The print goes ahead without them.</p>
+            <ul></ul>
+          </details>
+          <p id="exported" class="quiet"></p>
         </details>
-        <p id="exported" class="quiet"></p>
-      </details>
+        <button type="button" id="notes-close" class="icon tool" title="Close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5,4.5l7,7M11.5,4.5l-7,7"/></svg></button>
+      </div>
 
       <div id="progress" class="overlay" hidden>
         <p id="progress-label"></p>
