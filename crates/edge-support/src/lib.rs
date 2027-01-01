@@ -880,7 +880,13 @@ pub fn generate_with(
     let moved = |polygon: &Polygon| moved(polygon, centre);
     let planned = match annotations.planned.take() {
         Some(planned) => planned,
-        None if under > 0 => Arc::default(),
+        None if under > 0 => Arc::new(beside::plan_on_raft(
+            &local[under.min(local.len())..],
+            &heights[under.min(heights.len())..],
+            settings,
+            &annotations,
+            raft.map_or(0.0, |raft| raft.gap.iter().sum()),
+        )?),
         None => Arc::new(beside::plan(&local, &heights, settings, &annotations)?),
     };
     planned.keep_supports_off(&mut annotations);
@@ -1258,6 +1264,9 @@ fn about_origin(
     let mut islands = std::mem::take(&mut reaching.islands);
     islands.resize(slices.len(), Vec::new());
     if let Some(raft) = raft {
+        if let Some(planned) = &annotations.planned {
+            reaching.feet.clone_from(&planned.feet);
+        }
         let (laid, contact) = raft::lay(
             raft,
             slices[job.ground()],

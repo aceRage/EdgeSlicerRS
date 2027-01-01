@@ -85,6 +85,10 @@ pub struct Planned {
     /// The ground trees keep off on each layer, the walls' with a gap and a
     /// line to it.
     way: Vec<Vec<ExPolygon>>,
+    /// Where the stabilizers' pillars stand on a raft, which is laid under
+    /// them too, and how far the part's first layer is over it, in mm.
+    pub(crate) feet: Vec<ExPolygon>,
+    gap: f64,
 }
 
 impl Planned {
@@ -153,6 +157,8 @@ struct Stand<'a> {
     line_width: f64,
     /// How many layers of a raft there are under the part's.
     under: usize,
+    /// How far over the raft the first of the part's is, in mm.
+    gap: f64,
 }
 
 impl<'a> Stand<'a> {
@@ -181,7 +187,23 @@ impl<'a> Stand<'a> {
                 .flow(*heights.get(1).unwrap_or(&heights[0]), false)?
                 .width,
             under: 0,
+            gap: 0.0,
         })
+    }
+
+    /// How thick and wide a line of a stabilizer is on a layer. On a raft
+    /// the first ones start on it and not where the part does, which is the
+    /// gap higher so that it comes off: they fill that too, as far as the
+    /// nozzle can (`generate_stabilizer_supports`, `raft_gap`,
+    /// aceRage/EdgeSlicer#1800).
+    fn stabilizer_flow(&self, index: usize) -> Result<Flow, SupportError> {
+        let height = self.layers[index].height;
+        let first = index == 0 && self.under == 0;
+        if index > 0 || self.gap <= EPSILON {
+            return Ok(self.settings.flow(height, first)?);
+        }
+        let filled = (height + self.gap).min(self.settings.nozzle_diameter);
+        Ok(self.settings.flow(height.max(filled), false)?)
     }
 
     fn fin_settings(&self) -> Option<fins::FinSettings> {
@@ -259,6 +281,44 @@ pub(crate) fn plan(
     Ok(planned)
 }
 
+/// Plans what stands on the raft beside a part, whose own layers are `slices`
+/// and lie `gap` mm over it: where the stabilizers' pillars do, with a margin
+/// so that the outermost line of a foot is not laid along the raft's edge
+/// (`stabilizer_raft_feet`, aceRage/EdgeSlicer#1800). Ribs never do.
+pub(crate) fn plan_on_raft(
+    slices: &[&[ExPolygon]],
+    heights: &[f64],
+    settings: &SupportSettings,
+    annotations: &Annotations,
+    gap: f64,
+) -> Result<Planned, SupportError> {
+    let mut planned = Planned {
+        gap,
+        ..Planned::default()
+    };
+    let struts = (settings.stabilizers.as_ref()).filter(|own| own.shape != Shape::Rib);
+    if let Some(own) = struts
+        && slices.len() >= 2
+    {
+        let stand = Stand::new(slices, heights, settings, annotations)?;
+        let own = own.laid_with(stand.line_width);
+        let spots = fins::paint::spots_up(&painted(annotations, Mark::Stabilizer), own.spacing);
+        let plan = stabilizers::plan(
+            &stand.layers,
+            &own,
+            &spots,
+            &mut StabilizerReport::default(),
+        );
+        let feet: Vec<ExPolygon> = (plan.pillars.iter())
+            .map(|pillar| pillar.section(0.0, &own))
+            .collect();
+        if !feet.is_empty() {
+            planned.feet = edge_clip::offset_by(&whole(feet)?, distance(0.5), Join::MITER)?;
+        }
+    }
+    Ok(planned)
+}
+
 /// Lays what is `planned` beside the supports in `supports`, whose layers
 /// are those of `slices`, `under` empty ones for a raft's first, and cuts
 /// them back where it is to stand. `heights` are the layers'.
@@ -285,6 +345,15 @@ pub(crate) fn lay(
         under > 0,
         supports,
     )?;
+    // Struts stand on a raft as on the bed.
+    if let Some(own) = (settings.stabilizers.as_ref())
+        .filter(|own| under > 0 && own.shape != Shape::Rib && slices.len() >= under + 2)
+    {
+        let mut stand = Stand::new(&slices[under..], &heights[under..], settings, annotations)?;
+        (stand.under, stand.gap) = (under, planned.gap);
+        let own = own.laid_with(stand.line_width);
+        report.stabilizers = Some(stand.stabilizers(&own, supports)?);
+    }
     // After all else, to keep out of its way; on a raft as well, as they
     // stand on supports.
     if let Some(own) = settings.anchors.as_ref().filter(|_| settings.enabled)
@@ -325,9 +394,10 @@ fn add_ons(
             on_raft: true,
             ..BrimFinReport::default()
         });
-        report.stabilizers = settings.stabilizers.as_ref().map(|own| StabilizerReport {
+        let ribs = (settings.stabilizers.as_ref()).filter(|own| own.shape == Shape::Rib);
+        report.stabilizers = ribs.map(|_| StabilizerReport {
             on_raft: true,
-            ribs: own.shape == Shape::Rib,
+            ribs: true,
             ..StabilizerReport::default()
         });
         return Ok(report);
@@ -449,10 +519,7 @@ impl Stand<'_> {
             if slice.is_empty() || covered.is_empty() {
                 continue;
             }
-            let line = self
-                .settings
-                .flow(self.layers[index].height, index == 0)?
-                .width;
+            let line = self.stabilizer_flow(index)?.width;
             let mut left = Vec::new();
             for island in std::mem::take(slice) {
                 let own = std::slice::from_ref(&island);
@@ -474,14 +541,15 @@ impl Stand<'_> {
             *slice = left;
         }
         for (index, slice) in slices.into_iter().enumerate() {
-            let flow = self.settings.flow(self.layers[index].height, index == 0)?;
+            let flow = self.stabilizer_flow(index)?;
+            let at = self.under + index;
             let mut covers = Vec::new();
             for island in slice {
                 // A speck.
                 if island.area_mm2() < 0.2 * 0.2 {
                     continue;
                 }
-                let lines = &mut supports.added[index];
+                let lines = &mut supports.added[at];
                 let ring = |points: Vec<Point2>| ExtrusionPath {
                     points,
                     role: Role::Support,
