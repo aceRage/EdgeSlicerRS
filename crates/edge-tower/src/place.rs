@@ -1372,8 +1372,9 @@ mod tests {
     #[test]
     fn the_estimate_has_a_band_for_each_kind() {
         // What the reference reserves for a U1 plate of PLA and PETG by
-        // turns on tools that ram, with material blocks and without: "wipe
-        // tower clamped to ..., size {30, 50.2}" and "{30, 27}".
+        // turns on tools that ram, with material blocks: "wipe tower clamped
+        // to ..., size {30, 50.2}". Without them three changes, each a row
+        // of ram and 18 that purge, 0.6 mm apart, and the wall's line.
         let depth = |blocks: &str| {
             let (settings, tower) = tower(&format!(
                 r#"{{"enable_prime_tower": "1", "prime_tower_width": "30", "prime_volume": "45",
@@ -1399,15 +1400,16 @@ mod tests {
                 .depth
         };
         assert!((depth("1") - 50.2).abs() < 1e-3, "{}", depth("1"));
-        assert!((depth("0") - 27.0).abs() < 1e-3, "{}", depth("0"));
+        assert!((depth("0") - 34.7).abs() < 1e-3, "{}", depth("0"));
     }
 
     #[test]
     fn the_estimate_holds_a_least_purge_for_each_change() {
         // WipeTowerEstimate.cpp: one filament fewer than the plate prints
         // in, each purging the larger of prime_volume and the largest of
-        // their least purges, 200 mm³ over 35 mm at 0.2 mm; on a printer of
-        // two nozzles as many as there are filaments.
+        // their least purges, 200 mm³ in rows 32.5 mm long at 0.2 mm: 68 of
+        // them and the wall's line. On a printer of two nozzles as many as
+        // there are filaments, spread over the tower, where that is more.
         let depth = |nozzles: &str| {
             let (settings, tower) = tower(&format!(
                 r#"{{"enable_prime_tower": "1", "prime_tower_width": "35", "prime_volume": "45",
@@ -1420,9 +1422,37 @@ mod tests {
                 .unwrap()
                 .depth
         };
-        assert!((depth(r#""0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+        let rows = 68.0 * 0.5 + 0.5;
+        assert!(
+            (depth(r#""0.4""#) - rows).abs() < 1e-4,
+            "{}",
+            depth(r#""0.4""#)
+        );
         assert!((depth(r#""0.4", "0.4""#) - 400.0 / 7.0).abs() < 1e-4);
-        assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+        assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - rows).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_square_ribs_brim_reaches_past_its_corner() {
+        let size = |rounded: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "35", "prime_volume": "45",
+                    "single_extruder_multi_material": "0", "nozzle_diameter": ["0.4"],
+                    "prime_tower_brim_width": "4", "wipe_tower_rib_width": "8",
+                    "wipe_tower_wall_type": "rib", "wipe_tower_fillet_wall": "{rounded}"}}"#
+            ));
+            estimated_size(&settings, &tower, &ground())
+                .unwrap()
+                .unwrap()
+        };
+        let (square, round) = (size("0"), size("1"));
+        assert!((square.brim / round.brim - 2f64.sqrt()).abs() < 1e-6);
+        // Purged in rows 32.5 mm long the body is 8 mm deep; made square it
+        // is 17 mm wide, and its ribs reach past that to both sides.
+        for size in [square, round] {
+            assert!((size.width - size.depth).abs() < 1.5, "{size:?}");
+            assert!(size.width > 17.0 + 4.0 && size.width < 40.0, "{size:?}");
+        }
     }
 
     #[test]

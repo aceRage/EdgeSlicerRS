@@ -1611,6 +1611,33 @@ mod tests {
     }
 
     #[test]
+    fn pieces_turned_and_apart_make_a_wall_and_its_hole() {
+        // No corner shared, each triangle up to a tenth of a millimetre off
+        // its place and every third turned: both outlines are put together
+        // across the gaps, and the inner one is still a hole.
+        let mut soup = cube(0.0, 10.0);
+        soup.extend(inverted(cuboid([2.0; 3], [8.0; 3])));
+        for (at, triangle) in soup.iter_mut().enumerate() {
+            let off = [(at * 7 % 11) as f32 / 110.0, (at * 5 % 11) as f32 / 110.0];
+            for corner in triangle.iter_mut() {
+                corner[0] += off[0];
+                corner[1] += off[1];
+            }
+            if at % 3 == 0 {
+                triangle.swap(1, 2);
+            }
+        }
+        for layer in slice(&Mesh::from_triangle_soup(soup), &[3.0, 5.0, 7.0]) {
+            assert_eq!(layer.open_chains, 0, "{}", layer.z);
+            let mut both = areas(&layer);
+            both.sort_by(f64::total_cmp);
+            assert_eq!(both.len(), 2, "{both:?}");
+            assert!((both[0] + 36.0).abs() < 1.5, "{both:?}");
+            assert!((both[1] - 100.0).abs() < 2.0, "{both:?}");
+        }
+    }
+
+    #[test]
     fn output_does_not_depend_on_thread_count() {
         let mut soup = Vec::new();
         for i in 0..40 {
