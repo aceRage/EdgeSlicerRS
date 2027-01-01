@@ -1231,6 +1231,16 @@ fn pass(
         .unwrap_or(0);
     variables.set("min_vitrification_temperature", Value::Int(softening));
     settings::chamber(&mut variables, &used);
+    // A filament without a flow limit: the machine's G-code divides the limit
+    // into a feed rate and would write F0.
+    let walls: Vec<f64> = (settings.iter())
+        .map(|own| {
+            (own.variables.value("outer_wall_volumetric_speed"))
+                .and_then(|flow| flow.to_string().trim().parse().ok())
+                .unwrap_or(0.0)
+        })
+        .collect();
+    bambu_vars::without_limit(&mut variables, &walls, first);
     // Bambu Studio 2.x's worked-out names: flushing, and one nozzle's.
     bambu_vars::flush(&mut variables, settings.len());
     let by_layer = variables

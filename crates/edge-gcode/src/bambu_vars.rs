@@ -39,7 +39,7 @@ pub(crate) fn flush(variables: &mut Variables, filaments: usize) {
     let mut temperatures = Vec::with_capacity(filaments);
     for filament in 0..filaments {
         let mut speed = at(variables, "filament_flush_volumetric_speed", filament);
-        if speed == 0.0 {
+        if speed <= 0.0 {
             speed = at(variables, "filament_max_volumetric_speed", filament);
         }
         speeds.push(Value::Float(speed));
@@ -58,6 +58,31 @@ pub(crate) fn flush(variables: &mut Variables, filaments: usize) {
     }
     variables.set_list("flush_volumetric_speeds", speeds);
     variables.set_list("flush_temperatures", temperatures);
+}
+
+/// The flow each filament has in the templates where its
+/// `filament_max_volumetric_speed` is 0, no limit: what its outer wall takes
+/// (`walls`, one a filament). An entry no filament prints with has the
+/// first's (GCode.cpp `_do_export`, `m_no_limit_flow`,
+/// aceRage/EdgeSlicer#1800). The settings at the file's end keep the 0.
+pub(crate) fn without_limit(variables: &mut Variables, walls: &[f64], first: usize) {
+    const KEY: &str = "filament_max_volumetric_speed";
+    let Some(limits) = variables.list(KEY).map(<[Value]>::to_vec) else {
+        return;
+    };
+    let limited =
+        |value: &Value| (value.to_string().trim().parse::<f64>()).is_ok_and(|limit| limit > 0.0);
+    if (0..walls.len()).all(|own| limits.get(own).or(limits.first()).is_none_or(limited)) {
+        return;
+    }
+    let of_first = walls.get(first).copied().unwrap_or(0.0);
+    let filled = (limits.into_iter().enumerate())
+        .map(|(own, limit)| match limited(&limit) {
+            true => limit,
+            false => Value::Float(walls.get(own).copied().unwrap_or(of_first)),
+        })
+        .collect();
+    variables.set_list(KEY, filled);
 }
 
 /// What the reference gives the templates of a printer of one nozzle for
@@ -334,6 +359,27 @@ mod tests {
         assert_eq!(cooling(&variables, false), ["0", "0"]);
         variables.set("has_filament_switcher", Value::Text("0".into()));
         assert_eq!(cooling(&variables, true), ["5", "0"]);
+    }
+
+    #[test]
+    fn a_filament_without_a_flow_limit_gets_its_walls_flow() {
+        let key = "filament_max_volumetric_speed";
+        let mut variables = Variables::default();
+        variables.set_list(key, texts(&["0", "12", "0"]));
+        without_limit(&mut variables, &[9.5, 7.0], 1);
+        let read = |variables: &Variables, name: &str| -> Vec<String> {
+            (variables.list(name).unwrap().iter())
+                .map(Value::to_string)
+                .collect()
+        };
+        // The third is no filament's.
+        assert_eq!(read(&variables, key), ["9.5", "12", "7"]);
+        flush(&mut variables, 2);
+        assert_eq!(read(&variables, "flush_volumetric_speeds"), ["9.5", "12"]);
+        // With a limit each they stay as written.
+        variables.set_list(key, texts(&["21", "12"]));
+        without_limit(&mut variables, &[9.5, 7.0], 1);
+        assert_eq!(read(&variables, key), ["21", "12"]);
     }
 
     #[test]
