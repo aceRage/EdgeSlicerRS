@@ -245,7 +245,7 @@
       const above = Math.min(...others.filter((at) => at > now)) - now;
       this.tip.textContent = `${below.toFixed(1)} | ${above.toFixed(1)} ${t('mm')}`;
       this.tip.classList.toggle('bad', Math.max(below, above) > plan.usable.size[axis] + 1e-3);
-      this.tip.style.left = `${x + 16}px`;
+      this.tip.style.left = `${this.stage.canvas.offsetLeft + x + 16}px`;
       this.tip.style.top = `${y + 16}px`;
       this.tip.hidden = false;
     },

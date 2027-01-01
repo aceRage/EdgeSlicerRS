@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Session, i18n::tr, lock, shown, slot};
+use super::{Session, i18n::tr, layout::places::Places, lock, shown, slot};
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 6] = [
@@ -140,6 +140,9 @@ pub enum When {
     Projects,
     /// In the app's window, not a browser (Quit, Minimize, Zoom).
     Window,
+    /// Prepare or Preview, and the sidebar's section can go there
+    /// ([`Places::can_move`]).
+    Section(&'static str, &'static str),
     /// The session has one of these calls (the user presets' import and
     /// export, built on another branch: looked up by name).
     Call(&'static [&'static str]),
@@ -257,7 +260,6 @@ const ONE_WINDOW: &str = "not yet: the app has one window";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
-const NO_LAYOUT: &str = "not yet: the sidebar's layout is not reset";
 const NO_LOGS: &str = "not yet: the app keeps no logs";
 const NO_TIPS: &str = "not yet: there are no tips";
 const NO_UPDATES: &str = "not yet: there are no releases to check for";
@@ -562,6 +564,59 @@ static EDIT: &[Node] = &[
     .key(plain("Escape"))),
 ];
 
+/// A section's moves, as in the menu of its title (ui/side-columns.js).
+macro_rules! section_menu {
+    ($name:literal, $title:literal) => {
+        Node::Menu {
+            id: concat!("view.section.", $name),
+            label: $title,
+            os: Os::All,
+            items: &[
+                I(item(
+                    concat!("view.section.", $name, ".left"),
+                    "Own column on the left",
+                    "",
+                    When::Section($name, "left"),
+                )),
+                I(item(
+                    concat!("view.section.", $name, ".right"),
+                    "Own column on the right",
+                    "",
+                    When::Section($name, "right"),
+                )),
+                Line,
+                I(item(
+                    concat!("view.section.", $name, ".up"),
+                    "Move up",
+                    "",
+                    When::Section($name, "up"),
+                )),
+                I(item(
+                    concat!("view.section.", $name, ".down"),
+                    "Move down",
+                    "",
+                    When::Section($name, "down"),
+                )),
+                Line,
+                I(item(
+                    concat!("view.section.", $name, ".side"),
+                    "Back to the sidebar",
+                    "",
+                    When::Section($name, "side"),
+                )),
+            ],
+        }
+    };
+}
+
+/// View > "Sidebar sections" (MainFrame.cpp, newer than the pin).
+static SECTIONS: &[Node] = &[
+    section_menu!("printer", "Printer"),
+    section_menu!("filament", "Filaments"),
+    section_menu!("objects", "Objects"),
+    section_menu!("process", "Process"),
+];
+
 static VIEW: &[Node] = &[
     I(item("view.default", "Default View", "Default View", When::Plater).key(command("0"))),
     I(item("view.top", "Top", "Top View", When::Plater).key(command("1"))),
@@ -614,8 +669,13 @@ static VIEW: &[Node] = &[
         "Reset Window Layout",
         "Reset to default window layout",
         When::Plater,
-    )
-    .waits(NO_LAYOUT)),
+    )),
+    Node::Menu {
+        id: "view.sections",
+        label: "Sidebar sections",
+        os: Os::All,
+        items: SECTIONS,
+    },
     Line,
     I(item(
         "view.3dconnexion",
@@ -1136,6 +1196,8 @@ pub struct SessionState {
     pub calls: Vec<&'static str>,
     /// The project's printer is a Bambu Lab printer.
     pub bambu: bool,
+    /// Where the sidebar's sections are.
+    pub places: Places,
 }
 
 /// Whether an entry can be used now.
@@ -1170,6 +1232,7 @@ pub fn enabled(item: &Item, page: &PageState, session: &SessionState) -> bool {
         When::BambuAllGcode => session.bambu && plater && session.all_gcode && !session.slicing,
         When::Projects => session.projects.len() > 1,
         When::Window => page.window,
+        When::Section(section, to) => plater && session.places.can_move(section, to),
         When::Call(names) => names.iter().any(|name| session.calls.contains(name)),
     }
 }
@@ -1750,6 +1813,7 @@ impl Session {
             active: state.active,
             calls,
             bambu,
+            places: Places::from_kept(&state.store.data.places),
         }
     }
 

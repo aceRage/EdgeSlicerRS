@@ -1041,7 +1041,51 @@ dialog .row button { min-width: 84px; }
 
 /* ---- Prepare and Preview ---- */
 
-#plater { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+/* The sidebar, a column at the left of the view, the stage, and a column
+   at its right (side-columns.js): --side-track is the sidebar's width
+   (settings.css). */
+#plater {
+  --side-track: 300px;
+  --columns: 0px;              /* both columns' widths */
+  --over-left: 0px;            /* what a low column covers of the 3D view */
+  --over-right: 0px;
+  --rail-left: 0px;            /* what the pages' icons take (page-rail.js) */
+  --rail-right: 0px;
+  --under-left: calc(var(--over-left) + var(--rail-left));
+  --under-right: calc(var(--over-right) + var(--rail-right));
+  /* The whole view, counted from the stage. */
+  --view-inset: 0 calc(-1 * var(--under-right)) 0 calc(-1 * var(--under-left));
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  position: relative;
+  grid-template-columns: var(--side-track) auto minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+@media (min-width: 761px) {
+  #side { grid-area: 1 / 1; }
+  #column-left { grid-area: 1 / 2; }
+  #stage { grid-area: 1 / 3; }
+  #column-right { grid-area: 1 / 4; }
+}
+/* A column beside the view. With the Process section it is as high as the
+   page; without, as high as its sections, over the edge of the 3D view. */
+.side-column {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-panel);
+  border: 0 solid var(--line-1);
+}
+.side-column[hidden] { display: none; }
+#column-left { border-right-width: 1px; }
+#column-right { border-left-width: 1px; }
+.side-column > .sections { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+#column-left.compact, #column-right.compact { z-index: 1; grid-column: 3; align-self: start; max-height: 100%; border-bottom-width: 1px; box-shadow: var(--shadow-float); }
+#column-left.compact { justify-self: start; border-bottom-right-radius: var(--radius-l); }
+#column-right.compact { justify-self: end; border-bottom-left-radius: var(--radius-l); }
 
 /* The sidebar: one scroll for its sections, in which each section's title
    bar stays in sight while its section is, and the Process section's head
@@ -1059,7 +1103,7 @@ dialog .row button { min-width: 84px; }
 /* The sidebar's right edge, to drag (app.js): over the hairline, half on
    the stage; a short mark in its middle says it is there, the whole edge
    lights while pointed at, given the keys or dragged. */
-#side-grip {
+#side-grip, .column-grip {
   position: absolute;
   top: 0;
   right: calc(var(--grip) / -2);
@@ -1069,33 +1113,34 @@ dialog .row button { min-width: 84px; }
   cursor: ew-resize;
   touch-action: none;
 }
-#side-grip::before, #side-grip::after { content: ""; position: absolute; left: calc(var(--grip) / 2 - 1px); width: 2px; border-radius: 1px; }
-#side-grip::before { top: calc(50% - 12px); height: 24px; background: var(--line-3); opacity: 0.6; }
-#side-grip::after { top: 0; bottom: 0; background: var(--accent); opacity: 0; transition: opacity var(--time-fast) var(--ease); }
-#side-grip:hover::after, #side-grip:focus-visible::after, body.side-dragging #side-grip::after { opacity: 1; }
-#side-grip:focus-visible { outline: none; }
+:is(#side-grip, .column-grip)::before, :is(#side-grip, .column-grip)::after { content: ""; position: absolute; left: calc(var(--grip) / 2 - 1px); width: 2px; border-radius: 1px; }
+:is(#side-grip, .column-grip)::before { top: calc(50% - 12px); height: 24px; background: var(--line-3); opacity: 0.6; }
+:is(#side-grip, .column-grip)::after { top: 0; bottom: 0; background: var(--accent); opacity: 0; transition: opacity var(--time-fast) var(--ease); }
+:is(#side-grip, .column-grip):is(:hover, :focus-visible, :active)::after { opacity: 1; }
+:is(#side-grip, .column-grip):focus-visible { outline: none; }
+#column-right > .column-grip { right: auto; left: calc(var(--grip) / -2); }
 /* While the edge is dragged nothing is selected, and the pointer keeps its look across the page. */
 body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: none; }
-#side-scroll .fold > h2, #side-scroll .fold-pin, #preset-scroll > .fold-pin {
+:is(#side-scroll, .sections) .fold > h2, :is(#side-scroll, .sections) .fold-pin, #preset-scroll > .fold-pin {
   position: sticky;
   top: 0;
   z-index: var(--z-raised);
   background: var(--surface-panel);
 }
-#side-scroll .fold-pin > h2 { position: static; }
+:is(#side-scroll, .sections) .fold-pin > h2 { position: static; }
 /* The sidebar is dense: title bars of 30 px, controls and rows of 26, the
    sections' parts closer together (SidebarLayout.hpp; the sizes are ours). */
-#side-scroll, #preset-scroll { --control-m: 26px; }
-#side-scroll .fold > h2, #side-scroll .fold-pin > h2 { height: 30px; gap: 0; }
-#side-scroll .fold-body { gap: 6px; padding-bottom: var(--space-2); }
-#side-scroll .fold-body .filaments-head { margin-bottom: -2px; }
+:is(#side-scroll, .sections), #preset-scroll { --control-m: 26px; }
+:is(#side-scroll, .sections) .fold > h2, :is(#side-scroll, .sections) .fold-pin > h2 { height: 30px; gap: 0; }
+:is(#side-scroll, .sections) .fold-body { gap: 6px; padding-bottom: var(--space-2); }
+:is(#side-scroll, .sections) .fold-body .filaments-head { margin-bottom: -2px; }
 /* The filaments' colours in the folded section's title. */
 #filaments-folded { flex: 1; display: flex; align-items: center; gap: 2px; min-width: 0; height: 20px; overflow: hidden; }
 #filaments-folded[hidden] { display: none; }
 #filaments-folded .swatch { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--radius-s); background: var(--surface-well); box-shadow: inset 0 0 0 1px var(--line-swatch); font: 700 10px var(--font-mono); letter-spacing: 0; }
 #filaments-folded .more { color: var(--text-2); font-size: var(--size-label); letter-spacing: 0; }
 #s-filament.folded .of-list { display: none; }
-.fold-pin > .fold-body, #side-scroll .fold-pin > .fold-body { padding-bottom: 0; }
+.fold-pin > .fold-body, :is(#side-scroll, .sections) .fold-pin > .fold-body { padding-bottom: 0; }
 .fold-pin + .fold-body { padding-top: var(--space-2); }
 /* What is gone to, or given the keys, under a pinned head (the Process
    section's, the panel's in settings.css) is not left behind it (app.js
@@ -1229,7 +1274,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .fold-words.open { display: block; max-height: 30vh; overflow-y: auto; }
 .fold-words ~ button { flex: none; }
 
-#side > footer {
+#side-foot {
   flex: none;
   display: flex;
   align-items: baseline;
@@ -1238,7 +1283,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   border-top: 1px solid var(--line-1);
   font-size: var(--size-small);
 }
-#side > footer p { flex: 1; min-width: 0; display: flex; gap: 6px; color: var(--text-3); overflow-wrap: normal; }
+#side-foot p { flex: 1; min-width: 0; display: flex; gap: 6px; color: var(--text-3); overflow-wrap: normal; }
 /* A long path keeps its end, which is what tells one folder from another. */
 .path { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--text-2); font-family: var(--font-mono); }
 .path > * { direction: ltr; unicode-bidi: isolate; }
@@ -1251,19 +1296,22 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
    layers slider keeps --stage-right free at the right. */
 #stage {
   --stage-inset: var(--space-3);
-  --stage-left: calc(84px + var(--rail));
+  --stage-left: 84px;
   --stage-right: 104px;
   --legend-width: 280px;
-  --rail: 0px;                 /* what the pages' icons take at the left (page-rail.js) */
   position: relative;
   min-width: 0;
   container-type: size;
   container-name: stage;
   background: var(--surface-stage);
   color: var(--text-1);
-  overflow: hidden;
+  margin: 0 var(--under-right) 0 var(--under-left);
 }
-#view { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+/* The view itself goes on under what lies over its edges, the low columns
+   and the pages' icons; all that stands on the stage keeps clear of them
+   by the stage's margins. A place in the view is counted from the canvas. */
+#view, #view3d { position: absolute; inset: var(--view-inset); width: calc(100% + var(--under-left) + var(--under-right)); height: 100%; }
+#view { touch-action: none; cursor: grab; }
 #view.dragging { cursor: grabbing; }
 
 /* What there is to say where there is nothing to show: a note in the middle. */
@@ -1287,7 +1335,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #plates {
   position: absolute;
   top: var(--stage-inset);
-  left: calc(var(--stage-inset) + var(--rail));
+  left: var(--stage-inset);
   z-index: var(--z-overlay);
   max-height: calc(100% - 2 * var(--stage-inset));
   overflow-y: auto;
@@ -1324,7 +1372,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #plates button.all + button { margin-top: 4px; }
 
 /* Fit part, fit bed: the view from above, where there is no 3D. */
-#fit { position: absolute; left: calc(var(--stage-inset) + var(--rail)); bottom: var(--stage-inset); z-index: var(--z-overlay); }
+#fit { position: absolute; left: var(--stage-inset); bottom: var(--stage-inset); z-index: var(--z-overlay); }
 
 /* The legend: what the colours stand for, each to show or hide, and what
    the print comes to. The colours are the reference's (they are data). */

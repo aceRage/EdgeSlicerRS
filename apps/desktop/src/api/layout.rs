@@ -2,15 +2,19 @@
 //! (`layout` in `settings.json`, [`super::store::Data`]) rather than in
 //! the browser's storage, which the window and `--serve` do not share:
 //! the sidebar's width as it was dragged, and which groups of the
-//! settings pages are folded.
+//! settings pages are folded; and where its sections stand ([`places`]).
 //!
-//! Both are the owner's choices for this app and not the reference's: its
-//! sidebar has a fixed width and its groups of options do not fold
-//! (UI_PARITY.md section 2, "Sidebar").
+//! The first two are the owner's choices for this app and not the
+//! reference's: its sidebar has a fixed width and its groups of options do
+//! not fold (UI_PARITY.md section 2, "Sidebar").
 
 use serde_json::{Value, json};
 
 use super::{Session, lock, settings::Book};
+
+pub mod places;
+
+use places::{PLACES, Places};
 
 /// The narrowest the sidebar is dragged to, its usual width in a narrow
 /// window, which the pages were laid out for: an option row keeps its
@@ -141,6 +145,7 @@ impl Session {
     pub(super) fn layout(&self) -> Value {
         let state = lock(&self.state);
         let data = &state.store.data;
+        let places = Places::from_kept(&data.places);
         let groups: Vec<Value> = data
             .groups
             .iter()
@@ -160,6 +165,12 @@ impl Session {
             "groups": groups,
             "folded_at_first": folded_at_first(),
             "columns": data.columns,
+            "places": places.json(),
+            "moves": places.moves_json(),
+            "column_widths": {
+                "left": data.column_widths.get("left"),
+                "right": data.column_widths.get("right"),
+            },
         })
     }
 
@@ -168,8 +179,13 @@ impl Session {
     /// `groups`, a list of `{ kind, page, group, open }`, each a group of
     /// that kind's pages by its message ids, `open` true or false, or null
     /// to have it as it is at first; `folded`, `{ section: true | false }`
-    /// for some of [`SECTIONS`]. Kept at once, all or nothing; the
-    /// answer is `layout`'s.
+    /// for some of [`SECTIONS`]; `move`, a section to another place
+    /// ([`Places::change`]); `column_widths`, `{ left: pixels | null,
+    /// right: … }` within the sidebar's limits; `reset`, true for "Reset
+    /// Window Layout": every section in the sidebar and every width the
+    /// usual one, the folds as they are (Plater.cpp
+    /// `reset_window_layout`). Kept at once, all or nothing; the answer is
+    /// `layout`'s.
     pub(super) fn layout_set(&self, args: &Value) -> Result<Value, String> {
         let mut folds = Vec::new();
         if let Some(groups) = args.get("groups") {
@@ -204,21 +220,46 @@ impl Session {
                 sections.push((section.clone(), folded));
             }
         }
+        // A width of the sidebar or of a column, null for the usual one.
+        let width_of = |name: &str, width: &Value| match width {
+            Value::Null => Ok(None),
+            width => width
+                .as_u64()
+                .and_then(|width| u32::try_from(width).ok())
+                .filter(|width| (SIDEBAR_MIN..=SIDEBAR_MAX).contains(width))
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "{name} must be a whole number from {SIDEBAR_MIN} to {SIDEBAR_MAX}, or null"
+                    )
+                }),
+        };
+        let mut column_widths = Vec::new();
+        if let Some(widths) = args.get("column_widths") {
+            for (place, width) in widths
+                .as_object()
+                .ok_or("column_widths must be an object")?
+            {
+                if !PLACES[1..].contains(&place.as_str()) {
+                    return Err(format!("there is no column {place:?}"));
+                }
+                column_widths.push((place.clone(), width_of("a column's width", width)?));
+            }
+        }
+        let places = match args.get("move") {
+            None => None,
+            Some(asked) => {
+                let mut places = Places::from_kept(&lock(&self.state).store.data.places);
+                places.change(asked)?;
+                Some(places)
+            }
+        };
+        let reset = match args.get("reset") {
+            None => false,
+            Some(reset) => reset.as_bool().ok_or("reset must be true or false")?,
+        };
         if let Some(width) = args.get("sidebar_width") {
-            let width = match width {
-                Value::Null => None,
-                width => Some(
-                    width
-                        .as_u64()
-                        .and_then(|width| u32::try_from(width).ok())
-                        .filter(|width| (SIDEBAR_MIN..=SIDEBAR_MAX).contains(width))
-                        .ok_or_else(|| {
-                            format!(
-                                "sidebar_width must be a whole number from {SIDEBAR_MIN} to {SIDEBAR_MAX}, or null"
-                            )
-                        })?,
-                ),
-            };
+            let width = width_of("sidebar_width", width)?;
             lock(&self.state)
                 .store
                 .change(|data| data.sidebar_width = width)?;
@@ -266,6 +307,24 @@ impl Session {
                             data.columns.remove(&table);
                         }
                     }
+                }
+            })?;
+        }
+        if reset || places.is_some() || !column_widths.is_empty() {
+            lock(&self.state).store.change(|data| {
+                if reset {
+                    data.sidebar_width = None;
+                    data.places.clear();
+                    data.column_widths.clear();
+                }
+                if let Some(places) = places {
+                    data.places = places.kept();
+                }
+                for (place, width) in column_widths {
+                    match width {
+                        Some(width) => data.column_widths.insert(place, width),
+                        None => data.column_widths.remove(&place),
+                    };
                 }
             })?;
         }
@@ -388,6 +447,57 @@ mod tests {
         }
         let answer = open().call("layout", &json!({})).unwrap();
         assert_eq!(answer["folded"], json!(["nozzles"]));
+    }
+
+    #[test]
+    fn the_sections_places_are_kept_between_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file of before the sections moved: all of them in the sidebar.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{ "layout": { "sidebar_width": 400, "folded": ["printer"] } }"#,
+        )
+        .unwrap();
+        let open = || Arc::new(Session::with_settings(None, Some(dir.path().to_owned())));
+        let session = open();
+        let first = session.call("layout", &json!({})).unwrap();
+        assert_eq!(first["places"], Places::default().json());
+        assert_eq!(
+            first["column_widths"],
+            json!({ "left": null, "right": null })
+        );
+
+        let set = |args: Value| session.call("layout_set", &args);
+        set(json!({ "move": { "section": "process", "to": "right" }, "column_widths": { "right": 360 } }))
+            .unwrap();
+        let answer = open().call("layout", &json!({})).unwrap();
+        assert_eq!(
+            answer["places"],
+            json!({ "side": ["printer", "filament", "objects"], "left": [], "right": ["process"] })
+        );
+        assert_eq!(answer["moves"]["process"], json!(["left", "side"]));
+        assert_eq!(answer["column_widths"]["right"], 360);
+        assert_eq!(answer["sidebar_width"], 400);
+
+        for wrong in [
+            json!({ "column_widths": { "right": SIDEBAR_MIN - 1 } }),
+            json!({ "column_widths": { "side": 400 } }),
+            json!({ "move": { "section": "nozzles", "to": "left" } }),
+            json!({ "reset": "yes" }),
+        ] {
+            assert!(set(wrong.clone()).is_err(), "{wrong}");
+        }
+        assert_eq!(session.call("layout", &json!({})).unwrap(), answer);
+
+        // "Reset Window Layout" leaves the folds, and nothing else, behind.
+        let answer = set(json!({ "reset": true })).unwrap();
+        assert_eq!(answer["places"], first["places"]);
+        assert_eq!(answer["sidebar_width"], Value::Null);
+        let written: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(written["layout"], json!({ "folded": ["printer"] }));
     }
 
     /// Every group folded at first is a group of its kind's pages, as the

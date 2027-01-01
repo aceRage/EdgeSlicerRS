@@ -136,6 +136,12 @@ pub struct Data {
     /// The widths a table's columns were dragged to, by table
     /// (`layout.columns`), as the reference keeps them for its tables.
     pub columns: BTreeMap<String, Vec<u32>>,
+    /// Which sections stand in the sidebar and in the columns beside the
+    /// view, from top to bottom ([`super::layout::places`]); empty while
+    /// all are in the sidebar as at first.
+    pub places: BTreeMap<String, Vec<String>>,
+    /// The widths those columns were dragged to, "left" and "right".
+    pub column_widths: BTreeMap<String, u32>,
     /// The Preferences (`prefs.rs`) set, by the reference's keys, kept in
     /// the `app` section beside the language as the reference keeps them.
     pub prefs: BTreeMap<String, String>,
@@ -337,6 +343,29 @@ impl Data {
                     data.columns.insert(table.clone(), widths);
                 }
             }
+            for (place, sections) in layout
+                .get("places")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                let sections = sections
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|section| section.as_str().map(str::to_owned));
+                data.places.insert(place.clone(), sections.collect());
+            }
+            for (place, width) in layout
+                .get("column_widths")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(width) = width.as_u64().and_then(|width| u32::try_from(width).ok()) {
+                    data.column_widths.insert(place.clone(), width);
+                }
+            }
             // { kind: { page: { group: true | false } } }
             for (kind, pages) in layout
                 .get("groups")
@@ -532,6 +561,12 @@ impl Data {
         }
         if !self.columns.is_empty() {
             layout.insert("columns".into(), json!(self.columns));
+        }
+        if !self.places.is_empty() {
+            layout.insert("places".into(), json!(self.places));
+        }
+        if !self.column_widths.is_empty() {
+            layout.insert("column_widths".into(), json!(self.column_widths));
         }
         if !layout.is_empty() {
             root.insert("layout".into(), Value::Object(layout));

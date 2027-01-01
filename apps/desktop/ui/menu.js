@@ -464,6 +464,10 @@ const Menu = (() => {
       const entry = tree && tree.recent[Number(id.slice(7))];
       return entry ? go(() => openRecent(entry)) : false;
     }
+    if (id.startsWith('view.section.')) {
+      const [section, to] = id.slice('view.section.'.length).split('.');
+      return go(() => SideColumns.move(section, to));
+    }
     if (id.startsWith('project:')) return go(() => selectProject(Number(id.slice(8))));
     if (VIEWS[id]) {
       if (!scene || !onPlater()) return false;
@@ -581,6 +585,7 @@ const Menu = (() => {
         else scene.toggleOverhang();
         refresh(true);
         return true;
+      case 'view.reset_layout': return go(SideColumns.reset);
       case 'view.compare': case 'view.compare_previous':
         return go(() => Compare.open(id === 'view.compare_previous'));
       case 'window.next': case 'window.previous':

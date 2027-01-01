@@ -154,6 +154,7 @@ const I18n = (() => {
   function takeLayout() {
     const plater = document.getElementById('plater');
     if (!layout || !plater) return;
+    SideColumns.take(layout);
     for (const name of layout.folded || []) foldSection(name, true);
     if (layout.sidebar_width === null) return;
     plater.classList.add('side-sized');

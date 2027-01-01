@@ -104,7 +104,7 @@ window.EdgeGL = window.EdgeGL || {};
       for (const node of this.nodes()) if (!node.hidden) this.stand(node);
     },
 
-    // The least `top`: under the toolbar, which takes two rows on a
+    // The least `top`: under the toolbar, which takes more rows on a
     // narrow stage.
     under() {
       const bar = document.getElementById('edit-bar');
@@ -116,7 +116,8 @@ window.EdgeGL = window.EdgeGL || {};
       const { place } = this;
       const own = Boolean(place) && !this.fixed();
       node.classList.toggle('moved', own);
-      const style = own ? this.within(node, place) : { left: '', right: '', top: '', maxHeight: '' };
+      // At its side it stands under the toolbar, however many rows that has.
+      const style = own ? this.within(node, place) : { left: '', right: '', top: this.fixed() ? '' : `${this.under()}px`, maxHeight: '' };
       for (const [name, value] of Object.entries(style)) if (node.style[name] !== value) node.style[name] = value;
     },
 
@@ -257,7 +258,7 @@ window.EdgeGL = window.EdgeGL || {};
       for (let turn = 0; turn < 2; turn += 1) {
         const frame = stage.matrices();
         const corners = GL.math.corners(chosen.box).map((corner) => edit.toView(frame, corner));
-        const [xs, ys] = [corners.map((at) => at[0]), corners.map((at) => at[1])];
+        const [xs, ys] = [corners.map((at) => at[0] + stage.canvas.offsetLeft), corners.map((at) => at[1])];
         if (Math.min(...ys) > foot || Math.max(...ys) < node.offsetTop - GAP) return;
         const by = this.aside(Math.min(...xs), Math.max(...xs), start, edge, start > beside);
         if (Math.abs(by) < 1) return;

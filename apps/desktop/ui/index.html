@@ -27,6 +27,7 @@
 <link rel="stylesheet" href="costs.css">
 <!-- The words first: it asks for the language's table, puts this page in it,
      then loads the page's scripts (i18n.js). -->
+<script src="side-columns.js"></script>
 <script src="i18n.js"></script>
 </head>
 <body>
@@ -274,12 +275,17 @@
 
       <div id="status-line"><p id="status" role="status" class="quiet"></p></div>
 
-      <footer>
+      <footer id="side-foot">
         <p class="quiet">Profiles: <span class="path"><span id="profiles-dir">none</span></span></p>
         <button id="profiles" type="button" class="link">Change…</button>
       </footer>
       <!-- The sidebar's right edge, dragged (or stepped with the arrow keys) to widen or narrow it (app.js). -->
       <div id="side-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="side" aria-label="Sidebar width" title="Drag to widen or narrow the sidebar; double-click for its usual width"></div>
+    </aside>
+    <!-- The sections moved out of the sidebar, to either side of the view (side-columns.js). -->
+    <aside id="column-left" class="side-column" aria-label="Own column on the left" hidden>
+      <div class="sections"></div>
+      <div class="column-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="column-left" aria-label="Column width" title="Drag to widen or narrow the column; double-click for its usual width"></div>
     </aside>
 
     <main id="stage">
@@ -339,6 +345,10 @@
         <button id="cancel" type="button">Cancel</button>
       </div>
     </main>
+    <aside id="column-right" class="side-column" aria-label="Own column on the right" hidden>
+      <div class="sections"></div>
+      <div class="column-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="column-right" aria-label="Column width" title="Drag to widen or narrow the column; double-click for its usual width"></div>
+    </aside>
   </div>
 
   <!-- Printers: every printer added, of whichever model, at a glance (all-printers.js). -->
