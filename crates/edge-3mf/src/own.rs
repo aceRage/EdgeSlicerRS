@@ -13,6 +13,8 @@
 
 use std::sync::Arc;
 
+use edge_mesh::Transform;
+
 use crate::ImageRecipe;
 use crate::height_pattern::HeightPattern;
 use crate::kept::{Entry, LayerRange, ObjectKept, PartKept};
@@ -155,6 +157,25 @@ impl ObjectKept {
             .map(|value| format!("{value:.6}"))
             .collect();
         object.brim_points = (!values.is_empty()).then(|| values.join(" "));
+        object
+    }
+
+    /// The object with its mesh in other coordinates, `back` taking those to
+    /// the ones it had, where it stands in the assembly view as it did.
+    pub fn with_assembly_after(&self, back: &Transform) -> ObjectKept {
+        let mut object = self.clone();
+        for (placing, _) in object.assembly.iter_mut().flatten() {
+            let numbers: Vec<f64> = (placing.split_ascii_whitespace())
+                .filter_map(|number| number.parse().ok())
+                .collect();
+            let Ok(numbers) = <[f64; 12]>::try_from(numbers) else {
+                continue;
+            };
+            let was = Transform {
+                rows: std::array::from_fn(|r| std::array::from_fn(|c| numbers[3 * r + c])),
+            };
+            *placing = crate::write::transform_text(&back.then(&was));
+        }
         object
     }
 

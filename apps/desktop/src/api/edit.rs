@@ -20,8 +20,8 @@ use std::{
 };
 
 use edge_engine::{
-    Bed, BedEdge, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, PreciseSeam,
-    SourceUnit, Transform,
+    Applied, Bed, BedEdge, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings,
+    PreciseSeam, SourceUnit, Transform,
 };
 use serde_json::{Value, json};
 
@@ -1834,6 +1834,34 @@ impl Session {
                 let (object, parts) = (whole(args, "object")?, ids(args, "parts")?);
                 outcome.part = Some(model.merge_parts(bed, object, &parts).map_err(failed)?);
                 outcome.name = "Merge".into();
+            }
+            // "Apply Transform..." (Plater.cpp `apply_transformation`).
+            "apply_transform" => {
+                let says = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
+                let of_parts = args.get("parts").is_some();
+                let how = Applied {
+                    rotation: says("rotation"),
+                    scale: says("scale"),
+                    position: of_parts && says("position"),
+                };
+                let done = if of_parts {
+                    let (object, parts) = (whole(args, "object")?, ids(args, "parts")?);
+                    model.apply_part_transform(bed, object, &parts, how)
+                } else {
+                    model.apply_transform(bed, &ids(args, "copies")?, how)
+                };
+                if !done.map_err(failed)? {
+                    outcome.unchanged = true;
+                    outcome.note = Some(super::i18n::tr("There was nothing to apply"));
+                }
+                outcome.name = match (how.position, how.rotation, how.scale) {
+                    (true, false, false) => "Apply position",
+                    (true, ..) => "Apply transform",
+                    (_, true, true) => "Apply rotation and scale",
+                    (_, true, false) => "Apply rotation",
+                    _ => "Apply scale",
+                }
+                .into();
             }
             // "Override paint": inside these modifiers their filament takes
             // the place of what is painted (GUI_Factories.cpp

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use edge_engine::{Bed, Model, NewPart, PartKind, Reach, Transform};
+use edge_engine::{Applied, Bed, Model, NewPart, PartKind, Reach, Transform};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 /// Boxes, each `(corner, size)`, as one mesh in an STL file in `dir`.
@@ -507,4 +507,165 @@ fn only_parts_of_one_type_are_merged() {
         [(PartKind::Normal, 24), (PartKind::Normal, 12)]
     );
     assert_eq!(model.objects()[0].shape().part_ids(), [made, parts[0]]);
+}
+
+/// The corners of what is printed on plate 1, in thousandths, in order.
+fn corners(model: &Model) -> Vec<[i64; 3]> {
+    let placed = model.place(Some(1)).unwrap();
+    let mut corners: Vec<[i64; 3]> = (placed.bodies.iter())
+        .flat_map(|body| &body.solid.vertices)
+        .map(|vertex| vertex.map(|v| (f64::from(v) * 1e3).round() as i64))
+        .collect();
+    corners.sort_unstable();
+    corners
+}
+
+fn near(a: &[[i64; 3]], b: &[[i64; 3]]) -> bool {
+    // Sorted lists may swap corners a rounding apart: each has one close by.
+    a.len() == b.len()
+        && a.iter()
+            .all(|a| b.iter().any(|b| (0..3).all(|k| (a[k] - b[k]).abs() <= 2)))
+}
+
+/// Turned about Z and X, then sized, longer one way.
+const SKEWED: Transform = Transform {
+    rows: [
+        [1.2, 0.9, 0.0],
+        [-0.48, 0.64, 0.6],
+        [0.72, -0.96, 1.6],
+        [30.0, 40.0, 9.0],
+    ],
+};
+
+const ALL: Applied = Applied {
+    rotation: true,
+    scale: true,
+    position: true,
+};
+
+/// "Apply Transform..." of an object: its first copy starts from no turn and
+/// 100 %, and nothing moves.
+#[test]
+fn an_objects_turn_and_size_go_into_its_meshes() {
+    use edge_engine::PaintKind;
+    let dir = tempfile::tempdir().unwrap();
+    let bed = Some(&BED);
+    for (how, bare) in [
+        (ALL, true),
+        (
+            Applied {
+                scale: false,
+                ..ALL
+            },
+            false,
+        ),
+        (
+            Applied {
+                rotation: false,
+                ..ALL
+            },
+            false,
+        ),
+    ] {
+        let mut model = two_parts(dir.path());
+        let (object, copy, parts) = ids(&model);
+        let codes = vec![(2, "8".to_owned())];
+        model
+            .set_paint(bed, object, PaintKind::Color, &[(parts[0], codes)])
+            .unwrap();
+        model.set_transforms(bed, &[(copy, SKEWED)]).unwrap();
+        let stood = corners(&model);
+        assert!(model.apply_transform(bed, &[copy], how).unwrap());
+        assert!(near(&corners(&model), &stood), "{how:?}");
+        let held = &model.objects()[0];
+        let rows = held.copies()[0].transform().rows;
+        if bare {
+            for r in 0..3 {
+                for c in 0..3 {
+                    let want = f64::from(u8::from(r == c));
+                    assert!((rows[r][c] - want).abs() < 1e-9, "{rows:?}");
+                }
+            }
+            assert!(!model.apply_transform(bed, &[copy], how).unwrap());
+        }
+        let part = &model.objects()[0].shape().parts()[0];
+        assert_eq!(part.paint_codes(PaintKind::Color).len(), 1);
+    }
+}
+
+/// A second copy, turned otherwise, stays as it is seen.
+#[test]
+fn the_other_copies_stay_as_they_are_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("twins.3mf");
+    let item = |x: u32| format!(r#"<item objectid="1" transform="1 0 0 0 1 0 0 0 1 {x} 60 0"/>"#);
+    let text = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model" name="Twins"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="20"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="1" v2="2" v3="3"/><triangle v1="2" v2="0" v3="3"/></triangles></mesh></object></resources><build>{}{}</build></model>"#,
+        item(60),
+        item(120)
+    );
+    let mut file = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    file.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+    file.finish().unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let bed = Some(&BED);
+    let copies: Vec<u64> = (model.objects()[0].copies().iter())
+        .map(|copy| copy.id())
+        .collect();
+    assert_eq!(copies.len(), 2);
+    let turned = Transform {
+        rows: [
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [120.0, 60.0, 0.0],
+        ],
+    };
+    model
+        .set_transforms(bed, &[(copies[0], SKEWED), (copies[1], turned)])
+        .unwrap();
+    let stood = corners(&model);
+    assert!(model.apply_transform(bed, &copies, ALL).unwrap());
+    assert!(near(&corners(&model), &stood));
+}
+
+/// The same of a part, its place in the object too.
+#[test]
+fn a_parts_turn_size_and_place_go_into_its_mesh() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = two_parts(dir.path());
+    let (object, _, parts) = ids(&model);
+    let bed = Some(&BED);
+    model
+        .set_part_transforms(bed, object, &[(parts[1], SKEWED)])
+        .unwrap();
+    let stood = corners(&model);
+    let kept = model.objects()[0].shape().parts()[1].transform.rows[3];
+    let how = Applied {
+        position: false,
+        ..ALL
+    };
+    assert!(
+        model
+            .apply_part_transform(bed, object, &[parts[1]], how)
+            .unwrap()
+    );
+    let part = model.objects()[0].shape().parts()[1].clone();
+    assert_eq!(part.transform.rows[3], kept);
+    assert!(near(&corners(&model), &stood));
+    assert!(
+        model
+            .apply_part_transform(bed, object, &[parts[1]], ALL)
+            .unwrap()
+    );
+    let part = model.objects()[0].shape().parts()[1].clone();
+    assert_eq!(part.transform, Transform::IDENTITY);
+    assert!(near(&corners(&model), &stood));
+    assert!(
+        !model
+            .apply_part_transform(bed, object, &[parts[1]], ALL)
+            .unwrap()
+    );
 }

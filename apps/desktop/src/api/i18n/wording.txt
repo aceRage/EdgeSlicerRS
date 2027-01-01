@@ -680,3 +680,5 @@ Choose a printer first
 The modifier needs a filament of its own first
 Merges parts of one type, of an object that was not cut
 Its pieces become objects like any other: the cut can no longer be edited
+There was nothing to apply
+A text or a drawing is made anew from what it is of

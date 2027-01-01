@@ -138,6 +138,10 @@ mod mesh_ops;
 #[path = "merged.rs"]
 mod merged;
 
+#[path = "applied.rs"]
+mod applied;
+pub use applied::Applied;
+
 #[path = "textured.rs"]
 pub mod textured;
 pub use arrange::{ArrangeOptions, ArrangeScope, Arranged, FillLayout, FillOptions, FillPlan};

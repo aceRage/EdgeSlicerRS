@@ -388,7 +388,7 @@ pub(crate) fn escape(text: &str) -> String {
 /// Twelve numbers, the rows of the 4×3 matrix, translation last: what
 /// [`crate::model`] reads. Each the shortest that reads back to the same
 /// number.
-fn transform_text(transform: &Transform) -> String {
+pub(crate) fn transform_text(transform: &Transform) -> String {
     let numbers: Vec<String> = transform
         .rows
         .iter()
