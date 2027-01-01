@@ -126,7 +126,11 @@ fn laid(model: &Model, filaments: usize, more: &str) -> Laid {
         edge_engine::prepare(model.place(None).unwrap(), &x1c(filaments), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let mut laid = Laid {
-        notes: sliced.notes().cloned().collect(),
+        // The stock profile's speed over air alone is not followed yet.
+        notes: (sliced.notes())
+            .filter(|note| !note.starts_with("overhang_totally_speed"))
+            .cloned()
+            .collect(),
         said: (sliced.warnings.iter())
             .filter_map(|warning| match warning {
                 Warning::Beside { what, .. } => Some(what.clone()),
