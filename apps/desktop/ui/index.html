@@ -19,6 +19,7 @@
 <link rel="stylesheet" href="device-u1.css">
 <link rel="stylesheet" href="all-printers.css">
 <link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="library.css">
 <link rel="stylesheet" href="menu.css">
 <link rel="stylesheet" href="presets.css">
 <link rel="stylesheet" href="setup.css">
@@ -89,18 +90,27 @@
     </div>
   </header>
 
-  <!-- Home: the projects last opened or saved (home.js). It is the window's, not a project's. -->
+  <!-- Home: the projects last opened or saved (home.js), and the Library (library.js). It is the window's, not a project's. -->
   <section id="home" role="tabpanel" aria-labelledby="tab-home" hidden>
     <header id="home-bar">
-      <h2>Recent</h2>
-      <div id="home-tools">
+      <div id="home-sections" role="tablist" aria-label="Home">
+        <button type="button" role="tab" id="home-to-recent" aria-controls="home-body">Recent</button>
+        <button type="button" role="tab" id="home-to-library" aria-controls="library">Library</button>
+      </div>
+      <div id="home-tools" class="home-tools" data-section="recent">
         <button type="button" id="home-new">New project</button>
         <button type="button" id="home-open">Open project</button>
         <input type="search" id="home-search" placeholder="Search recent projects" aria-label="Search recent projects" autocomplete="off" spellcheck="false">
-        <label id="home-sorting"><span class="home-sort-word">Sort by</span> <select id="home-sort" aria-label="Sort by"></select></label>
+        <label id="home-sorting" class="home-sorting"><span class="home-sort-word">Sort by</span> <select id="home-sort" aria-label="Sort by"></select></label>
+      </div>
+      <div class="home-tools" data-section="library" hidden>
+        <button type="button" id="lib-filter" aria-controls="lib-filters" aria-expanded="false">Filters</button>
+        <button type="button" id="lib-manage">Folders...</button>
+        <input type="search" id="lib-search" aria-label="Search the Library" autocomplete="off" spellcheck="false">
+        <label id="lib-sorting" class="home-sorting"><span class="home-sort-word">Sort by</span> <select id="lib-sort" aria-label="Sort by"></select></label>
       </div>
     </header>
-    <div id="home-body">
+    <div id="home-body" role="tabpanel" aria-labelledby="home-to-recent" data-section="recent">
       <div id="home-full">
         <section id="home-last-part" hidden>
           <h3 class="caps">Last project</h3>
@@ -117,6 +127,22 @@
         <h3>Nothing opened yet</h3>
         <p>Projects you open or save will show up here. You can also drop a model or a project anywhere on this window.</p>
         <div class="home-row"><button type="button" id="home-empty-new" class="primary">New project</button> <button type="button" id="home-empty-open">Open project</button></div>
+      </div>
+    </div>
+    <div id="library" role="tabpanel" aria-labelledby="home-to-library" data-section="library" hidden>
+      <div id="lib-full" hidden>
+        <div id="lib-filters" role="group" aria-label="Filters"></div>
+        <div id="lib-scroll">
+          <div id="lib-head"><span id="lib-status" role="status"></span><button type="button" id="lib-again" class="quiet" title="Scan again" aria-label="Scan again"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5,8a5.5,5.5,0,1,1-1.6-3.9M13.5,1.5v3h-3"/></svg></button></div>
+          <div id="lib-notes" hidden></div>
+          <div id="lib-grid" role="listbox" aria-label="Library" tabindex="0"></div>
+          <p id="lib-empty" hidden></p>
+        </div>
+        <aside id="lib-details" aria-label="Details" hidden></aside>
+      </div>
+      <div id="lib-none" hidden>
+        <p>Add the folders where you keep your models to browse them here.</p>
+        <button type="button" id="lib-none-add" class="primary">Add folder</button>
       </div>
     </div>
   </section>
@@ -705,6 +731,21 @@
 </dialog>
 
 <!-- What a STEP file is cut into triangles by, before it is opened (step.js). -->
+<dialog id="lib-folders" aria-labelledby="lib-folders-title">
+  <form method="dialog">
+    <h2 id="lib-folders-title">Folders</h2>
+    <p class="hint">Every model file in these folders shows up in the Library. Give a folder a Category and a Vendor to filter by them.</p>
+    <ul id="lib-folder-list"></ul>
+    <datalist id="lib-known-category"></datalist>
+    <datalist id="lib-known-vendor"></datalist>
+    <datalist id="lib-known-license"></datalist>
+    <div class="row end">
+      <button type="button" id="lib-add">Add folder</button>
+      <button type="button" id="lib-done" class="primary">Done</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="step-dialog" aria-labelledby="step-title">
   <form id="step-form" method="dialog">
     <h2 id="step-title">Step file import parameters</h2>

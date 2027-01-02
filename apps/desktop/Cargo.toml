@@ -18,6 +18,7 @@ edge-3mf = { path = "../../crates/edge-3mf" }
 edge-config = { path = "../../crates/edge-config" }
 # The connections to printers, which the phone hub uses as well.
 edge-devices = { path = "../../crates/edge-devices" }
+edge-library = { path = "../../crates/edge-library" }
 edge-hub = { path = "../../crates/edge-hub" }
 edge-engine = { path = "../../crates/edge-engine" }
 edge-extrusion = { path = "../../crates/edge-extrusion" }

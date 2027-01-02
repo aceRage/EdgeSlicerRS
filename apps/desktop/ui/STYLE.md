@@ -29,6 +29,7 @@ fixed-width face for values.
 | `edit.css` | Prepare as an editor: where its toolbar and the number fields stand over the stage, the object list; a plate's own tools, its lock mark and "Plate Settings" (`plates.js`) |
 | `objsettings.js` | The Process section's "Global" / "Objects" and an item's pages (drawn by `settings.js`); its rules are in `settings.css` and `edit.css` |
 | `app.js`, "controls" | `listbox` (the page's own list for a `<select>`) and the tooltips |
+| `library.css` | Home's Library (`library.js`): the filters' column, the grid that draws only the cards near the screen, the details and "Folders"; the cards themselves are `home.css`'s |
 | `menu.css` | The menu bar in a browser (`#menubar`, its menus `.menubar-panel`), "Keyboard Shortcuts" (`#shortcuts`) and Preferences (`#prefs`) |
 
 The theme is Preferences' "Enable Dark mode" (prefs.js), else the

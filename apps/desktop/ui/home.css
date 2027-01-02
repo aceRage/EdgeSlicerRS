@@ -5,11 +5,10 @@
 #tabs > #tab-home svg { margin: 0; }
 
 #home-bar { flex: none; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-5); }
-#home-bar h2 { margin: 0 0 0 calc(-1 * var(--space-2)); padding: 5px var(--space-3); border-radius: var(--radius-m); background: var(--fill-active); color: var(--text-1); }
-#home-tools { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
-#home-search { flex: 0 1 260px; min-width: 110px; }
-#home-sorting { flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text-2); white-space: nowrap; }
-#home-sorting .lb { width: auto; min-width: 130px; }
+.home-tools { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
+#home-search, #lib-search { flex: 0 1 260px; min-width: 110px; }
+.home-sorting { flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text-2); white-space: nowrap; }
+.home-sorting .lb { width: auto; min-width: 130px; }
 
 #home-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-5) var(--space-5); }
 #home-full > section { margin-bottom: var(--space-5); }
@@ -17,8 +16,10 @@
 
 .home-cover { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-well); }
 .home-cover > svg, #home-empty > svg { width: 34px; height: 34px; fill: none; stroke: var(--text-off); stroke-width: 1; }
-.home-cover > canvas { position: absolute; inset: 9%; width: 82%; height: 82%; object-fit: contain; }
-.home-cover > canvas.whole { inset: 0; width: 100%; height: 100%; }
+/* As large as fits, in its own shape: WebKit stretches a canvas whatever its
+   object-fit says. Each is drawn larger than any place it stands in. */
+.home-cover > canvas { position: absolute; inset: 0; margin: auto; max-width: 82%; max-height: 82%; }
+.home-cover > canvas.whole { max-width: 100%; max-height: 100%; }
 .home-name, .home-sub, #home-last h3, #home-last dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-sub { color: var(--text-3); font-size: var(--size-small); }
 .home-sub.warn { color: var(--warn); }
@@ -67,7 +68,7 @@
 @media (max-width: 1100px) {
   #home-bar, #home-body { padding-left: var(--space-4); padding-right: var(--space-4); }
   #home-search { flex-basis: 150px; }
-  #home-sorting > .home-sort-word { display: none; }
+  .home-sorting > .home-sort-word { display: none; }
   #home-last { grid-template-columns: 210px minmax(0, 1fr); height: 168px; }
   #home-last .home-plates, #home-last .home-process { display: none; }
   .home-what { gap: 6px; padding: var(--space-3); }
