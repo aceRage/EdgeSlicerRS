@@ -11,6 +11,7 @@ It is off until you turn it on, and nothing listens before. Then every device on
 cargo build --profile hub -p edge-hub-program     # target/hub/edge-hub
 edge-hub add --name Shed --address 192.0.2.7 --key
 edge-hub add --name Studio --address 192.0.2.8 --type flashforge --serial NUMBER --key   # its check code
+edge-hub add --name Loft --address 192.0.2.9 --type crealityprint                         # a K3, K2 or K1
 edge-hub run
 edge-hub link                                     # in another terminal: the code to scan
 ```

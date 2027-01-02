@@ -212,15 +212,22 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   Pro's chamber, fans, speed, lamp, pause, stop and resume, "Plate
   cleared" after a print, its camera, its four slots and what they hold;
   no moves, since it has no command for them; not tried on a real one),
-  PrusaLink (readings only). The Elegoo and Flashforge printers of a model stand in a list at the left, as
+  a Creality K3, K2 or K1 by its WebSocket (readings, the CFS with its
+  humidity, pause, stop and resume, bed heat, speed, lamp, "Go Home"; a
+  K3's four nozzles, every printer's fans and the slots are looked at
+  only, since how they are set is not known for certain; its camera only
+  where it is a plain stream on port 8080, not WebRTC; not tried on a real
+  one),
+  PrusaLink (readings only). The Elegoo, Flashforge and Creality printers of a model stand in a list at the left, as
   Bambu's do. A Bambu printer with two extruders or a nozzle rack, or
   both (H2C), shows each nozzle, unit and spool holder. What a Bambu
   printer last reported can be taken for the project: its AMS slots as
   the filaments, its nozzles and rack as the project's (the sync buttons
   of "Filament Management" and "Printer"). Every command but the lamp's is
   asked first. Why one did nothing is said under the progress; a
-  Flashforge printer answers "Success" to what it ignores too, so its
-  readings are looked at after each command.
+  Flashforge printer answers "Success" to what it ignores too, and a
+  Creality answers nothing, so their readings are looked at after each
+  command.
   The printer's own page stays as
   "Printer page" in an isolated frame, without the key, and its files
   as "Storage" (sort, print time, filament, "Print", "Delete"); without

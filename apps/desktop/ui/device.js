@@ -635,7 +635,7 @@ function drawSlots(caps, r) {
   // The one spool of a Carbon 2 without a CANVAS (`elegoo_filament`).
   if (caps.slots === 'canvas' && groups[0].slots.some((slot) => slot.can && slot.can.unit < 0)) $('dv-slots-title').textContent = groups[0].name;
   const box = $('dv-slots');
-  const drawn = JSON.stringify([groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
+  const drawn = JSON.stringify([caps.slots, groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
   if (box.dataset.for !== drawn) {
     // Drawn again only when something changed: the keys stay where they are.
     const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.slot : null;
@@ -1155,6 +1155,7 @@ function drawCamera(caps, r) {
   const url = caps.camera && r && r.camera && framable(r.camera) ? r.camera : null;
   const kind = caps.camera_frames ? 'frames' : url;
   $('dv-camera-card').hidden = !(caps.camera_frames || unavailable || url);
+  $('dv-camera-card').classList.toggle('dv-noted', Boolean(unavailable));
   if (unavailable) {
     stopCamera();
     cameraNote(unavailable);
