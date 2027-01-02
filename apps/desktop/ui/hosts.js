@@ -714,7 +714,13 @@ function showToolheads() {
   // The nozzles are named where they are not all alike.
   const nozzle = (head) => (head.nozzle ? ` · ${head.nozzle} mm${head.flow === 'high_flow' ? ` ${t('High Flow')}` : ''}` : '');
   const unlike = new Set(heads.map(nozzle)).size > 1;
-  const label = (head) => `${head.name || head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}${unlike ? nozzle(head) : ''}`;
+  // A CFS gives the filament's whole name ("Hyper PLA") beside its maker.
+  const holds = ({ vendor, type, sub_type: sub }) => {
+    const parts = !creality || !sub ? [vendor, type, sub]
+      : [sub.startsWith(vendor) ? '' : vendor, sub, sub.includes(type) ? '' : type];
+    return parts.filter(Boolean).join(' ');
+  };
+  const label = (head) => `${head.name || head.index + 1}: ${head.loaded ? holds(head) || '?' : t('Empty')}${unlike ? nozzle(head) : ''}`;
   map.replaceChildren(...answer.filaments.filter((filament) => filament.used && mapped).map((filament) => {
     const select = el('select', { ariaLabel: `${flashforge || creality ? 'Slot' : 'Toolhead'} for filament ${filament.number}` });
     const offered = heads.map((head) => [String(head.index), label(head)]);
@@ -741,6 +747,7 @@ function showToolheads() {
   if (answer.state === 'printing' || answer.state === 'paused') lines.unshift(`${answer.printer} is ${answer.state === 'paused' ? 'paused mid-print' : 'printing'}.`);
   note.className = answer.problem || answer.question ? 'warn' : 'quiet';
   if (creality) {
+    if (lines.length) note.className = 'warn';
     lines.push(creality.note);
     note.textContent = lines.join('\n');
     return;
