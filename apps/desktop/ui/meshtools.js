@@ -605,7 +605,8 @@
         });
         const shut = el('button', { type: 'button', className: 'icon tool', textContent: '✕', title: t('Close') });
         shut.addEventListener('click', () => this.forget(notice.object));
-        return el('div', { className: 'simplify-notice overlay', role: 'status' }, el('span', { textContent: `${text} ` }), link, shut);
+        return el('div', { className: 'simplify-notice overlay', role: 'status' },
+          el('div', { className: 'notice-words' }, el('span', { textContent: text }), link), shut);
       }));
     },
   };

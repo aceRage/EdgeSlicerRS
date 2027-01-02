@@ -115,15 +115,16 @@ fn an_older_projects_values_follow_the_installed_presets_until_they_are_kept() {
     let (told, tile) = open(&again, &copy);
     assert_eq!(tile["put_back"], Value::Null);
     assert_eq!(first(held(&again, "retraction_length")), "1.5");
-    // But its G-code is not the installed profiles' now, which is told.
-    let [text] = &told[..] else {
-        panic!("{told:?}");
-    };
+    // But its G-code is not the installed profiles' now, which the notice
+    // says; nothing is asked.
+    assert_eq!(told, Vec::<String>::new());
+    let code = &tile["own_code"];
     assert!(
-        text.starts_with("The 3mf has the following modified G-code"),
-        "{text}"
+        (code["text"].as_str().unwrap()).starts_with("The 3mf has the following modified G-code"),
+        "{code}"
     );
-    assert!(text.contains("-Start G-code\n"), "{text}");
+    let lines = code["lines"].as_array().unwrap();
+    assert!(lines.contains(&json!("Start G-code")), "{code}");
 }
 
 #[test]
@@ -273,16 +274,18 @@ fn code_that_is_not_the_vendors_is_told_of_unless_preferences_say_not_to() {
         None,
     ))
     .unwrap();
-    let (told, _) = open(&session, &own);
-    let [text] = &told[..] else {
-        panic!("{told:?}");
-    };
-    assert!(
-        text.starts_with(
-            "The 3mf has the following customized filament or printer presets:\n-Home made\n"
-        ),
-        "{text}"
+    let (told, tile) = open(&session, &own);
+    assert_eq!(told, Vec::<String>::new());
+    let code = &tile["own_code"];
+    assert_eq!(
+        code["text"],
+        "The 3mf has the following customized filament or printer presets:"
     );
+    let lines = code["lines"].as_array().unwrap();
+    assert!(lines.contains(&json!("Home made")), "{code}");
+    assert_eq!(tile["dirty"], false);
+    let shut = ask(&session, "project_own_code_seen", json!({}));
+    assert_eq!(tile_of(&shut)["own_code"], Value::Null);
 
     ask(
         &session,
@@ -291,7 +294,7 @@ fn code_that_is_not_the_vendors_is_told_of_unless_preferences_say_not_to() {
     );
     let again = dir.path().join("again.3mf");
     std::fs::copy(&own, &again).unwrap();
-    assert_eq!(open(&session, &again).0, Vec::<String>::new());
+    assert_eq!(open(&session, &again).1["own_code"], Value::Null);
 }
 
 /// Said on opening, wherever in the project it is asked for, until it is

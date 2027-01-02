@@ -101,6 +101,8 @@ impl Session {
         let mut state = lock(&self.state);
         let at = state.target(args)?;
         let project = &mut state.projects[at];
+        // Both stand in one notice.
+        project.own_code = None;
         let Some(put_back) = project.put_back.take() else {
             return Ok(state.listing());
         };
@@ -145,10 +147,19 @@ impl Session {
         Ok(state.listing())
     }
 
-    /// What to tell of the G-code in a project's presets before it is
-    /// opened: `title` and `text`; none where all of it is the vendors', or
-    /// where the person does not want to know
-    /// (`no_warn_when_modified_gcodes`).
+    /// The notice of its G-code was put aside.
+    pub(super) fn own_code_seen(&self, args: &Value) -> Result<Value, String> {
+        let mut state = lock(&self.state);
+        let at = state.target(args)?;
+        state.projects[at].own_code = None;
+        Ok(state.listing())
+    }
+
+    /// What to tell of the G-code in a project's presets as it is opened:
+    /// `text` and `lines`; none where all of it is the vendors', or where
+    /// the person does not want to know (`no_warn_when_modified_gcodes`).
+    /// The reference stops for it with a dialog; here it stands in the
+    /// stage with what else is said of the project's settings.
     pub(super) fn code_of_its_own(&self, model: &Model) -> Option<Value> {
         let (profiles, own) = self.profiles().zip(model.settings())?;
         if super::prefs::on(
@@ -158,34 +169,23 @@ impl Session {
             return None;
         }
         let found = edge_engine::own_code(own, &profiles);
-        let list = |names: &[String]| -> String {
-            names.iter().map(|name| format!("-{name}\n")).collect()
-        };
-        let (title, first, names, last) = if !found.presets.is_empty() {
+        let (text, lines) = if !found.presets.is_empty() {
             (
-                "Customized Preset",
                 "The 3mf has the following customized filament or printer presets:",
-                list(&found.presets),
-                "Please confirm that the G-code within these presets is safe to prevent any damage to the machine!",
+                found.presets,
             )
         } else if !found.codes.is_empty() {
-            let named: Vec<String> = (found.codes.iter())
+            let named = (found.codes.iter())
                 .map(|key| settings::label(key).unwrap_or_else(|| key.clone()))
                 .collect();
             (
-                "Modified G-code",
                 "The 3mf has the following modified G-code in filament or printer presets:",
-                list(&named),
-                "Please confirm that all modified G-code is safe to prevent any damage to the machine!",
+                named,
             )
         } else {
             return None;
         };
-        Some(json!({
-            "title": tr(title),
-            "text": format!("{}\n{names}\n{}", tr(first), tr(last)),
-            "yes": tr("OK"),
-        }))
+        Some(json!({ "text": tr(text), "lines": lines }))
     }
 }
 

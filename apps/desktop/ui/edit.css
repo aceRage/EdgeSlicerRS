@@ -429,11 +429,26 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .simplify-progress > span { display: block; height: 100%; background: var(--accent); }
 .stage-notices-part { display: grid; gap: var(--space-2); }
 .stage-notices-part[hidden] { display: none; }
-.stage-notices { position: absolute; left: calc(var(--stage-left, 16px) + 8px); bottom: calc(var(--stage-inset) + var(--control-m) + 12px); z-index: var(--z-overlay); display: grid; gap: var(--space-2); max-width: min(520px, calc(100% - var(--stage-left, 16px) - 24px)); }
-.simplify-notice { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-left: 3px solid var(--warn); }
+/* What is said of the project until it is seen to: small, at the bottom
+   right as "About this print" is, and over that where both are shown. */
+.stage-notices { position: absolute; right: var(--stage-inset); bottom: var(--stage-inset); z-index: var(--z-overlay); display: grid; justify-items: end; gap: var(--space-2); max-width: min(300px, calc(100% - var(--stage-left, 16px) - var(--stage-inset))); max-height: 50%; overflow-y: auto; }
+#stage:has(:is(.gl-moves, #progress, #notes):not([hidden])) .stage-notices { right: var(--stage-right); bottom: 64px; max-width: min(300px, calc(100% - var(--stage-left) - var(--stage-right))); }
+#stage[data-slider="under"]:has(.gl-moves:not([hidden])) .stage-notices { right: calc(104px - var(--over-right)); }
+#stage[data-slider="left"]:has(.gl-moves:not([hidden])) .stage-notices { right: var(--stage-inset); }
+#stage:has(#notes:not([hidden])) .stage-notices { bottom: calc(64px + var(--notes-height, 0px) + var(--space-2)); }
+.stage-notices-part { justify-items: end; }
+/* The legend keeps clear of them as it does of "About this print". */
+#stage:not([data-slider="left"]):has(.stage-notices > :not([hidden])) #legend { max-height: calc(100% - 64px - var(--notes-height, 0px) - var(--notices-height, 0px) - var(--stage-inset) - var(--space-2)); }
+.simplify-notice { display: flex; align-items: flex-start; gap: var(--space-1); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2); border-left: 2px solid var(--warn); font-size: var(--size-small); }
+.simplify-notice .icon.tool { flex: none; width: 20px; height: 20px; }
+.notice-words { flex: 1 1 auto; min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }
+.notice-words summary { align-items: baseline; }
+.notice-words details > :not(summary) { margin-top: var(--space-1); color: var(--text-2); }
+.notice-words > button.link { display: block; margin-top: 2px; }
 .carried-notice[hidden] { display: none; }
-.carried-notice > .fold-words { flex: 1 1 auto; font-size: var(--size-label); }
-.simplify-notice button.link { color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
+.carried-notice > .fold-words { flex: 1 1 auto; margin: 3px 0; }
+.carried-notice > button.link { margin-top: 3px; }
+.simplify-notice button.link { color: var(--accent); font-size: inherit; text-align: left; background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 /* "Repair by remeshing" (RemeshDialog.cpp). */
 .remesh-dialog { max-width: min(460px, calc(100vw - 32px)); }
 .remesh-grid { display: grid; gap: var(--space-2); margin: var(--space-3) 0; }
@@ -693,7 +708,7 @@ dialog label.io-turn[hidden] { display: none; }
 .zip-dialog .zip-others { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); }
 
 /* What is selected, at the foot of the stage (facts.js). */
-.object-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-1) var(--space-3); color: var(--text-2); font-size: var(--size-label); }
+.object-facts { position: absolute; left: calc(var(--stage-left, 16px) + 8px); bottom: calc(var(--stage-inset) + var(--control-m) + 12px); z-index: var(--z-overlay); max-width: min(520px, calc(100% - var(--stage-left, 16px) - 24px)); display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-1) var(--space-3); color: var(--text-2); font-size: var(--size-label); }
 .object-facts[hidden] { display: none; }
 
 /* "Snap face to surface" under the Move tool's fields (snap.js). */

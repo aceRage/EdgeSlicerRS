@@ -2395,6 +2395,10 @@ new ResizeObserver(() => {
   $('stage').style.setProperty('--notes-height', `${$('notes').offsetHeight}px`);
   if (stage3d.active) stage3d.syncControls();
 }).observe($('notes'));
+new ResizeObserver(() => {
+  const height = $('stage-notices').offsetHeight;
+  $('stage').style.setProperty('--notices-height', height ? `calc(${height}px + var(--space-2))` : '0px');
+}).observe($('stage-notices'));
 
 // The legend: what the colours stand for, each to show or hide, and what
 // the print comes to.

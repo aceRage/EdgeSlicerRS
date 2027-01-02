@@ -1496,7 +1496,8 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 /* About this print: what went wrong, what was settled, what the engine
    does not follow yet. A small note at the bottom right, over the moves
    slider: the first of it in a line or two, and all of it once opened.
-   The legend keeps clear of it (--notes-height, app.js). */
+   The legend keeps clear of it (--notes-height, app.js), and of what
+   is said of the project over it (--notices-height). */
 #notes {
   position: absolute;
   right: var(--stage-right);
@@ -1529,7 +1530,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 #gaps ul { margin: var(--space-1) 0 0; }
 #gaps p { margin: var(--space-1) 0 0; color: var(--text-3); }
 #exported:empty { display: none; }
-#stage:not([data-slider="left"]):has(#notes:not([hidden])) #legend { max-height: calc(100% - 64px - var(--notes-height, 0px) - var(--stage-inset) - var(--space-2)); }
+#stage:not([data-slider="left"]):has(#notes:not([hidden])) #legend { max-height: calc(100% - 64px - var(--notes-height, 0px) - var(--notices-height, 0px) - var(--stage-inset) - var(--space-2)); }
 
 /* Slicing: what is being done, how far, and the way to stop it. */
 #progress {
