@@ -4055,11 +4055,14 @@ where 0), and what the reference gives a printer of one nozzle:
 `filament_map` all on nozzle 1, `nozzle_diameter_at_nozzle_id`,
 `initial_filament_id`, `initial_no_support_filament_id`, the nozzle ids
 0 and hotend ids -1, `is_all_bbl_filament`, the auxiliary fan ramp off,
-and fixed values the reference gives where Bambu Studio works them out
-(`has_tpu_in_first_layer`,
-`hold_chamber_temp_for_flat_print` false, `max_print_z` 0, so the
-check for obstacles under the bed is never written), listed in a note
-where the start G-code uses them. `cooling_filter_enabled` is the
+and a fixed value the reference gives where Bambu Studio works it out
+(`hold_chamber_temp_for_flat_print` false), listed in a note where the
+start G-code uses it. Two it fixes too are worked out here, on purpose:
+`max_print_z`, the top of the print (there 0, so the check for obstacles
+under the bed, `G3811`, which the H2, P2S, X2D and H3C make for a print
+of 145 mm or more, is never written), and `has_tpu_in_first_layer`,
+whether a TPU is printed on the bed, which is then measured another way
+(there false). `cooling_filter_enabled` is the
 printer's setting (until 2026-12-30 it was always off here, whatever was
 set, in an H2D's start G-code too). The spot Bambu Studio's picker chooses
 for a timelapse (`has_timelapse_safe_pos`, `timelapse_pos_x`/`_y`) is

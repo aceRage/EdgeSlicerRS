@@ -1264,6 +1264,7 @@ fn pass(
         .value("print_sequence")
         .is_none_or(|sequence| sequence.to_string() != "by object");
     bambu_vars::single_nozzle(&mut variables, settings.len(), first, &used, by_layer);
+    bambu_vars::of_the_print(&mut variables, top, &on_bed);
     // The point the nozzle heats at, beside the tower (GCode.cpp, print
     // start): the H2C's start and change G-code; without a tower they
     // fall back to their own fixed point.

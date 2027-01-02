@@ -88,11 +88,10 @@ pub(crate) fn without_limit(variables: &mut Variables, walls: &[f64], first: usi
 /// What the reference gives the templates of a printer of one nozzle for
 /// the names Bambu Studio works out from its filament grouping and its own
 /// checks (GCode.cpp `_do_export`). Several are fixed values there, which
-/// are kept: `has_tpu_in_first_layer` and
-/// `hold_chamber_temp_for_flat_print` false and `max_print_z` 0 (so a
-/// Bambu start G-code's check for obstacles under the bed, `G3811`, is
-/// never written), and the prime tower interface and wipe-avoid ones off;
-/// a note says so where a template uses one ([`FIXED`]). The timelapse
+/// are kept: `hold_chamber_temp_for_flat_print` false, of which a note
+/// says so where a template uses it ([`FIXED`]), and the prime tower
+/// interface and wipe-avoid ones off. Two more are fixed there and worked
+/// out here ([`of_the_print`]). The timelapse
 /// spot Bambu Studio picks (`has_timelapse_safe_pos`, `timelapse_pos_x`,
 /// `timelapse_pos_y`) is given to `time_lapse_gcode` alone
 /// (`timelapse::photos`), so that another template which uses it is
@@ -135,7 +134,6 @@ pub(crate) fn single_nozzle(
     if variables.value("cooling_filter_enabled").is_none() {
         variables.set("cooling_filter_enabled", Value::Bool(false));
     }
-    variables.set("max_print_z", Value::Float(0.0));
     variables.set("filament_tower_interface_purge_volume", Value::Float(0.0));
     variables.set("filament_tower_interface_print_temp", int(0));
     variables.set("wipe_avoid_pos_x", Value::Float(0.0));
@@ -220,9 +218,29 @@ pub(crate) fn single_nozzle(
     variables.set_list("close_additional_fan_first_x_layers", closed);
 }
 
+/// What a Bambu start G-code asks of the print itself: how tall it is
+/// (`max_print_z`), by which the H2, P2S, X2D and H3C look for something in
+/// the bed's way under it where it goes down 145 mm or more (`G3811`), and
+/// whether a TPU is printed on the bed (`has_tpu_in_first_layer`), for
+/// which the bed is measured another way (`G29.20 A3`, `G29 A1`). The
+/// reference always gives 0 and false (GCode.cpp `_do_export`), so that its
+/// files never look under the bed: that is not copied.
+pub(crate) fn of_the_print(variables: &mut Variables, top: f64, on_bed: &[usize]) {
+    let kinds = variables.list("filament_type").unwrap_or(&[]);
+    // "TPU", and its kinds ("TPU-AMS").
+    let tpu = on_bed.iter().any(|filament| {
+        (kinds.get(*filament).or(kinds.first()))
+            .is_some_and(|kind| kind.to_string().trim().starts_with("TPU"))
+    });
+    variables.set("has_tpu_in_first_layer", Value::Bool(tpu));
+    // Without what adding up the layers leaves behind the micrometre.
+    let top = (top * 1000.0).round() / 1000.0;
+    variables.set("max_print_z", Value::Float(top));
+}
+
 /// The names the reference gives a fixed value where Bambu Studio works
 /// one out: a template that uses one gets a note ([`fixed_note`]).
-pub(crate) const FIXED: [&str; 2] = ["has_tpu_in_first_layer", "hold_chamber_temp_for_flat_print"];
+pub(crate) const FIXED: [&str; 1] = ["hold_chamber_temp_for_flat_print"];
 
 /// A note naming the fixed values of [`single_nozzle`] the printer's
 /// start G-code uses, None where it uses none.
@@ -233,7 +251,6 @@ pub(crate) fn fixed_note(settings: &edge_config::Settings) -> Option<String> {
     let used: Vec<String> = FIXED
         .iter()
         .map(|name| format!("{name} false"))
-        .chain(std::iter::once("max_print_z 0".to_owned()))
         .filter(|named| start.contains(named.split(' ').next().unwrap_or_default()))
         .collect();
     (!used.is_empty()).then(|| {
@@ -449,15 +466,31 @@ mod tests {
             "1 1 0.4"
         );
         assert_eq!(
-            expand(
-                &variables,
-                "{is_all_bbl_filament} {max_print_z} {clear_to_x0}"
-            ),
-            "true 0 true"
+            expand(&variables, "{is_all_bbl_filament} {clear_to_x0}"),
+            "true true"
         );
         assert!(edge_template::expand("{has_timelapse_safe_pos}", &variables).is_err());
         single_nozzle(&mut variables, 2, 0, &[0, 1], false);
         assert_eq!(expand(&variables, "{is_all_bbl_filament}"), "false");
+    }
+
+    /// The height and the TPU a Bambu start G-code asks about: one that is
+    /// not on the bed does not count.
+    #[test]
+    fn the_prints_height_and_its_tpu() {
+        let start = "{if max_print_z >= 145}G3811 Z{max_print_z}{endif}\
+                     {if has_tpu_in_first_layer} A3{else} A4{endif}";
+        let mut variables = Variables::default();
+        variables.set_list("filament_type", texts(&["PLA", "TPU-AMS"]));
+        for (top, on_bed, said) in [
+            (20.0, [0].as_slice(), " A4"),
+            (144.999, &[0, 1], " A3"),
+            (0.2 + 724.0 * 0.2, &[0], "G3811 Z145 A4"),
+            (210.28, &[1], "G3811 Z210.28 A3"),
+        ] {
+            of_the_print(&mut variables, top, on_bed);
+            assert_eq!(edge_template::expand(start, &variables).unwrap(), said);
+        }
     }
 
     /// The H2S and P2S list three extruder variants: the reference groups
