@@ -1,7 +1,7 @@
 //! `edge-hub`: the Mobile Hub without the desktop app (`edge_hub`), for a
 //! computer that is always on. It has no window: what the app's dialog
 //! does is done by its commands, and a phone scans the code it draws in
-//! the terminal. The README has a section on it.
+//! the terminal. It is described in docs/HUB.md.
 
 mod commands;
 mod printers;

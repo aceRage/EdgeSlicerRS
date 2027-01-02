@@ -235,7 +235,7 @@ fn run_with(mesh: &mut Mesh, seen: &mut Vec<i32>) {
 /// parameters (`-O3`, clang's default contraction, the bundled Eigen), as
 /// the corner and triangle counts, the last error's bits and FNV-1a over the
 /// raw mesh. The same input is fed to both (the mesh as read here). 3DBenchy
-/// and the Stanford Bunny gave the same bits too (the README's "Simplify").
+/// and the Stanford Bunny gave the same bits too (docs/COMPARING.md, "Simplify").
 /// File, triangles wanted, maximum error, corners and triangles left, the
 /// last error's bits, FNV-1a.
 type Case = (&'static str, u32, Option<f32>, usize, usize, u32, u64);

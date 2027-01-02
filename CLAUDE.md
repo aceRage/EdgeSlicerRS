@@ -1,7 +1,10 @@
 # CLAUDE.md
 
 EdgeSlicerRS is a clean-slate Rust slicing engine for EdgeSlicer. Performance
-is the goal; a Tauri + web UI comes second. See README.md for layout and status.
+is the goal; a Tauri + web UI comes second. See docs/LAYOUT.md for
+the crates and docs/ENGINE.md for what is done. README.md is the page for
+people who use the app: keep it short, put technical notes in `docs/`, and
+add to its "What's New" or "Known Issues" when a change is one they notice.
 
 ## Commands
 
@@ -30,7 +33,7 @@ checkout of the C++ slicer is often at another commit, so its build does not
 do by itself.
 `tools/make_fixture.py` writes small parts to compare on (supports, brim).
 With `--random 100 --seed N` it slices the projects given over and over with
-process settings changed at random and lists what differs (README, "Random
+process settings changed at random and lists what differs (docs/COMPARING.md, "Random
 settings"); `--settings a,b` keeps to the settings a change is about.
 The tool gives the reference its own empty data directory and `--no-hub`, so
 it does not touch the user's settings or a running hub. Before trusting a

@@ -595,7 +595,7 @@ impl Lay<'_> {
     /// edge with. Open CASCADE puts a shell together face by face
     /// (`ShapeFix_Shell`, `GetShells`) and goes over all that are left again
     /// for one that does not join on yet: a large shell in another order is
-    /// slow for it to read (README.md "Writing STEP files").
+    /// slow for it to read (docs/COMPARING.md "Writing STEP files").
     fn neighbours_in_turn<'s>(&self, borders: &'s [(u32, u32)]) -> Vec<&'s [(u32, u32)]> {
         let faces: Vec<&[(u32, u32)]> = borders.chunk_by(|a, b| a.0 == b.0).collect();
         let mut waiting = vec![true; faces.len()];
