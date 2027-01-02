@@ -60,9 +60,7 @@ const PageRail = (() => {
   function stand() {
     const stage = $('stage');
     const plater = $('plater').classList;
-    // A preset's pages take the place of the sidebar's sections, not of a column's.
-    const covered = plater.contains('presets-open') && SideColumns.of('process') === 'side';
-    const shown = on && !plater.contains('side-off') && !covered && !I18n.sectionFolded('process');
+    const shown = on && !plater.contains('side-off') && !I18n.sectionFolded('process');
     tabs().classList.toggle('away', on && !shown);
     tabs().classList.toggle('right', on && edge() === 'right');
     for (const side of ['left', 'right']) plater.toggle(`rail-${side}`, shown && !tabs().hidden && edge() === side);

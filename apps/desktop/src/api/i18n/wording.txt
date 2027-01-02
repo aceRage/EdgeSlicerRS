@@ -101,7 +101,6 @@ Moved a little
 Only in A
 Only in B
 About this print
-Back to the sidebar [Esc]
 Browse ...
 Use automatic grouping
 Change…
@@ -141,6 +140,7 @@ Reset all process settings to the preset
 Search brand or model
 Search for setting
 Settings found
+Settings of
 Shows the advanced settings with the simple ones
 Sidebar width
 Slice plate or slice all

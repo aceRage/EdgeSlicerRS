@@ -232,47 +232,6 @@
 
       </div>
 
-      <!-- A filament's or the printer's pages of settings (settings.js): they take the place of the
-           sections above while they are open, the plate staying in sight. -->
-      <section id="preset-panel" aria-labelledby="preset-title" hidden>
-        <div id="preset-scroll">
-          <!-- The head of the panel stays in sight while the options scroll under it, as the Process section's does. -->
-          <div class="fold-pin">
-            <header id="preset-head">
-              <button type="button" id="preset-back" class="icon tool" title="Back to the sidebar [Esc]" aria-label="Back to the sidebar">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10,3L5,8l5,5"/></svg>
-              </button>
-              <div id="preset-heading">
-                <h2 id="preset-title" tabindex="-1"></h2>
-                <p id="preset-name"></p>
-              </div>
-              <button type="button" id="preset-reset" class="icon tool reset-all" title="Click to reset all settings to the last saved preset." aria-label="Reset all of these settings to the preset" hidden>
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5,8a4.5,4.5 0 1 0 1.4,-3.3M3.2,2.6v2.5h2.5"/></svg>
-              </button>
-              <label class="switch" title="Shows the advanced settings with the simple ones">Advanced <input type="checkbox" id="preset-advanced" role="switch"></label>
-            </header>
-            <div id="preset-filaments" role="group" aria-label="Filaments" hidden></div>
-            <div id="preset-tools" class="fold-body">
-              <!-- The search, and every group of the page shown unfolded or folded (settings.js). -->
-              <div class="search-row">
-                <input type="search" id="preset-search" data-search-words placeholder="Search for setting" aria-label="Search for setting" role="combobox" aria-controls="preset-found" aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false">
-                <button type="button" id="preset-expand" class="icon tool" title="Expand all groups" aria-label="Expand all groups"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5,4L8,7.5L11.5,4M4.5,8.5L8,12L11.5,8.5"/></svg></button>
-                <button type="button" id="preset-collapse" class="icon tool" title="Collapse all groups" aria-label="Collapse all groups"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5,7.5L8,4L11.5,7.5M4.5,12L8,8.5L11.5,12"/></svg></button>
-              </div>
-              <!-- Whose values a filament's pages show: one nozzle flow's, one nozzle size's (settings.js `showNozzles`). -->
-              <div id="preset-nozzles" class="process-flows" hidden></div>
-              <div id="preset-tabs" class="tabs pages" role="tablist" aria-label="Preset settings"></div>
-            </div>
-          </div>
-          <div class="fold-body">
-            <div id="preset-found" role="listbox" aria-label="Settings found" hidden></div>
-            <p id="preset-refused" class="error" hidden></p>
-            <p id="preset-none" class="quiet" hidden>Nothing on this page with the settings as they are.</p>
-            <div id="preset-page" role="tabpanel"></div>
-          </div>
-        </div>
-      </section>
-
       <div id="status-line"><p id="status" role="status" class="quiet"></p></div>
 
       <footer id="side-foot">
@@ -348,6 +307,46 @@
         <button id="cancel" type="button">Cancel</button>
       </div>
     </main>
+    <!-- A filament's or the printer's pages of settings (settings.js): a window of their own over the
+         plate (float-window.js), the sidebar and the plate staying in use. -->
+    <section id="preset-panel" role="dialog" aria-labelledby="preset-title" hidden>
+      <div id="preset-scroll">
+        <!-- The head of the panel stays in sight while the options scroll under it, as the Process section's does. -->
+        <div class="fold-pin">
+          <header id="preset-head">
+            <div id="preset-heading">
+              <h2 id="preset-title" tabindex="-1"></h2>
+              <p id="preset-name"></p>
+            </div>
+            <button type="button" id="preset-reset" class="icon tool reset-all" title="Click to reset all settings to the last saved preset." aria-label="Reset all of these settings to the preset" hidden>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5,8a4.5,4.5 0 1 0 1.4,-3.3M3.2,2.6v2.5h2.5"/></svg>
+            </button>
+            <label class="switch" title="Shows the advanced settings with the simple ones">Advanced <input type="checkbox" id="preset-advanced" role="switch"></label>
+            <button type="button" id="preset-close" class="icon tool" title="Close" aria-label="Close">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4,4l8,8M12,4l-8,8"/></svg>
+            </button>
+          </header>
+          <div id="preset-filaments" role="group" aria-label="Settings of" hidden></div>
+          <div id="preset-tools" class="fold-body">
+            <!-- The search, and every group of the page shown unfolded or folded (settings.js). -->
+            <div class="search-row">
+              <input type="search" id="preset-search" data-search-words placeholder="Search for setting" aria-label="Search for setting" role="combobox" aria-controls="preset-found" aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false">
+              <button type="button" id="preset-expand" class="icon tool" title="Expand all groups" aria-label="Expand all groups"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5,4L8,7.5L11.5,4M4.5,8.5L8,12L11.5,8.5"/></svg></button>
+              <button type="button" id="preset-collapse" class="icon tool" title="Collapse all groups" aria-label="Collapse all groups"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5,7.5L8,4L11.5,7.5M4.5,12L8,8.5L11.5,12"/></svg></button>
+            </div>
+            <!-- Whose values a filament's pages show: one nozzle flow's, one nozzle size's (settings.js `showNozzles`). -->
+            <div id="preset-nozzles" class="process-flows" hidden></div>
+            <div id="preset-tabs" class="tabs pages" role="tablist" aria-label="Preset settings"></div>
+          </div>
+        </div>
+        <div class="fold-body">
+          <div id="preset-found" role="listbox" aria-label="Settings found" hidden></div>
+          <p id="preset-refused" class="error" hidden></p>
+          <p id="preset-none" class="quiet" hidden>Nothing on this page with the settings as they are.</p>
+          <div id="preset-page" role="tabpanel"></div>
+        </div>
+      </div>
+    </section>
     <aside id="column-right" class="side-column" aria-label="Own column on the right" hidden>
       <div class="sections"></div>
       <div class="column-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="column-right" aria-label="Column width" title="Drag to widen or narrow the column; double-click for its usual width"></div>

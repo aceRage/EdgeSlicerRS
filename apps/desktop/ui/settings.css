@@ -1,5 +1,5 @@
 /* The pages of settings (settings.js): the process's in the sidebar, a
-   filament's or the printer's in the panel that takes its place. Tokens
+   filament's or the printer's in a window over the plate. Tokens
    and the controls are the page's own (style.css, STYLE.md); here are the
    components the pages brought (a switch, a box of text, the panel) and
    what is theirs alone. */
@@ -9,15 +9,10 @@
    Under 761 px the page is one column (style.css), which this leaves be. */
 @media (min-width: 761px) {
   #plater { --side-track: clamp(300px, min(24vw, 100% - var(--stage-min) - var(--columns)), 380px); }
-  /* A filament's or the printer's pages hold boxes of G-code: the
-     sidebar is wider while they are open, the plate keeping the rest. */
-  #plater.presets-open { --side-track: clamp(var(--side-panel-min), min(30vw, 100% - var(--stage-min) - var(--columns)), 520px); }
   /* A width dragged (app.js, kept by the session): the person's, never
      less than --side-min, and never leaving the stage less than
-     --stage-min; with a filament's or the printer's pages open, at least
-     --side-panel-min. */
+     --stage-min. */
   #plater.side-sized { --side-track: max(var(--side-min), min(var(--side-width), 100% - var(--stage-min) - var(--columns))); }
-  #plater.side-sized.presets-open { --side-track: max(var(--side-min), min(max(var(--side-width), var(--side-panel-min)), 100% - var(--stage-min) - var(--columns))); }
   /* Every section is in a column. */
   #plater.side-empty { --side-track: 0px; }
   #plater.side-empty > #side { display: none; }
@@ -372,30 +367,26 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
    the label turns the filament's own value on. */
 .opt-head > input.opt-override { flex: none; }
 
-/* ---- the panel: a filament's or the printer's pages ---- */
+/* ---- the window: a filament's or the printer's pages ---- */
 
-/* It takes the place of the sidebar's sections; the status line and the
-   profiles folder stay under it. One scroll, as the sidebar's: the head
-   (the way back, the title, the swatches, the search, the tabs) is a
-   .fold-pin that stays in sight while the page scrolls under it (style.css,
-   app.js). */
-#side.presets-open > #side-scroll { display: none; }
-#preset-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#preset-panel[hidden] { display: none; }
+/* One of the app's own windows (float-window.js, style.css). One scroll, as
+   the sidebar's: the head (the title, the printer and the filaments, the
+   search, the tabs) is a .fold-pin that stays in sight while the page
+   scrolls under it (style.css, app.js). */
 #preset-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 #preset-scroll > .fold-pin { padding-bottom: var(--space-1); }
 #preset-head {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-1);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--line-1);
 }
 #preset-heading { flex: 1; min-width: 0; }
 #preset-title { margin: 0; color: var(--text-1); font-size: var(--size-title); font-weight: 600; text-transform: none; letter-spacing: 0; }
 #preset-title:focus { outline: none; }
 #preset-name { margin: 0; color: var(--text-2); font-size: var(--size-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The filaments of the project, to go from one's pages to another's. */
+/* The printer and the filaments of the project, to go from one's pages to another's. */
 #preset-filaments { display: flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-2) var(--space-3) 0; }
 #preset-filaments .swatch {
   width: var(--control-s);
@@ -408,6 +399,8 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
   color: var(--text-1);
   font: 700 var(--size-small) var(--font-mono);
 }
+#preset-filaments .of-printer { height: var(--control-s); padding: 0 var(--space-2); font-size: var(--size-small); }
+#preset-filaments .of-printer[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text-1); }
 #preset-filaments .swatch[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--line-swatch), 0 0 0 2px var(--surface-panel), 0 0 0 3px var(--accent); }
 #preset-tools { padding-top: var(--space-2); }
 
