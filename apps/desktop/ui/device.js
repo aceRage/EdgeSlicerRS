@@ -19,6 +19,8 @@ const deviceState = {
   // The last answer of `device_read`: what the printer has and shows.
   caps: null,
   reading: null,
+  // `{ on, words, at }`: why the last command did nothing (`refusedHere`).
+  refused: null,
   timer: null,
   // Which project's printer (`onDevice`), and whether its caps were asked
   // afresh.
@@ -317,6 +319,15 @@ async function drawPlate(r) {
   }
 }
 
+// Why the last command did nothing, on the page of the printer it was for:
+// the status line is Prepare's, and is not seen from here. It goes with the
+// next command, or by itself.
+const REFUSED_MS = 20000;
+const refusedHere = () => {
+  const one = deviceState.refused;
+  return one && Date.now() - one.at < REFUSED_MS && one.on === JSON.stringify(onDevice()) ? one.words : '';
+};
+
 function drawProgress(caps, r, answer) {
   drawPlate(r);
   $('dv-file').textContent = (r && r.file) || t('N/A');
@@ -335,10 +346,11 @@ function drawProgress(caps, r, answer) {
   const running = r && ['printing', 'preparing', 'paused'].includes(r.state) && r.left;
   $('dv-end').textContent = running
     ? t('Estimated finish time: ') + Prefs.clock(new Date(Date.now() + r.left * 1000)) : '';
-  const message = r ? (r.message === r.said ? '' : r.message) : (answer.error === answer.said ? '' : answer.error);
+  const refused = refusedHere();
+  const message = refused || (r ? (r.message === r.said ? '' : r.message) : (answer.error === answer.said ? '' : answer.error));
   $('dv-message').hidden = !message;
   $('dv-message').textContent = message || '';
-  $('dv-message').className = r ? 'quiet' : 'error';
+  $('dv-message').className = r && !refused ? 'quiet' : 'error';
   const state = r ? r.state : 'offline';
   const pause = $('dv-pause');
   pause.hidden = !(caps && (caps.pause || caps.resume));
@@ -1171,14 +1183,22 @@ function drawHms(r) {
 // for the printer `on`; the session still refuses what cannot be done.
 async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) {
   // The printer shown when the button was pressed, to the end.
+  deviceState.refused = null;
+  const refused = (error) => {
+    deviceState.refused = { on: JSON.stringify(on), words: error.message, at: Date.now() };
+    throw error;
+  };
   if (!confirmed) {
-    const asked = await call('device_command', { ...on, ...args });
+    const asked = await call('device_command', { ...on, ...args }).catch((error) => {
+      watchDevice(false);
+      return refused(error);
+    });
     if (!asked.confirm) return false;
     if (!await confirmBox(asked.confirm.title, asked.confirm.lines.join('\n\n'), asked.confirm.ok, t('Cancel'))) return false;
   }
   deviceState.busy = true;
   try {
-    await call('device_command', { ...on, ...args, confirmed: true });
+    await call('device_command', { ...on, ...args, confirmed: true }).catch(refused);
     say(t('Sent to the printer.'));
   } finally {
     deviceState.busy = false;
