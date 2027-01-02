@@ -1343,9 +1343,10 @@ function jumpToSetting(book, hit) {
 
 // ---- the panel: a filament's or the printer's pages ----
 
-// The reference opens these as tabs of their own ("Click to edit
-// preset"). Here they take the sidebar's place, the plate staying in
-// sight to be sliced, with a way back.
+// The reference opens these in a window of their own ("Click to edit
+// preset"; MainFrame.hpp `SettingsDialog`). Here it is one over the plate
+// (float-window.js), which the sidebar and the plate stay in use beside.
+let presetWindow = null;
 async function openPresetPanel(kind, filament = 1) {
   const book = kind === 'filament' ? filamentPages : printerPages;
   if (book !== presetPanel.book) $('preset-search').value = '';
@@ -1354,9 +1355,7 @@ async function openPresetPanel(kind, filament = 1) {
   // filament: the keys go back there when it is closed.
   if (!presetPanel.book) presetPanel.opener = document.activeElement;
   presetPanel.book = book;
-  $('side').classList.add('presets-open');
-  $('plater').classList.add('presets-open');
-  $('preset-panel').hidden = false;
+  presetWindow.open();
   await showPresetPanel();
   $('preset-title').focus();
 }
@@ -1364,15 +1363,13 @@ async function openPresetPanel(kind, filament = 1) {
 function closePresetPanel() {
   if (!presetPanel.book) return;
   presetPanel.book = null;
-  $('preset-panel').hidden = true;
-  $('side').classList.remove('presets-open');
-  $('plater').classList.remove('presets-open');
+  presetWindow.close();
   const opener = presetPanel.opener;
   if (opener && opener.isConnected) opener.focus();
 }
 
-// The panel's head: whose settings, over which preset, and for a
-// filament the others to go to.
+// The window's head: whose settings, over which preset, and the printer
+// and the project's filaments to go to.
 function showPresetHead() {
   const book = presetPanel.book;
   const answer = book && book.answer;
@@ -1386,12 +1383,18 @@ function showPresetHead() {
   $('preset-name').title = $('preset-name').textContent;
   Presets.refreshSave();
   const colours = (state.project && state.project.colours) || [];
-  const count = filament ? answer.filaments : 0;
-  $('preset-filaments').hidden = count < 2;
-  $('preset-filaments').replaceChildren(...Array.from({ length: count }, (_, index) => {
+  const count = (state.project && state.project.filament_count) || 0;
+  const printer = el('button', { type: 'button', className: 'of-printer', textContent: t('Printer') });
+  printer.setAttribute('aria-pressed', String(!filament));
+  printer.addEventListener('click', () => attempt(() => openPresetPanel('printer')));
+  // The one that had the keys keeps them: the row is drawn anew.
+  const row = $('preset-filaments');
+  const had = row.contains(document.activeElement) ? [...row.children].indexOf(document.activeElement) : -1;
+  row.hidden = false;
+  row.replaceChildren(printer, ...Array.from({ length: count }, (_, index) => {
     const number = index + 1;
     const swatch = el('button', { type: 'button', className: 'swatch', textContent: String(number), title: fmt(t('Filament %d'), number) });
-    swatch.setAttribute('aria-pressed', String(number === book.filament));
+    swatch.setAttribute('aria-pressed', String(filament && number === book.filament));
     swatch.setAttribute('aria-label', fmt(t('Filament %d'), number));
     const colour = /^#[0-9a-f]{6}/i.test(colours[index] || '') ? colours[index].slice(0, 7) : null;
     if (colour) {
@@ -1401,6 +1404,7 @@ function showPresetHead() {
     swatch.addEventListener('click', () => attempt(() => openPresetPanel('filament', number)));
     return swatch;
   }));
+  if (had >= 0 && row.children[had]) row.children[had].focus({ preventScroll: true });
 }
 
 // What holds for the panel's book, asked anew. A filament the project
@@ -1516,7 +1520,20 @@ document.addEventListener('scripts-loaded', () => {
   }
   wireSettings(processPages);
   wireSettings(filamentPages);
-  $('preset-back').addEventListener('click', closePresetPanel);
+  presetWindow = floatWindow({
+    node: $('preset-panel'),
+    head: $('preset-head'),
+    title: $('preset-title'),
+    key: 'window.preset',
+    least: [360, 260],
+    // Beside the sidebar the first time, and wider than it: these pages
+    // hold boxes of G-code.
+    usual: (wide, high) => {
+      const beside = $('stage').offsetLeft + 12;
+      return [beside, 12, Math.min(480, wide - beside - 12), Math.min(760, high - 24)];
+    },
+  });
+  $('preset-close').addEventListener('click', closePresetPanel);
   $('preset-panel').addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !event.defaultPrevented && !event.target.closest('.lb, textarea')) {
       event.preventDefault();

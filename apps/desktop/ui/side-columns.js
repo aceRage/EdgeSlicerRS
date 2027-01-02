@@ -64,15 +64,14 @@ const SideColumns = (() => {
   }
 
   // `page`: its width, the width the sidebar needs with something in it
-  // (`side`) and with a preset's pages open (`panel`, else 0), the least
-  // and the most a column has, its usual width, and the least the stage
+  // (`side`), the least and the most a column has, its usual width, and the least the stage
   // has. A column there is no room for goes back into the sidebar: the one
   // without Process first, and the right one of two alike.
   function fit(places, widths, page) {
     const out = copy(places);
     const back = (place) => { for (const section of out[place].splice(0)) putUsual(out.side, section); };
     const columns = () => ['left', 'right'].filter((place) => out[place].length);
-    const room = () => page.width - page.stage - Math.max(page.panel, out.side.length ? page.side : 0);
+    const room = () => page.width - page.stage - (out.side.length ? page.side : 0);
     while (columns().length && columns().length * page.least > room()) {
       const there = columns();
       back(there.findLast((place) => !out[place].includes('process')) || there[0]);
@@ -105,11 +104,9 @@ const SideColumns = (() => {
   function page() {
     const plater = node('plater');
     const narrow = window.matchMedia('(max-width: 760px)').matches;
-    const panel = plater.classList.contains('presets-open') ? parseInt(getComputedStyle(plater).getPropertyValue('--side-panel-min'), 10) || 340 : 0;
     return {
       width: narrow ? 0 : plater.clientWidth || window.innerWidth,
       side: kept.sidebar_min,
-      panel,
       least: kept.sidebar_min,
       most: kept.sidebar_max,
       usual: Math.round(Math.max(kept.sidebar_min, Math.min(window.innerWidth * 0.24, 380))),
@@ -147,9 +144,9 @@ const SideColumns = (() => {
     }
     plater.style.setProperty('--columns', `${now.widths.left + now.widths.right}px`);
     const empty = !now.places.side.length;
-    plater.classList.toggle('side-empty', empty && !at.panel);
+    plater.classList.toggle('side-empty', empty);
     // The status line and the profiles folder are at the foot of the first that is shown.
-    const foot = holder[!empty || at.panel ? 'side' : now.places.left.length ? 'left' : 'right']();
+    const foot = holder[!empty ? 'side' : now.places.left.length ? 'left' : 'right']();
     const status = node('status-line');
     if (status.parentElement !== foot) {
       const grip = foot.querySelector(':scope > [role="separator"]');
@@ -243,10 +240,9 @@ const SideColumns = (() => {
   // null where nothing would change or there is no place.
   function dropAt(section, x, y) {
     const { places } = shown;
-    const panel = node('plater').classList.contains('presets-open');
     for (const place of ['left', 'right', 'side']) {
       const column = places[place];
-      if (!column.length || (place === 'side' && panel)) continue;
+      if (!column.length) continue;
       const box = holder[place]().getBoundingClientRect();
       if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) continue;
       const at = column.findIndex((name) => {

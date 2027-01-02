@@ -103,7 +103,6 @@
   --bar-height: 40px;          /* the tab bar, and the strip's head beside it */
   --menubar-height: 28px;      /* the menu bar, in a browser only (menu.css) */
   --side-min: 300px;           /* the sidebar dragged narrowest (src/api/layout.rs SIDEBAR_MIN) */
-  --side-panel-min: 340px;     /* the sidebar while a filament's or the printer's pages are open */
   --stage-min: 420px;          /* the stage left beside a sidebar dragged wide (STAGE_MIN) */
   --grip: 8px;                 /* what is dragged at an edge: the sidebar's */
 
@@ -113,6 +112,7 @@
 
   --z-raised: 1;               /* a sticky head over its rows */
   --z-overlay: 10;             /* what lies over the stage */
+  --z-window: 20;              /* the app's own windows (float-window.js) */
   --z-float: 30;               /* lists and filters */
   --z-menu: 40;
   --z-tip: 50;
@@ -1086,6 +1086,33 @@ dialog .row button { min-width: 84px; }
 #column-left.compact, #column-right.compact { z-index: 1; grid-column: 3; align-self: start; max-height: 100%; border-bottom-width: 1px; box-shadow: var(--shadow-float); }
 #column-left.compact { justify-self: start; border-bottom-right-radius: var(--radius-l); }
 #column-right.compact { justify-self: end; border-bottom-left-radius: var(--radius-l); }
+
+/* A window of the app's own over the plate (float-window.js): its head
+   moves it, its sides and corners size it, without a mark of their own. */
+.float-window {
+  position: absolute;
+  z-index: var(--z-window);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-3);
+  border-radius: var(--radius-l);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-float);
+}
+.float-window[hidden] { display: none; }
+.float-window header { cursor: move; touch-action: none; }
+.float-window header :is(button, label, input) { cursor: pointer; }
+.float-window:focus-within { border-color: var(--text-3); }
+.float-grip { position: absolute; z-index: 2; touch-action: none; }
+.float-grip:is(.n, .s) { right: 10px; left: 10px; height: 7px; cursor: ns-resize; }
+.float-grip:is(.w, .e) { top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+.float-grip:is(.nw, .ne, .sw, .se) { width: 12px; height: 12px; }
+.float-grip:is(.nw, .se) { cursor: nwse-resize; }
+.float-grip:is(.ne, .sw) { cursor: nesw-resize; }
+.float-grip:is(.n, .nw, .ne) { top: -4px; }
+.float-grip:is(.s, .sw, .se) { bottom: -4px; }
+.float-grip:is(.w, .nw, .sw) { left: -4px; }
+.float-grip:is(.e, .ne, .se) { right: -4px; }
 
 /* A section dragged by its title (side-columns.js): where it lands, the
    column as it will be or a bar between two sections. */

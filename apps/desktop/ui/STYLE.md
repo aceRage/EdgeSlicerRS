@@ -21,7 +21,7 @@ fixed-width face for values.
 | `style.css`, part 3 | The components, each written once |
 | `style.css`, part 4 | The page's parts, in the order they stand on it |
 | `printers.css` | The printer card and Printer Selection: only what is theirs alone |
-| `settings.css` | The pages of settings (`settings.js`; the process's, a filament's, the printer's): the switch and the box of text, which came with them, the option row, the pages' tabs, the search's list, the panel a filament's or the printer's pages open in; and the sidebar's width |
+| `settings.css` | The pages of settings (`settings.js`; the process's, a filament's, the printer's): the switch and the box of text, which came with them, the option row, the pages' tabs, the search's list, the window a filament's or the printer's pages open in; and the sidebar's width |
 | `gl/gl.css` | What lies over the 3D views that `gl/` draws: the navigator, the sliders, the position window, the labels |
 | `hosts.css` | Sending to printers (`hosts.js`): "Physical Printer" and "Send G-code to printer host" (`dialog.host-dialog`), the tick with its words (`label.tick`), the upload queue, and Device with a printer's page and its files |
 | `device-u1.css` | The "Status" of a Snapmaker U1 (`device-u1.js`): its four panels, readings, pads and drawn toolheads |
@@ -122,7 +122,7 @@ primary: make it plain.
 | `--control-s`, `-m`, `-l` | 22, 28, 32 px | Heights: a chip or an icon button; a field or a button; a table's head |
 | `--bar-height` | 40 px | The tab bar, and the strip's head beside it, whose hairlines meet |
 | `--menubar-height` | 28 px | The menu bar, in a browser only, over both |
-| `--side-min`, `--side-panel-min`, `--stage-min` | 300, 340, 420 px | The sidebar dragged narrowest; the sidebar while a filament's or the printer's pages are open; the stage left beside a sidebar dragged wide (the session's `SIDEBAR_MIN`, `STAGE_MIN`, `src/api/layout.rs`) |
+| `--side-min`, `--stage-min` | 300, 420 px | The sidebar dragged narrowest; the stage left beside a sidebar dragged wide (the session's `SIDEBAR_MIN`, `STAGE_MIN`, `src/api/layout.rs`) |
 | `--grip` | 8 px | What is dragged at an edge: the sidebar's, a column's |
 | `--font-ui` | The system's | Everything |
 | `--font-mono` | The system's fixed-width | A value that is a number: a field's number, a size in a table, a nozzle, a path |
@@ -356,23 +356,35 @@ of them), one in Chinese; the printer's ten (four extruders) four rows
 at 340 px in German. Left and Right go along them in reading order,
 across the rows, Home and End to the first and the last.
 
-### The panel: `#preset-panel`
+### The app's own windows (`float-window.js`, `.float-window`)
 
-A filament's or the printer's pages take the place of the sidebar's
-sections (`#side.presets-open` hides `#side-scroll`) and the sidebar widens
-to `clamp(340px, 30vw, 520px)` while they are open (`#plater.presets-open`);
-the status line and the profiles folder stay under them. Its head
-(`#preset-head`): the way back (`button.icon.tool`, a chevron, "Back to the
-sidebar [Esc]"), the title in `--size-title` with the preset's name under
-it cut with an ellipsis, the save button, the cog, the reset-all arrow and "Advanced". For a filament,
-`#preset-filaments` holds a numbered swatch for each filament
-(`aria-pressed` on the one shown, ringed in the accent). Then the search
-and the tabs (`.tabs.pages`, as the Process section's). All of that is
-the panel's `.fold-pin`, pinned at the top of its scroll (`#preset-scroll`)
-as the Process head is in the sidebar's (see "Sections that fold"); the
-page, or the search's list in its place, scrolls under it. Escape anywhere
-in it but in a list or a box of text goes back, and the keys go back to
-what opened it (not to a swatch moved by).
+A window over the plate that leaves everything else in use: no backdrop, no
+keys or clicks taken from the page. `floatWindow({ node, head, title, key,
+least, usual })` makes one of a child of `#plater` (so it is there on Prepare
+and Preview): moved by its `<header>`, sized by its sides and corners
+(`.float-grip`, no mark of their own, the pointer's shape tells). With the
+title focused, as it is when the window opens, the arrows move it, with Shift
+they size it, with Alt a pixel at a time. All of it stays on the page: a
+smaller page pushes it in, a larger one lets it back. Its place is kept for
+next time (`remembered`, `key`). It lies over the stage and its panels and
+under lists and menus (`--z-window`). A `<dialog>` stays the shell of what has
+to be answered first.
+
+### Settings of a filament or the printer: `#preset-panel`
+
+One window for the printer's and every filament's pages; the sidebar stays as it
+is behind it. It opens beside the sidebar, 480 by 760 px where there is room, and
+is at least 360 by 260. Its head (`#preset-head`): the title in `--size-title`
+with the preset's name under it cut with an ellipsis, the save button, the cog,
+the reset-all arrow, "Advanced" and a cross. Under it `#preset-filaments`: a
+"Printer" button and a numbered swatch for each filament (`aria-pressed` on
+the one shown, ringed in the accent). Then the search and the tabs
+(`.tabs.pages`, as the Process section's). All of that is the window's
+`.fold-pin`, pinned at the top of its scroll (`#preset-scroll`) as the Process
+head is in the sidebar's (see "Sections that fold"); the page, or the search's
+list in its place, scrolls under it. Escape anywhere in it but in a list or a box
+of text closes it, and the keys go back to what opened it (not to a swatch moved
+by).
 
 Opened by an edit icon (`button.icon.tool`, a pencil, "Click to edit
 preset"): in the last column of a filament's row, and at the right of the
@@ -482,7 +494,7 @@ buttons that change the list (`.of-list`) go with it. What was text there is
 an icon with a tooltip: "Flushing volumes", "Color Mixing Match", and
 "Process per nozzle" after the process's preset (pressed while the nozzles
 are shown one by one; pressed again, "Use one process").
-Folding hides both bodies. The panel of a filament's or the printer's
+Folding hides both bodies. The window of a filament's or the printer's
 pages has its head pinned the same way, with the same list. The
 sidebar's order is Printer, Filaments, Objects, Process: the
 long one last, where it can have the whole height when scrolled to.
@@ -497,8 +509,7 @@ with the section in the column there, at the right (`.tabs.pages.rail`): the sam
 names and keys (Up and Down too), the name shown beside the icon pointed at
 or focused, the number of settings changed as a badge. They stand at the
 top of the page's settings and move up in a low window; they are put away
-while the sidebar or the Process section is folded or a preset's panel is
-open. In the one-column layout, and with another column between the sidebar
+while the sidebar or the Process section is folded. In the one-column layout, and with another column between the sidebar
 and the stage, there are only tabs.
 
 ### Sections beside the view
