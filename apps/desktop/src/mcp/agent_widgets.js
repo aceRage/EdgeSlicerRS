@@ -40,7 +40,7 @@
 
   // ---- the page as text ----
 
-  const SECRET = /pass(word|code)|token|api.?key|access.?code|secret|serial/i;
+  const SECRET = /pass(word|code)|token|api.?key|access.?code|host-key|secret|serial/i;
   const secret = (node) => node.type === 'password' || SECRET.test(`${node.id} ${node.name || ''} ${keyOf(node) || ''}`);
   const keyOf = (node) => { const row = node.closest('.opt[data-key]'); return row ? row.dataset.key : null; };
   const ROLES = {

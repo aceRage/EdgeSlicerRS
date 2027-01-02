@@ -165,9 +165,15 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   app's data folder, the key in the store the Bambu codes are in (below).
   "Printer:" on Device and in the send dialog picks among them. Built:
   OctoPrint's API ("Octo/Klipper"), a Snapmaker U1 over its Moonraker,
-  and the Elegoo Centauri Carbon ("Elegoo Link"); `crates/edge-devices/src/hosts/`, with a
+  the Elegoo Centauri Carbon ("Elegoo Link"), and a Flashforge printer in
+  LAN-only mode ("Flashforge": Creator 5 and 5 Pro, and by the same
+  interface the Adventurer 5M, 5M Pro and AD5X; the sliced file with its
+  options and the slot of each filament; the check code is kept as the
+  other keys are; not tried on a real one yet);
+  `crates/edge-devices/src/hosts/`, with a
   mock of each printer in the tests. Nothing is asked of a printer
-  unless the person asks. "Upload and Print" to a U1 reads what its four
+  unless the person asks, and the network is searched only by "Search" in
+  a Flashforge printer's connection. "Upload and Print" to a U1 reads what its four
   toolheads hold, offers each filament the slice prints in (a support's,
   raft's or brim's too) the toolhead nearest its colour (to be changed by
   hand), refuses an empty toolhead unless told to go

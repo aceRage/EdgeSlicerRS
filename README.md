@@ -24,6 +24,7 @@ A 3D-printing slicer written in Rust: the next [EdgeSlicer](https://github.com/a
 - **Fewer interruptions.** A project with presets of its own opens without a popup; what was changed is said in a small notice in the corner.
 - **A smoother Preview.** Curved surfaces no longer show rings and blotches, and large prints turn more quickly.
 - **Export as STEP.** Parts that came from a STEP file keep their exact surfaces.
+- **Flashforge printers.** Send a plate to a Creator 5 or Creator 5 Pro with LAN-only mode on, and pick the slot for each filament.
 - **Caught up with EdgeSlicer 2.4.9.15**, its newest slicing changes included.
 - **Realistic View shows.** It casts shadows and darkens creases as soon as it is on, and is in Preview's View menu too.
 - **Better Copy and Mirror modes** on printers with two independent heads, and automatic brims that go by what really stands on the bed.

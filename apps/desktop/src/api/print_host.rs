@@ -25,18 +25,19 @@ use super::sent::Carried;
 use super::{Session, device::cloud, lock, needed, snapmaker_account::CLOUD};
 use crate::api::i18n::tr;
 use crate::hosts::{
-    self, Connection, HOST_TYPES, Options, Toolhead, Upload, elegoo,
+    self, Connection, HOST_TYPES, Options, Toolhead, Upload, elegoo, flashforge,
     kept::{self, Device, Held},
     sdcp_files,
     snapmaker::{self, FileFilament},
 };
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 16] = [
+pub(super) const JSON: [&str; 17] = [
     "print_host",
     "print_host_set",
     "print_host_pick",
     "print_host_test",
+    "print_host_search",
     "print_send_name",
     "print_send",
     "print_queue",
@@ -86,6 +87,7 @@ impl Printer {
             print_host_webui: self.text("print_host_webui"),
             printhost_cafile: self.text("printhost_cafile"),
             apikey: Some(self.text("printhost_apikey")).filter(|key| !key.is_empty()),
+            serial: self.text("flashforge_serial_number"),
             printer_model: self.model(),
         }
     }
@@ -126,6 +128,7 @@ pub(super) fn connection_of(device: &Device) -> Connection {
         print_host_webui: device.print_host_webui.clone(),
         printhost_cafile: device.printhost_cafile.clone(),
         apikey: None,
+        serial: device.serial.clone(),
         printer_model: device.printer_model.clone(),
     }
 }
@@ -231,6 +234,7 @@ impl Session {
             "print_host_set" => self.print_host_set(args),
             "print_host_pick" => self.print_host_pick(args),
             "print_host_test" => self.print_host_test(args),
+            "print_host_search" => self.print_host_search(),
             "print_send_name" => self.print_send_name(args),
             "print_send" => self.print_send(args),
             "print_queue" => Ok(self.hosts.queue.listing()),
@@ -450,10 +454,21 @@ impl Session {
             .iter()
             .any(|(key, _, built)| *built && *key == connection.host_type);
         let far = chosen.cloud.is_some();
+        let has_key =
+            (chosen.device.as_ref()).map_or(connection.apikey.is_some(), |device| device.has_key);
         let made = if far {
             self.host_of(&chosen)
         } else {
-            hosts::make(connection, self.hosts.timeouts)
+            // Whether there is a key is known without asking the store for it.
+            let kept = has_key.then(|| "kept".to_owned());
+            let apikey = connection.apikey.clone().or(kept);
+            hosts::make(
+                &Connection {
+                    apikey,
+                    ..connection.clone()
+                },
+                self.hosts.timeouts,
+            )
         };
         let route = match connection.host_type.as_str() {
             "octoprint" if snapmaker::is_u1(&model) => "snapmaker",
@@ -493,8 +508,8 @@ impl Session {
                 "print_host": address,
                 "print_host_webui": kept::split_login(&connection.print_host_webui).0,
                 "printhost_cafile": connection.printhost_cafile,
-                "has_api_key": (chosen.device.as_ref())
-                    .map_or(connection.apikey.is_some(), |device| device.has_key),
+                "serial": connection.serial,
+                "has_api_key": has_key,
                 "has_login": (chosen.device.as_ref())
                     .map_or(login.is_some(), |device| device.has_login),
             },
@@ -517,7 +532,7 @@ impl Session {
                 || matches!(route, "elegoolink" | "prusalink" | "prusaconnect"),
             "device_url": hosts::device_url(connection),
             "route": route,
-            "offers": { "elegoo": elegoo, "unload": unload },
+            "offers": { "elegoo": elegoo, "unload": unload, "flashforge": route == "flashforge" },
             "problem": problem,
             "bambu": bambu,
         }))
@@ -540,6 +555,7 @@ impl Session {
                 Some(Value::Null) => None,
                 _ => base.apikey.clone(),
             },
+            serial: field("serial", &base.serial),
             printer_model: base.printer_model.clone(),
         }
     }
@@ -622,6 +638,7 @@ impl Session {
             print_host_webui: webui,
             printhost_cafile: typed.printhost_cafile.clone(),
             printer_model: printer.model(),
+            serial: typed.serial.clone(),
             ..device.clone().unwrap_or_default()
         };
         if device.is_none() {
@@ -717,6 +734,54 @@ impl Session {
             Ok(()) => json!({ "ok": true, "message": host.test_ok() }),
             Err(reason) => json!({ "ok": false, "message": host.test_failed(&reason) }),
         })
+    }
+
+    /// "Browse ..." for a Flashforge printer (PhysicalPrinterDialog.cpp):
+    /// the network is asked once, now: `{ printers: [{ name, address,
+    /// serial, model }] }`.
+    fn print_host_search(&self) -> Result<Value, String> {
+        let found = flashforge::search(flashforge::place(), flashforge::SEARCH_EVERY)?;
+        Ok(json!({
+            "printers": found.iter().map(|one| json!({
+                "name": one.name, "address": one.address, "serial": one.serial, "model": one.model,
+            })).collect::<Vec<_>>(),
+            "nobody": tr("No Flashforge printers were discovered on the local network."),
+        }))
+    }
+
+    /// The plate as the sliced file a Flashforge printer takes
+    /// (`Plater::send_gcode_legacy`, `use_3mf`): its bytes, what Print
+    /// History keeps of it, and the notes of its pictures.
+    fn sliced_for_sending(
+        &self,
+        args: &Value,
+        done: &Arc<super::Done>,
+        name: &str,
+    ) -> Result<SlicedFile, String> {
+        let ready = self.sliced_project(args, false)?;
+        // The sliced file is of the plate shown.
+        if !ready.plates().iter().any(|(_, one)| Arc::ptr_eq(one, done)) {
+            return Err("Show the plate that is to be sent first.".into());
+        }
+        let folder = super::bambu_lan::bambu_folder()?;
+        let path = folder.join(flashforge::clean_name(name));
+        let written = (|| {
+            let saving = self.saving(&ready.choices, Some(&ready.file))?;
+            let pictures = super::export::pictures(args)?;
+            let drawn = super::gcode_pictures::Drawn::of(args)?;
+            let (_, notes) = ready.write(&path, saving, false, pictures, &drawn)?;
+            let data = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let carried = self.sent_store().and_then(|_| Carried::passing(&path));
+            Ok(SlicedFile {
+                data,
+                carried,
+                notes,
+            })
+        })();
+        // The folder is this send's own, with the one file in it.
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&folder);
+        written
     }
 
     /// The name "Send G-code to printer host" offers: the printer's
@@ -829,6 +894,12 @@ impl Session {
             ),
             None => (name, connection.print_host.clone()),
         };
+        let to_flashforge = inbox.is_none() && connection.host_type == "flashforge";
+        let name = if to_flashforge {
+            flashforge::sliced_name(&name)
+        } else {
+            name
+        };
         let shown = match chosen.cloud {
             Some(_) => tr("Snapmaker cloud"),
             None => hosts::Address::parse(&address)?.shown().to_owned(),
@@ -847,11 +918,8 @@ impl Session {
                 None => Vec::new(),
             };
             apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
-            let mapping = match args["options"]["mapping"].as_array() {
-                Some(chosen) => chosen
-                    .iter()
-                    .map(|t| t.as_i64().map_or(-1, |t| t as i32))
-                    .collect(),
+            let mapping = match mapping_of(args) {
+                Some(chosen) => chosen,
                 None => snapmaker::first_offer(&file, &heads, done.sliced.tools.is_some()),
             };
             if let Some(problem) = send_problem(
@@ -868,10 +936,39 @@ impl Session {
         } else {
             Vec::new()
         };
-        let text = Arc::new(text.into_owned());
+        // A Flashforge printer: each filament's slot, checked against what
+        // the slots hold now.
+        let station = to_flashforge && start && flag("station");
+        let slots = if to_flashforge && start {
+            let file = file_filaments(&done.sliced);
+            let slots = match host.toolheads().filter(|_| station) {
+                Some(slots) => Some(slots?),
+                None if station => {
+                    return Err(tr("This printer does not report a material station."));
+                }
+                None => None,
+            };
+            let own = done.sliced.tools.is_some();
+            let heads = slots.as_deref().unwrap_or_default();
+            let mapping =
+                mapping_of(args).unwrap_or_else(|| flashforge::first_offer(&file, heads, own));
+            if let Some(problem) = flashforge::mapping_problem(&file, &mapping, slots.as_deref()) {
+                return Err(problem);
+            }
+            flashforge::matched(&file, &mapping, heads)
+        } else {
+            Vec::new()
+        };
+        let (text, carried, notes) = if to_flashforge {
+            let file = self.sliced_for_sending(args, &done, &name)?;
+            (Arc::new(file.data), file.carried, file.notes)
+        } else {
+            let text = Arc::new(text.into_owned());
+            (text.clone(), Some(Carried::Text(text)), notes)
+        };
         let upload = Upload {
             name,
-            data: text.clone(),
+            data: text,
             start,
             options: Options {
                 timelapse: flag("timelapse"),
@@ -883,6 +980,9 @@ impl Session {
                 bed_level: flag("bed_level"),
                 flow_calibrate: flag("flow_calibrate"),
                 time_lapse: flag("time_lapse"),
+                first_layer_inspection: flag("first_layer_inspection"),
+                station,
+                slots,
             },
         };
         let way = Way {
@@ -898,14 +998,16 @@ impl Session {
                 None => plain_name(
                     &chosen.name,
                     &connection.print_host,
-                    &[connection.apikey.as_deref().unwrap_or_default()],
+                    &[
+                        connection.apikey.as_deref().unwrap_or_default(),
+                        &connection.serial,
+                    ],
                 ),
             },
             file: upload.name.clone(),
         };
         let plates = [(plate, done.clone())];
-        let sending = (self.sending(args, &plates, &way)?)
-            .carrying(self.sent_store(), || Some(Carried::Text(text)));
+        let sending = (self.sending(args, &plates, &way)?).carrying(self.sent_store(), || carried);
         let used = self.spools_used(&plates);
         let session = Arc::downgrade(self);
         let sent = Box::new(move |started: bool| {
@@ -935,6 +1037,9 @@ impl Session {
         let (done, _) = self.done(args)?;
         let (_, chosen) = self.target(args)?;
         let host = self.host_of(&chosen)?;
+        if chosen.connection.host_type == "flashforge" {
+            return self.printer_slots(args, &done, &chosen, host.as_ref());
+        }
         let mut heads = host
             .toolheads()
             .ok_or("This printer does not say what its toolheads hold.")??;
@@ -944,11 +1049,8 @@ impl Session {
         };
         let mut file = file_filaments(&done.sliced);
         apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
-        let mapping: Vec<i32> = match args.get("mapping").and_then(Value::as_array) {
-            Some(chosen) => chosen
-                .iter()
-                .map(|t| t.as_i64().map_or(-1, |t| t as i32))
-                .collect(),
+        let mapping: Vec<i32> = match mapping_in(args) {
+            Some(chosen) => chosen,
             None => snapmaker::first_offer(&file, &heads, done.sliced.tools.is_some()),
         };
         let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
@@ -956,12 +1058,43 @@ impl Session {
             "printer": chosen.name,
             "state": state,
             "toolheads": heads.iter().map(toolhead_json).collect::<Vec<_>>(),
-            "filaments": file.iter().map(|f| json!({ "index": f.index, "number": f.number, "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
+            "filaments": filaments_json(&file),
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
             "own_tools": done.sliced.tools.is_some(),
             "unloads": host.unloads()?,
             "problem": send_problem(&file, &mapping, &heads, &chosen.name, force, &done.sliced.settings),
+        }))
+    }
+
+    /// The same for a Flashforge printer's slots, with `station`: whether
+    /// it says it has any.
+    fn printer_slots(
+        &self,
+        args: &Value,
+        done: &super::Done,
+        chosen: &Chosen,
+        host: &dyn hosts::Host,
+    ) -> Result<Value, String> {
+        let slots = host.toolheads().transpose()?;
+        let file = file_filaments(&done.sliced);
+        let heads = slots.as_deref().unwrap_or_default();
+        let own = done.sliced.tools.is_some();
+        let mapping =
+            mapping_in(args).unwrap_or_else(|| flashforge::first_offer(&file, heads, own));
+        let on = slots.is_some() && args.get("station").and_then(Value::as_bool) != Some(false);
+        let used = slots.as_deref().filter(|_| on);
+        Ok(json!({
+            "printer": chosen.name,
+            "state": "",
+            "station": slots.is_some(),
+            "toolheads": heads.iter().map(toolhead_json).collect::<Vec<_>>(),
+            "filaments": filaments_json(&file),
+            "warnings": if on { flashforge::mapping_warnings(&file, &mapping) } else { Vec::new() },
+            "problem": flashforge::mapping_problem(&file, &mapping, used),
+            "mapping": mapping,
+            "own_tools": own,
+            "unloads": true,
         }))
     }
 
@@ -1094,6 +1227,40 @@ impl Session {
     }
 }
 
+/// A plate as the sliced file that is sent, what Print History keeps of
+/// it, and what is to be said of its pictures.
+struct SlicedFile {
+    data: Vec<u8>,
+    carried: Option<Carried>,
+    notes: Vec<String>,
+}
+
+/// A mapping as the page sends one: a toolhead or slot (from 0) for each of
+/// the file's filaments, -1 for none.
+fn mapping_in(args: &Value) -> Option<Vec<i32>> {
+    let chosen = args.get("mapping")?.as_array()?;
+    Some(
+        (chosen.iter())
+            .map(|one| {
+                one.as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .unwrap_or(-1)
+            })
+            .collect(),
+    )
+}
+
+/// The one among a send's options.
+fn mapping_of(args: &Value) -> Option<Vec<i32>> {
+    mapping_in(args.get("options")?)
+}
+
+fn filaments_json(file: &[FileFilament]) -> Value {
+    (file.iter())
+        .map(|f| json!({ "index": f.index, "number": f.number, "color": f.color, "type": f.filament_type, "used": f.used }))
+        .collect()
+}
+
 /// The choices a start from Storage is made with: the Centauri Carbon's
 /// last send ("Time-lapse", "Heated Bed Leveling", the plate side), as the
 /// page remembers them (PrintHostDialogs.cpp keeps them in `recent`).
@@ -1144,6 +1311,7 @@ pub(super) fn device_json(device: &Device, last_used: bool) -> Value {
         "print_host": device.print_host,
         "print_host_webui": device.print_host_webui,
         "printhost_cafile": device.printhost_cafile,
+        "serial": device.serial,
         "has_api_key": device.has_key,
         "has_login": device.has_login,
         "last_used": last_used,

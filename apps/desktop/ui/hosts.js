@@ -250,10 +250,66 @@ function hostNote() {
   if (type === 'octoprint' && info.route === 'snapmaker') {
     notes.push('A Snapmaker U1 is sent to over its Moonraker on the local network, as the reference sends to one there; it asks for no key.');
   }
+  if (type === 'flashforge') notes.push('On the printer\'s screen, turn on LAN-only mode: the check code is shown there, and the serial number in the settings. Older Flashforge printers without a check code cannot be sent to from here.');
   if (type === 'elegoolink') notes.push('The Centauri Carbon is started over its websocket, on port 3030 of the same address.');
   notes.push('Kept for this printer model in this app\'s data folder, never in a project.');
   $('host-note').textContent = notes.join(' ');
 }
+
+// A Flashforge printer has a serial number and a check code, and no page or
+// certificate of its own; its code is seen while it is typed, as a Bambu Lab
+// printer's access code is.
+function hostFields() {
+  const flashforge = $('host-type').value === 'flashforge';
+  for (const id of ['host-serial-row', 'host-search']) $(id).hidden = !flashforge;
+  for (const id of ['host-webui-row', 'host-cafile-row', 'host-cafile-hint']) $(id).hidden = flashforge;
+  $('host-found').hidden = true;
+  $('host-key').type = flashforge ? 'text' : 'password';
+  $('host-key-label').textContent = flashforge ? t('Check Code') : t('API Key / Password');
+  hostNote();
+}
+
+// "Search": the network is asked once, and a printer that answered fills
+// the fields in (PhysicalPrinterDialog.cpp, "Browse ...").
+let hostSearch = 0;
+async function searchHosts() {
+  const turn = ++hostSearch;
+  const box = $('host-found');
+  const button = $('host-search');
+  const show = (...lines) => { box.hidden = false; box.replaceChildren(...lines); };
+  button.disabled = true;
+  show(el('span', { className: 'quiet', textContent: t('Searching…') }));
+  let answer;
+  let problem = '';
+  try {
+    answer = await call('print_host_search');
+  } catch (error) {
+    problem = error.message;
+  }
+  button.disabled = false;
+  if (turn !== hostSearch || !$('host-dialog').open || $('host-type').value !== 'flashforge') return;
+  if (problem || !answer.printers.length) {
+    show(el('span', { className: problem ? 'error' : 'quiet', textContent: problem || answer.nobody }));
+    return;
+  }
+  show(...answer.printers.map((printer) => {
+    const row = el('button', { type: 'button' }, el('strong', { textContent: printer.name || printer.model }), ` ${printer.address} · ${printer.serial}`);
+    row.addEventListener('click', () => {
+      $('host-address').value = printer.address;
+      $('host-serial').value = printer.serial;
+      if (!$('host-name').value.trim()) $('host-name').value = printer.name;
+      const { model } = hostsState.info;
+      if (printer.model && model && printer.model !== model) {
+        show(el('span', { className: 'warn', textContent: fmt(t('This printer reports itself as a %1%, but the printer preset is for a %2%. Select a %1% printer preset before sending to it.'), printer.model, model) }));
+      } else {
+        box.hidden = true;
+      }
+      $('host-key').focus();
+    });
+    return row;
+  }));
+}
+$('host-search').addEventListener('click', () => attempt(searchHosts));
 
 function typedConnection() {
   const typed = {
@@ -263,6 +319,7 @@ function typedConnection() {
     print_host: $('host-address').value.trim(),
     print_host_webui: $('host-webui').value.trim(),
     printhost_cafile: $('host-cafile').value.trim(),
+    serial: $('host-serial').value.trim(),
   };
   const key = $('host-key').value;
   if (key) typed.apikey = key;
@@ -282,7 +339,7 @@ async function openConnection(id) {
   const device = id ? info.devices.find((one) => one.id === id) : null;
   hostDevice = device ? device.id : null;
   // A new one starts from the kind in force (`on_add`).
-  hostNow = device || { name: '', host_type: info.connection.host_type, print_host: '', print_host_webui: '', printhost_cafile: '', has_api_key: false, has_login: false };
+  hostNow = device || { name: '', host_type: info.connection.host_type, print_host: '', print_host_webui: '', printhost_cafile: '', serial: '', has_api_key: false, has_login: false };
   hostKeyCleared = false;
   $('host-title').textContent = device ? t('Edit the device') : t('Add a device');
   $('host-printer').textContent = info.model || info.printer;
@@ -291,11 +348,12 @@ async function openConnection(id) {
   $('host-address').value = hostNow.print_host;
   $('host-address').placeholder = hostNow.has_login ? 'Its user and password are kept' : '';
   $('host-webui').value = hostNow.print_host_webui;
+  $('host-serial').value = hostNow.serial;
   $('host-key').value = '';
   $('host-cafile').value = hostNow.printhost_cafile;
   $('host-result').hidden = true;
   showKeyField();
-  hostNote();
+  hostFields();
   const dialog = $('host-dialog');
   dialog.returnValue = 'cancel';
   dialog.showModal();
@@ -309,7 +367,9 @@ function hostResult(ok, text) {
   result.textContent = ok ? `${t('Success!')}\n${text}` : text;
 }
 
-$('host-type').addEventListener('change', hostNote);
+$('host-type').addEventListener('change', hostFields);
+// A code typed is not left in a closed dialog.
+$('host-dialog').addEventListener('close', () => { $('host-key').value = ''; });
 $('host-key').addEventListener('input', () => { if ($('host-key').value) hostKeyCleared = false; });
 $('host-key-clear').addEventListener('click', () => {
   hostKeyCleared = true;
@@ -457,6 +517,18 @@ async function openSend() {
   await closed;
 }
 
+// The options of a Flashforge send: each tick, the name it is kept under
+// (as the reference's), and how it starts.
+const FLASHFORGE_TICKS = [
+  ['send-ff-leveling', 'flashforge_leveling_before_print', '1'],
+  ['send-ff-timelapse', 'flashforge_timelapse_video', '0'],
+  ['send-ff-flow', 'flashforge_flow_calibration', '0'],
+  ['send-ff-inspect', 'flashforge_first_layer_inspection', '0'],
+];
+
+// A Flashforge printer takes the sliced file, by its double ending.
+const sendEnding = (info) => (info && info.offers.flashforge ? '.gcode.3mf' : '.gcode');
+
 // The dialog for one printer: what it offers, and nothing kept from the
 // one shown before it.
 function showSend(info, project) {
@@ -476,6 +548,20 @@ function showSend(info, project) {
     $('send-leveling').checked = remembered.get('elegoolink_heated_bed_leveling') === '1';
     $(`send-plate-${fileSide}`).checked = true;
   }
+  // A Flashforge printer's, as last chosen; the station is on where there
+  // is one (`FlashforgePrintHostSendDialog::init`).
+  const flashforge = Boolean(info.offers.flashforge);
+  $('send-flashforge').hidden = !flashforge || !info.can_send;
+  if (flashforge) {
+    for (const [id, key, first] of FLASHFORGE_TICKS) $(id).checked = (remembered.get(key) ?? first) === '1';
+    $('send-ff-station').checked = true;
+    $('send-ff-station').disabled = true;
+  }
+  const ending = sendEnding(info);
+  const other = ending === '.gcode' ? '.gcode.3mf' : '.gcode';
+  const name = $('send-name').value;
+  if (name.endsWith(other) && !name.endsWith(ending)) $('send-name').value = name.slice(0, -other.length) + ending;
+  else if (ending === '.gcode.3mf' && name.endsWith('.gcode')) $('send-name').value = `${name}.3mf`;
   const plateWarn = () => {
     const side = $('send-plate-b').checked ? 'b' : 'a';
     $('send-plate-warn').hidden = side === fileSide;
@@ -505,7 +591,7 @@ function showSend(info, project) {
     $('send-print').disabled = !info.can_send;
     $('send-u1').hidden = ace || !u1;
     $('send-unload-row').hidden = ace || !unload;
-    if (!ace && u1) loadToolheads(project.id, project.plate ?? undefined);
+    if (!ace && (u1 || (flashforge && info.can_send))) loadToolheads(project.id, project.plate ?? undefined);
   };
   $('send-ace-address').title = t('The printer\'s IP address or host name, as in http://<printer>/multiace/. EdgeSlicer sends no password or key: multiACE\'s inbox is open on the local network.');
   $('send-ace-address').value = multiaceAddress(info);
@@ -546,23 +632,28 @@ let toolheadTurn = 0;
 
 const swatch = (color) => el('span', { className: 'swatch', style: color ? `background:${color}` : '' });
 
+// Where the mapping is drawn: a U1's toolheads or a Flashforge's slots.
+const mapParts = () => (hostsState.send && hostsState.send.offers.flashforge ? [$('send-ff-map'), $('send-ff-note')] : [$('send-map'), $('send-map-note')]);
+
 async function loadToolheads(project, plate, mapping) {
   const turn = ++toolheadTurn;
+  const flashforge = Boolean(hostsState.send && hostsState.send.offers.flashforge);
+  const station = flashforge ? $('send-ff-station').checked : undefined;
+  const [map, note] = mapParts();
   const device = (hostsState.send && hostsState.send.device) || undefined;
-  const note = $('send-map-note');
   if (!mapping) {
     note.className = 'quiet';
-    note.textContent = 'Reading what the toolheads hold…';
-    $('send-map').replaceChildren();
+    note.textContent = flashforge ? 'Reading what the slots hold…' : 'Reading what the toolheads hold…';
+    map.replaceChildren();
   }
   let answer;
   try {
-    answer = await call('printer_toolheads', { project, device, plate, mapping });
+    answer = await call('printer_toolheads', { project, device, plate, mapping, station });
   } catch (error) {
     if (turn !== toolheadTurn) return;
     hostsState.toolheads = null;
     note.className = 'error';
-    note.textContent = `What the toolheads hold could not be read: ${error.message}`;
+    note.textContent = flashforge ? error.message : `What the toolheads hold could not be read: ${error.message}`;
     return;
   }
   if (turn !== toolheadTurn) return;
@@ -580,35 +671,54 @@ function showToolheads() {
   const answer = hostsState.toolheads;
   if (!answer) return;
   const heads = answer.toolheads;
+  const [map, note] = mapParts();
+  const flashforge = answer.station !== undefined;
+  if (flashforge) {
+    $('send-ff-station').disabled = !answer.station;
+    if (!answer.station) $('send-ff-station').checked = false;
+  }
+  const mapped = !flashforge || $('send-ff-station').checked;
   // The nozzles are named where they are not all alike.
   const nozzle = (head) => (head.nozzle ? ` · ${head.nozzle} mm${head.flow === 'high_flow' ? ` ${t('High Flow')}` : ''}` : '');
   const unlike = new Set(heads.map(nozzle)).size > 1;
   const label = (head) => `${head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}${unlike ? nozzle(head) : ''}`;
-  $('send-map').replaceChildren(...answer.filaments.filter((filament) => filament.used).map((filament) => {
-    const select = el('select', { ariaLabel: `Toolhead for filament ${filament.number}` });
-    fill(select, heads.map((head) => String(head.index)), String(hostsState.mapping[filament.index]), heads.map(label));
+  map.replaceChildren(...answer.filaments.filter((filament) => filament.used && mapped).map((filament) => {
+    const select = el('select', { ariaLabel: `${flashforge ? 'Slot' : 'Toolhead'} for filament ${filament.number}` });
+    const offered = heads.map((head) => [String(head.index), label(head)]);
+    // None that fits yet: said, not the first one shown as if it were chosen.
+    if (flashforge && !heads.some((head) => head.index === hostsState.mapping[filament.index])) offered.unshift(['-1', t('None')]);
+    fill(select, offered.map(([value]) => value), String(hostsState.mapping[filament.index]), offered.map(([, words]) => words));
     select.addEventListener('change', () => {
       hostsState.mapping = hostsState.mapping.slice();
       hostsState.mapping[filament.index] = Number(select.value);
       const project = state.project;
       attempt(() => loadToolheads(project.id, project.plate ?? undefined, hostsState.mapping));
     });
-    const head = heads[hostsState.mapping[filament.index]];
+    const head = heads.find((one) => one.index === hostsState.mapping[filament.index]);
     return el('tr', {},
       el('td', {}, swatch(filament.color), ` ${filament.number} ${filament.type}`),
       el('td', { textContent: '→' }),
       el('td', {}, head ? swatch(head.loaded ? head.color : '') : '', ' ', select));
   }));
-  const note = $('send-map-note');
   const lines = [...answer.warnings];
   if (!answer.unloads) lines.push('The filaments stay loaded after the print: this printer cannot be told through the account to unload them.');
   if (answer.problem) lines.unshift(answer.problem);
   if (answer.state === 'printing' || answer.state === 'paused') lines.unshift(`${answer.printer} is ${answer.state === 'paused' ? 'paused mid-print' : 'printing'}.`);
   note.className = answer.problem ? 'warn' : 'quiet';
+  if (flashforge) {
+    if (!lines.length) lines.push(answer.station ? fmt(t('Detected %d IFS slots on printer.'), heads.length) : t('This printer does not report a material station.'));
+    note.textContent = lines.join('\n');
+    return;
+  }
   note.textContent = lines.join('\n') || (answer.own_tools
     ? 'Each filament on the toolhead it was sliced for.'
     : 'Each filament on the toolhead nearest its colour; change any before "Upload and Print".');
 }
+
+$('send-ff-station').addEventListener('change', () => {
+  const { project } = state;
+  if (project) attempt(() => loadToolheads(project.id, project.plate ?? undefined, hostsState.mapping.length ? hostsState.mapping : undefined));
+});
 
 // The reference's two questions about the name, asked before it is sent.
 async function nameAccepted(name) {
@@ -616,8 +726,9 @@ async function nameAccepted(name) {
     const yes = await confirmBox('EdgeSlicerRS', fmt(t('The filename \'%s\' contains special characters (#, *, ;, \\, /, :, ", <, >, or |) which may cause issues.Do you wish to continue?'), name), t('Yes'), t('No'));
     if (!yes) return false;
   }
-  if (!name.toLowerCase().endsWith('.gcode')) {
-    return confirmBox('EdgeSlicerRS', fmt(t('Upload filename doesn\'t end with "%s". Do you wish to continue?'), '.gcode'), t('Yes'), t('No'));
+  const ending = sendEnding(hostsState.send);
+  if (!name.toLowerCase().endsWith(ending)) {
+    return confirmBox('EdgeSlicerRS', fmt(t('Upload filename doesn\'t end with "%s". Do you wish to continue?'), ending), t('Yes'), t('No'));
   }
   return true;
 }
@@ -666,6 +777,22 @@ $('send-form').addEventListener('submit', (event) => {
         options.force = true;
       }
     }
+    const flashforge = Boolean(info.offers.flashforge);
+    if (flashforge) {
+      for (const [id, key] of FLASHFORGE_TICKS) remembered.set(key, $(id).checked ? '1' : '0');
+      options.leveling = $('send-ff-leveling').checked;
+      options.timelapse = $('send-ff-timelapse').checked;
+      options.flow_calibrate = $('send-ff-flow').checked;
+      options.first_layer_inspection = $('send-ff-inspect').checked;
+      options.station = $('send-ff-station').checked;
+      if (start) {
+        if (hostsState.toolheads && hostsState.toolheads.problem) {
+          say(hostsState.toolheads.problem, true);
+          return;
+        }
+        options.mapping = hostsState.mapping.length ? hostsState.mapping : undefined;
+      }
+    }
     const toDevice = $('send-device').checked;
     remembered.set('open_device_tab_post_upload', toDevice ? '1' : '0');
     const project = state.project;
@@ -674,6 +801,7 @@ $('send-form').addEventListener('submit', (event) => {
       ...which,
       gcode_pictures: await window.gcodePictures(which),
       covers: await window.sentCovers(project.id),
+      pictures: flashforge ? await window.slicedPictures(project.id, false).catch(() => ({})) : undefined,
       name,
       start,
       options,
