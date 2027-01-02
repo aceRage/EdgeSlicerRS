@@ -250,7 +250,7 @@ function hostNote() {
   if (type === 'octoprint' && info.route === 'snapmaker') {
     notes.push('A Snapmaker U1 is sent to over its Moonraker on the local network, as the reference sends to one there; it asks for no key.');
   }
-  if (type === 'flashforge') notes.push('The serial number and the check code are on the printer\'s screen, in its settings; the check code is where LAN-only mode is turned on, which it has to be. Older Flashforge printers without a check code cannot be sent to from here.');
+  if (type === 'flashforge') notes.push('On the printer\'s screen, turn on LAN-only mode: the check code is shown there, and the serial number in the settings. Older Flashforge printers without a check code cannot be sent to from here.');
   if (type === 'elegoolink') notes.push('The Centauri Carbon is started over its websocket, on port 3030 of the same address.');
   notes.push('Kept for this printer model in this app\'s data folder, never in a project.');
   $('host-note').textContent = notes.join(' ');
