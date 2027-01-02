@@ -1361,7 +1361,7 @@ impl Host for Creality {
     }
 
     fn start_check(&self, _name: &str, _options: &Options) -> Result<StartCheck, String> {
-        let (model, now) = self.everything(Some(false))?;
+        let (model, now) = self.everything(None)?;
         let state = state_of(&now);
         // "preparing" is not sure enough to refuse for, as in `upload`.
         let busy = matches!(state, "printing" | "paused") || homing(&now);
