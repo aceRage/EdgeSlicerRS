@@ -1336,7 +1336,8 @@ function renderStorageDetails() {
   $('storage-delete').disabled = storageBusy;
 }
 
-// A Flashforge printer has no command that deletes a file.
+// A Flashforge printer has no command that deletes a file, and a Creality's
+// is not known.
 const storageDeletes = () => !(hostsState.info && hostsState.info.storage_delete === false);
 
 const storageCall = () => ({ project: storageOn.project, device: storageOn.device });

@@ -616,8 +616,10 @@ function drawAxes(caps, r) {
   $('dv-e').querySelector('.hole').style.fill = held && held.color ? held.color : '';
   $('dv-z-label').textContent = jog.z_label;
   $('dv-e-box').hidden = !jog.extrude;
+  // A Creality's axes are homed from here, not moved.
+  $('dv-axes').classList.toggle('dv-home-only', Boolean(caps.home_only));
   // As the reference, the axes are off while a print runs.
-  const running = r && ['printing', 'preparing', ...(caps.family === 'elegoo' ? ['paused', 'busy'] : [])].includes(r.state);
+  const running = r && ['printing', 'preparing', ...(caps.family === 'elegoo' || caps.home_only ? ['paused', 'busy'] : [])].includes(r.state);
   $('dv-axes').classList.toggle('dv-off', Boolean(running));
 }
 
@@ -628,12 +630,12 @@ function drawSlots(caps, r) {
   drawWithdraw(r);
   drawPanels(r);
   if (!shown) return;
-  $('dv-slots-title').textContent = { ams: t('AMS'), canvas: t('CANVAS'), ifs: t('IFS'), toolheads: t('Toolheads') }[caps.slots];
+  $('dv-slots-title').textContent = { ams: t('AMS'), canvas: t('CANVAS'), ifs: t('IFS'), cfs: t('CFS'), holders: t('Spool holders'), toolheads: t('Toolheads') }[caps.slots];
   const groups = r ? r.slots : [];
   // The one spool of a Carbon 2 without a CANVAS (`elegoo_filament`).
   if (caps.slots === 'canvas' && groups[0].slots.some((slot) => slot.can && slot.can.unit < 0)) $('dv-slots-title').textContent = groups[0].name;
   const box = $('dv-slots');
-  const drawn = JSON.stringify([groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
+  const drawn = JSON.stringify([caps.slots, groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
   if (box.dataset.for !== drawn) {
     // Drawn again only when something changed: the keys stay where they are.
     const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.slot : null;
@@ -1153,6 +1155,7 @@ function drawCamera(caps, r) {
   const url = caps.camera && r && r.camera && framable(r.camera) ? r.camera : null;
   const kind = caps.camera_frames ? 'frames' : url;
   $('dv-camera-card').hidden = !(caps.camera_frames || unavailable || url);
+  $('dv-camera-card').classList.toggle('dv-noted', Boolean(unavailable));
   if (unavailable) {
     stopCamera();
     cameraNote(unavailable);

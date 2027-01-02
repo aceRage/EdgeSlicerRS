@@ -37,8 +37,9 @@ The EdgeSlicer Mobile Hub: phones on your network see and control your printers.
   edge-hub add --name NAME --address ADDRESS [--type TYPE] [--model MODEL] [--key]
                  [--serial NUMBER]
       Adds a printer. TYPE: octoprint (also Klipper; the default),
-      elegoolink, prusalink, flashforge. --key: its key, password or check
-      code, asked for. --serial: a Flashforge printer's serial number.
+      elegoolink, prusalink, flashforge, crealityprint. --key: its key,
+      password or check code, asked for. --serial: a Flashforge printer's
+      serial number.
   edge-hub list            The printers
   edge-hub remove ID       Forgets a printer
 
@@ -438,7 +439,14 @@ fn decide(folder: &Path, code: Option<&str>) -> Result<(), String> {
 fn add(folder: &Path, options: &Options) -> Result<(), String> {
     let address = options.value("--address")?.ok_or("--address is needed")?;
     let host_type = options.value("--type")?.unwrap_or("octoprint");
-    if !["octoprint", "elegoolink", "prusalink", "flashforge"].contains(&host_type) {
+    let known = [
+        "octoprint",
+        "elegoolink",
+        "prusalink",
+        "flashforge",
+        "crealityprint",
+    ];
+    if !known.contains(&host_type) {
         return Err(format!(
             "{host_type} is not a type this hub can ask (edge-hub help)"
         ));

@@ -493,6 +493,7 @@ impl Device for Bambu {
                 // slot of a rack, it moves.
                 extrude: !special,
             }),
+            home_only: false,
             slots: Some("ams"),
             camera: false,
             camera_page: false,

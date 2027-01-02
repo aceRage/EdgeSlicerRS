@@ -40,6 +40,10 @@ pub struct State {
     pub fails: i64,
     /// Says this instead of JSON to everything.
     pub garbage: Option<String>,
+    /// The commands it takes and does nothing of ("pause", "lightSw", ...).
+    pub ignores: Vec<&'static str>,
+    /// How many more questions it says it homes for.
+    pub homes: u32,
     /// Hangs up on whoever asks.
     pub hangs_up: bool,
     /// The messages it was sent, "ok" to a heartbeat too.
@@ -62,6 +66,9 @@ pub fn k3() -> State {
         para: json!({
             "state": 0, "printFileName": "", "printProgress": 0, "printLeftTime": 0,
             "withSelfTest": 0, "err": { "errcode": 0, "key": 0, "value": "" },
+            "deviceState": 0, "bedTemp0": "27.5", "targetBedTemp0": 0, "maxBedTemp": 120, "boxTemp": 26,
+            "modelFanPct": 0, "caseFanPct": 0, "auxiliaryFanPct": 0, "curFeedratePct": 100, "lightSw": 1,
+            "layer": 0, "TotalLayer": 0,
         }),
         parts: json!({
             "boxsInfo": { "materialBoxs": [
@@ -87,6 +94,8 @@ pub fn k3() -> State {
         starts: true,
         fails: 0,
         garbage: None,
+        ignores: Vec::new(),
+        homes: 0,
         hangs_up: false,
         told: Vec::new(),
         asked: 0,
@@ -94,11 +103,52 @@ pub fn k3() -> State {
     }
 }
 
-/// A K2 Plus with the same CFS and its spool holder.
+/// A K2 Plus with the same CFS and its spool holder; one nozzle, and a
+/// chamber that is heated.
 pub fn k2_plus() -> State {
     let mut state = k3();
+    for (key, value) in [
+        ("nozzleTemp", 29),
+        ("targetNozzleTemp", 0),
+        ("maxNozzleTemp", 350),
+        ("targetBoxTemp", 0),
+        ("maxBoxTemp", 60),
+    ] {
+        state.para[key] = json!(value);
+    }
+    for key in ["nozzleState", "nozzleList", "nozzleFilament"] {
+        state.parts.as_object_mut().unwrap().remove(key);
+    }
     state.info["model"] = json!("F008");
     state.parts["boxsInfo"]["materialBoxs"][1]["model"] = json!("MF003");
+    state
+}
+
+/// The same at a print of 120 layers.
+pub fn printing(mut state: State) -> State {
+    for (key, value) in [
+        ("state", json!(1)),
+        ("printFileName", json!(format!("{FOLDER}/Gear.gcode"))),
+        ("printProgress", json!(42)),
+        ("printLeftTime", json!(4210)),
+        ("layer", json!(41)),
+        ("TotalLayer", json!(120)),
+        ("bedTemp0", json!("60.2")),
+        ("targetBedTemp0", json!(60)),
+        ("modelFanPct", json!(70)),
+    ] {
+        state.para[key] = value;
+    }
+    if let Some(first) = state.parts.pointer_mut("/nozzleState/nozzles/0") {
+        first["temperature"] = json!(219);
+        first["targetTemp"] = json!(220);
+    }
+    if let Some(box_one) = state.parts.pointer_mut("/boxsInfo/materialBoxs/1") {
+        box_one["humidity"] = json!(35);
+        box_one["temp"] = json!(28);
+        box_one["materials"][0]["selected"] = json!(1);
+        box_one["materials"][0]["percent"] = json!(64);
+    }
     state
 }
 
@@ -131,7 +181,14 @@ fn answers(state: &mut State, message: &Value) -> Vec<Value> {
     if message["method"] == "get" {
         for key in params.as_object().into_iter().flat_map(|all| all.keys()) {
             match key.as_str() {
-                "ReqPrinterPara" => out.push(state.para.clone()),
+                "ReqPrinterPara" => {
+                    let homes = json!(if state.homes > 0 { 7 } else { 0 });
+                    if let Some(now) = state.para.get_mut("deviceState") {
+                        *now = homes;
+                    }
+                    state.homes = state.homes.saturating_sub(1);
+                    out.push(state.para.clone());
+                }
                 "reqGcodeFile" => {
                     state.asked += 1;
                     if state.lists_after.is_some_and(|after| state.asked > after)
@@ -149,6 +206,27 @@ fn answers(state: &mut State, message: &Value) -> Vec<Value> {
             }
         }
         return out;
+    }
+    for (key, value) in params.as_object().into_iter().flatten() {
+        if state.ignores.contains(&key.as_str()) {
+            continue;
+        }
+        let is = |one: i64| *value == json!(one);
+        let now = match key.as_str() {
+            "pause" => ("state", json!(if is(1) { 5 } else { 1 })),
+            "stop" => ("state", json!(4)),
+            "lightSw" => ("lightSw", value.clone()),
+            "setFeedratePct" => ("curFeedratePct", value.clone()),
+            "nozzleTempControl" => ("targetNozzleTemp", value.clone()),
+            "boxTempControl" => ("targetBoxTemp", value.clone()),
+            "bedTempControl" => ("targetBedTemp0", value["val"].clone()),
+            "autohome" => {
+                state.homes = 3;
+                continue;
+            }
+            _ => continue,
+        };
+        state.para[now.0] = now.1;
     }
     let path = (params["opGcodeFile"].as_str())
         .and_then(|told| told.strip_prefix("printprt:"))

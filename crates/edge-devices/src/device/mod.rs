@@ -28,6 +28,9 @@ pub mod cc2;
 mod cc2_link;
 #[cfg(any(test, feature = "mock"))]
 pub mod cc2_mock;
+pub mod creality;
+#[cfg(test)]
+mod creality_tests;
 pub mod elegoo_camera;
 pub mod elegoo_canvas;
 pub mod elegoo_filament;
@@ -92,7 +95,7 @@ pub struct JogCap {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Caps {
     /// "bambu", "u1", "klipper", "octoprint", "elegoo", "prusalink",
-    /// "flashforge".
+    /// "flashforge", "creality".
     pub family: &'static str,
     pub pause: bool,
     pub resume: bool,
@@ -105,6 +108,9 @@ pub struct Caps {
     /// The lamp: its id.
     pub light: Option<String>,
     pub jog: Option<JogCap>,
+    /// Of `jog` only the home: how it is told to move an axis is not known
+    /// (a Creality).
+    pub home_only: bool,
     /// A step of 0.1 mm, and a home of X and Y alone (`G28 X Y`): what a
     /// U1's own page has.
     pub fine: bool,
@@ -112,7 +118,8 @@ pub struct Caps {
     pub tools: usize,
     /// The time-lapses it keeps, through `Device::files` ("timelapse").
     pub timelapse: bool,
-    /// "ams", "toolheads", "canvas" or "ifs" (a Flashforge printer's).
+    /// "ams", "toolheads", "canvas", "ifs" (a Flashforge printer's), "cfs"
+    /// or "holders" (a Creality's, a K3's four spool holders without one).
     pub slots: Option<&'static str>,
     pub camera: bool,
     /// The camera is a page of the printer's own that plays it with scripts
@@ -644,7 +651,7 @@ pub fn gate(
             )
         }
         Command::Jog { axis, mm } => {
-            let Some(jog) = &caps.jog else {
+            let Some(jog) = caps.jog.as_ref().filter(|_| !caps.home_only) else {
                 return refuse(&tr(NOT_HERE));
             };
             if state == "printing" || state == "preparing" {
@@ -696,7 +703,8 @@ pub fn gate(
             if state == "printing" || state == "preparing" {
                 return refuse(&tr(MOVING));
             }
-            if caps.family == "elegoo" && matches!(state, "paused" | "busy") {
+            let still = caps.family == "elegoo" || caps.home_only;
+            if still && matches!(state, "paused" | "busy") {
                 return refuse(&tr(AT_WORK));
             }
             confirm(
@@ -937,6 +945,7 @@ pub fn caps_json(caps: &Caps) -> Value {
         },
         "light": caps.light.is_some(),
         "jog": caps.jog.as_ref().map(|jog| json!({ "z_label": jog.z_label, "extrude": jog.extrude })),
+        "home_only": caps.home_only,
         "fine": caps.fine,
         "tools": caps.tools,
         "filaments": if caps.tools > 0 { u1_filament::list() } else { Value::Null },

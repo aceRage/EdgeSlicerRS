@@ -524,10 +524,10 @@ impl Session {
             // file API for "Octo/Klipper"; else the reference's reason.
             "storage": matches!(route, "snapmaker" | "octoprint")
                 || (route == "elegoolink" && sdcp_files::is_cc1(&model))
-                || route == "flashforge",
+                || matches!(route, "flashforge" | "crealityprint"),
             // A Flashforge printer has no command that deletes one, and no
-            // page of its own.
-            "storage_delete": route != "flashforge",
+            // page of its own; a Creality's is not known.
+            "storage_delete": !matches!(route, "flashforge" | "crealityprint"),
             "page": route != "flashforge",
             "storage_reason": storage_reason(&connection.host_type, &model),
             // The U1's toolhead map; the printer's state in Device.
@@ -536,7 +536,10 @@ impl Session {
             // The native Device page (src/device): a U1, and a Klipper or an
             // OctoPrint behind "Octo/Klipper".
             "native": matches!(route, "snapmaker" | "octoprint")
-                || matches!(route, "elegoolink" | "prusalink" | "prusaconnect" | "flashforge"),
+                || matches!(
+                    route,
+                    "elegoolink" | "prusalink" | "prusaconnect" | "flashforge" | "crealityprint"
+                ),
             "device_url": hosts::device_url(connection),
             "route": route,
             "offers": {
@@ -1476,7 +1479,7 @@ fn storage_reason(host_type: &str, model: &str) -> Option<String> {
             "The Storage tab speaks Elegoo Link (SDCP) only to the Centauri Carbon; this printer's model is not one.".into()
         }
         // The reference lists none of its files.
-        "flashforge" => return None,
+        "flashforge" | "crealityprint" => return None,
         "prusalink" | "prusaconnect" => {
             "PrusaLink and Prusa Connect printers are not supported by the Storage tab.".into()
         }
