@@ -40,6 +40,7 @@ edge-slice = { path = "crates/edge-slice" }
 edge-split = { path = "crates/edge-split" }
 edge-step = { path = "crates/edge-step" }
 edge-support = { path = "crates/edge-support" }
+edge-library = { path = "crates/edge-library" }
 edge-measure = { path = "crates/edge-measure" }
 edge-outline = { path = "crates/edge-outline" }
 edge-sculpt = { path = "crates/edge-sculpt" }

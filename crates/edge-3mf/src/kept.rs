@@ -2152,8 +2152,19 @@ pub(crate) fn role(name: &str, models: &[String]) -> Role {
 /// The model's header: each `<metadata name="..">value</metadata>` before
 /// its resources, unescaped.
 pub(crate) fn read_header(text: &str, part: &str) -> Result<Vec<(String, String)>, Error> {
-    let mut reader = Reader::from_str(text);
     let mut header = Vec::new();
+    header_into(text, part, &mut header)?;
+    Ok(header)
+}
+
+/// The header of a text that may be only the model's beginning: what stands
+/// before a fault in it, or before its end, is in `header` all the same.
+pub(crate) fn header_into(
+    text: &str,
+    part: &str,
+    header: &mut Vec<(String, String)>,
+) -> Result<(), Error> {
+    let mut reader = Reader::from_str(text);
     loop {
         match reader
             .read_event()
@@ -2200,5 +2211,5 @@ pub(crate) fn read_header(text: &str, part: &str) -> Result<Vec<(String, String)
             _ => {}
         }
     }
-    Ok(header)
+    Ok(())
 }
