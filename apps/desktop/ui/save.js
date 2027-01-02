@@ -6,9 +6,9 @@
 // `close_project`, `confirm_close_all`.
 //
 // Uses app.js's `call`, `pick`, `applyListing`, `refreshProject`,
-// `activeId`, `state`, `say` and `attempt`, which load after it.
+// `activeId`, `state`, `say`, `attempt` and `stage3d`, which load after it.
 
-/* global call, pick, applyListing, refreshProject, activeId, state, say, attempt, tauri, $, el */
+/* global stage3d, call, pick, applyListing, refreshProject, activeId, state, say, attempt, tauri, $, el */
 
 // A question with up to three answers, each a button: answers the value
 // of the one pressed ('cancel' for Escape). With `ticks`, a list of
@@ -33,6 +33,21 @@ function askThree({ title, text, answers, ticks = null }) {
   });
 }
 
+// The pictures of the plates of project `id` that its file has none of, or
+// only ones of how they looked before (Plater.cpp `export_3mf` draws them
+// all for every save): `project_save`'s `covers`, or nothing. A picture
+// that can't be drawn is no reason not to save.
+async function drawnCovers(id, path) {
+  try {
+    const { plates, of } = await call('project_covers', { project: id, path });
+    if (!plates.length || typeof stage3d === 'undefined' || !stage3d.active) return null;
+    return { of, pictures: await stage3d.coverPictures(id, plates) };
+  } catch (error) {
+    console.warn('no pictures of the plates', error);
+    return null;
+  }
+}
+
 // Saves a project (the one shown when none is named): to the project
 // file it was opened from, else (and always for "Save as...") where the
 // save dialog says. True once it is saved; false when the person changed
@@ -51,6 +66,7 @@ async function saveProject(id = activeId(), saveAs = false) {
   for (;;) {
     let answer;
     try {
+      args.covers = args.covers || await drawnCovers(id, args.path);
       answer = await call('project_save', args);
     } catch (error) {
       await askThree({

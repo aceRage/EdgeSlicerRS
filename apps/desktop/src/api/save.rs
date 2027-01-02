@@ -19,7 +19,7 @@ use edge_engine::{Changed, Model, Saving};
 use serde_json::{Value, json};
 
 use super::settings::Basis;
-use super::{Choices, File, Session, bed_of, lock, name_from_path, settings, shown};
+use super::{Choices, File, Session, bed_of, export, lock, name_from_path, settings, shown};
 
 /// Where a project is offered to be saved when the person is asked: as
 /// a project beside the file it was opened from, else under its name in
@@ -252,12 +252,38 @@ impl Session {
         })
     }
 
+    /// Which plates of a project (`project?`) have no picture that shows
+    /// them as they are, for the page to draw before it saves it: `{
+    /// plates, of }`, `of` naming what they look like now. `later: true`
+    /// when a save to `path?` would first ask for a path.
+    pub(super) fn project_covers(&self, args: &Value) -> Result<Value, String> {
+        let (file, choices) = {
+            let state = lock(&self.state);
+            let project = &state.projects[state.target(args)?];
+            (project.file.clone(), project.choices.clone())
+        };
+        let Some(file) = file.filter(|file| !file.model.objects().is_empty()) else {
+            return Ok(json!({ "plates": [] }));
+        };
+        let named = (args.get("path").and_then(Value::as_str)).is_some_and(|path| !path.is_empty());
+        if !named && !file.path.as_deref().is_some_and(is_project) {
+            return Ok(json!({ "plates": [], "later": true }));
+        }
+        let saving = self.saving(&choices, Some(&file))?;
+        Ok(json!({
+            "plates": file.model.plates_to_draw(&saving),
+            "of": file.model.covers_token(&saving),
+        }))
+    }
+
     /// Saves a project (`project?`) to `path`, else to the project file
     /// it was opened from; with `suggest: true` only answers `suggested`. Answers the strip and `saved: true`, `path`;
     /// or `saved: false` with `ask: "path"` and `suggested` (a name to
     /// offer in the save dialog: the project has no project file of its
     /// own yet), or `ask: "losses"` with `losses`, what its file held that
     /// would not be kept (saved all the same with `accept: true`).
+    /// `covers`: `{ of, pictures }`, what the page drew of the plates
+    /// `project_covers` named; left out when the project changed since.
     pub(super) fn project_save(&self, args: &Value) -> Result<Value, String> {
         let accept = args.get("accept").and_then(Value::as_bool).unwrap_or(false);
         let (id, name, file, choices, prints, pricing) = {
@@ -326,6 +352,13 @@ impl Session {
         // The presets kept inside the project go with it, in place of
         // those its file carried (Plater.cpp `export_3mf`,
         // `get_current_project_embedded_presets`).
+        if let Some(covers) = args.get("covers")
+            && covers["of"].as_str() == Some(model.covers_token(&saving).as_str())
+        {
+            // A cover is no reason not to save.
+            model.set_covers(export::pictures(covers).unwrap_or_default(), &saving);
+        }
+        let covered = model.clone();
         model.set_inside(choices.inside.clone());
         model.set_print_histories(prints.clone());
         model.set_pricing(pricing.text());
@@ -358,8 +391,8 @@ impl Session {
             (None, None) => true,
             _ => false,
         };
-        if let Some(saved) = &file {
-            let mut model = saved.model.clone();
+        if file.is_some() {
+            let mut model = covered;
             model.saved_as(&path);
             let renamed = std::sync::Arc::new(File {
                 path: Some(path.clone()),

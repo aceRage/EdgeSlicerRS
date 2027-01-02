@@ -1414,6 +1414,30 @@ impl PlateKept {
         }
     }
 
+    /// The same plate's own settings with the pictures `drawn` of it in
+    /// place of those it had; those that are empty are left out.
+    pub fn with_drawn(&self, drawn: &crate::Pictures) -> Self {
+        let pictures = [
+            (Picture::Plate, &drawn.plate),
+            (Picture::Small, &drawn.small),
+            (Picture::NoLight, &drawn.no_light),
+            (Picture::Top, &drawn.top),
+            (Picture::Pick, &drawn.pick),
+        ];
+        Self {
+            pictures: (pictures.into_iter())
+                .filter(|(_, bytes)| !bytes.is_empty())
+                .map(|(picture, bytes)| (picture, Arc::new(bytes.clone())))
+                .collect(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether it has the picture its plate is shown by (`plate_N.png`).
+    pub fn has_cover(&self) -> bool {
+        (self.pictures.iter()).any(|(picture, _)| *picture == Picture::Plate)
+    }
+
     /// Whether it has pictures of itself.
     pub fn has_pictures(&self) -> bool {
         !self.pictures.is_empty()

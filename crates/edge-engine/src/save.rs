@@ -371,15 +371,8 @@ impl Model {
             .plates
             .iter()
             .map(|plate| {
-                // Its pictures go with it while it is as it was read.
-                let unchanged = plate.read.as_ref() == Some(&model.stamp(Some(plate.id)));
-                let kept = plate.kept.as_ref().map(|kept| {
-                    if unchanged || !kept.has_pictures() {
-                        kept.clone()
-                    } else {
-                        std::sync::Arc::new(kept.without_pictures())
-                    }
-                });
+                // Its pictures go with it while they show it.
+                let kept = self.plate_with_cover(&model, plate.id, settings);
                 Plate {
                     id: plate.id,
                     name: plate.name.clone(),

@@ -1728,6 +1728,7 @@ impl Session {
                 Ok(state.listing())
             }
             "project_close" => self.project_close(args),
+            "project_covers" => self.project_covers(args),
             "project_save" => {
                 let answer = self.project_save(args)?;
                 if let Some(path) = answer.get("path").and_then(Value::as_str)

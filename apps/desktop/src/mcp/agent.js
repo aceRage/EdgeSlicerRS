@@ -9,7 +9,7 @@
 // The page's own functions and state (`state`, `call`, `selectTab`, ...) are
 // read as they are when a question comes, never kept.
 
-/* global state */
+/* global state, drawnCovers, activeId */
 
 window.EdgeAgent = (() => {
   // In a browser (`--serve`) the page fetches its questions itself.
@@ -145,6 +145,13 @@ window.EdgeAgent = (() => {
     refresh,
     question: ({ title, text, yes, no }) => (no ? confirmBox(title || '', text || '', yes || t('Yes'), no) : inform(title || '', text || '')),
     selected: () => [...window.EdgeGL.stage.selection()],
+    // What `project_save` is given of the plates whose pictures are out of
+    // date, as "Save Project" draws them (save.js), and how long it took.
+    async covers({ path }) {
+      const since = performance.now();
+      const covers = await drawnCovers(activeId(), path);
+      return { covers, ms: Math.round(performance.now() - since) };
+    },
     async select({ copies }) {
       if (state.tab !== 'prepare') await selectTab('prepare');
       window.EdgeGL.stage.select(copies);

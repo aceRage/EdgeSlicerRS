@@ -278,15 +278,28 @@ fn project_save(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {
     let name = args["name"].as_str().unwrap_or_default();
     let path = out_file(mcp, name, &[".3mf"], args["overwrite"] == true)?;
     let mut losses = Value::Null;
+    let mut drawn = Value::Null;
     if args["copy"] == true {
         mcp.ask("export_generic", json!({ "path": path, "replace": true }))?;
     } else {
+        // The page draws the plates; without one, or when it does not
+        // answer, the file has the pictures that still show them.
+        drawn = (mcp.page())
+            .and_then(|page| {
+                page.ask("covers", &json!({ "path": path }), Duration::from_secs(10))
+                    .ok()
+            })
+            .unwrap_or_default();
+        let covers = drawn["covers"].take();
         // What the file it was opened from held that is not kept is said,
         // not asked: the file saved is another one.
-        let mut answer = mcp.ask("project_save", json!({ "path": path }))?;
+        let mut answer = mcp.ask("project_save", json!({ "path": path, "covers": covers }))?;
         if answer["ask"] == "losses" {
             losses = answer["losses"].clone();
-            answer = mcp.ask("project_save", json!({ "path": path, "accept": true }))?;
+            answer = mcp.ask(
+                "project_save",
+                json!({ "path": path, "accept": true, "covers": covers }),
+            )?;
         }
         if answer["saved"] != true {
             return Err(Fail::new("save_failed", "The project was not saved"));
@@ -295,6 +308,9 @@ fn project_save(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {
     }
     let mut reply = state(mcp)?;
     reply["bytes"] = json!(std::fs::metadata(&path).map_or(0, |file| file.len()));
+    if drawn["ms"].is_number() {
+        reply["pictures_ms"] = drawn["ms"].take();
+    }
     if args["copy"] == true {
         reply["copy"] = json!(path);
     }
