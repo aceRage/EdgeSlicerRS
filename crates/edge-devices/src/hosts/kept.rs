@@ -10,7 +10,7 @@
 //! `{ "version": 1, "models": { "<printer_model>": { "devices": [{ "id",
 //! "name", "host_type", "print_host", "print_host_webui",
 //! "printhost_cafile", "printer_model", "created", "last_used",
-//! "api_key_kept", "login_kept" }], "last_used": "<id>", "presets": {
+//! "api_key_kept", "login_kept", "serial" (a Flashforge's) }], "last_used": "<id>", "presets": {
 //! "<preset>": "<id>" } } }, "imported": ["<preset>|<address>"] }`
 //!
 //! Where it differs from the reference, on purpose:
@@ -84,6 +84,8 @@ pub struct Device {
     pub print_host_webui: String,
     pub printhost_cafile: String,
     pub printer_model: String,
+    /// A Flashforge printer's serial number, else empty.
+    pub serial: String,
     /// Seconds since the epoch; `last_used` 0 is never.
     pub created: u64,
     pub last_used: u64,
@@ -203,6 +205,7 @@ fn device_of(entry: &Value) -> Device {
         print_host_webui: text(entry, "print_host_webui"),
         printhost_cafile: text(entry, "printhost_cafile"),
         printer_model: text(entry, "printer_model"),
+        serial: text(entry, "serial"),
         created: number("created"),
         last_used: number("last_used"),
         has_key: flag("api_key_kept"),
@@ -225,6 +228,9 @@ fn json_of(device: &Device) -> Value {
         "api_key_kept": device.has_key,
         "login_kept": device.has_login,
     });
+    if !device.serial.is_empty() {
+        out["serial"] = json!(device.serial);
+    }
     if let Some(old) = &device.old {
         out["old"] = json!(old);
     }

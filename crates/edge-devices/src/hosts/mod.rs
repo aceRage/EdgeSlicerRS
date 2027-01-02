@@ -15,6 +15,8 @@
 //!   this type, the fork does not use it: see [`snapmaker`].
 //! - `elegoolink` ("Elegoo Link"): the Centauri Carbon's own protocol
 //!   (`ElegooLink.cpp`), see [`elegoo`].
+//! - `flashforge` ("Flashforge"): the HTTP interface of the Creator 5 and
+//!   the Adventurer 5M family (`Flashforge.cpp`), see [`flashforge`].
 //!
 //! Every other type is "not yet" (`HOST_TYPES` says which exist).
 //!
@@ -37,6 +39,11 @@ use serde_json::Value;
 use crate::words::tr;
 
 pub mod elegoo;
+pub mod flashforge;
+#[cfg(any(test, feature = "mock"))]
+pub mod flashforge_mock;
+#[cfg(test)]
+mod flashforge_tests;
 pub mod kept;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
@@ -67,7 +74,7 @@ pub const HOST_TYPES: [(&str, &str, bool); 14] = [
     ("esp3d", "ESP3D", false),
     ("crealityprint", "CrealityPrint", false),
     ("obico", "Obico", false),
-    ("flashforge", "Flashforge", false),
+    ("flashforge", "Flashforge", true),
     ("simplyprint", "SimplyPrint", false),
     ("elegoolink", "Elegoo Link", true),
 ];
@@ -89,8 +96,10 @@ pub struct Connection {
     pub print_host: String,
     pub print_host_webui: String,
     pub printhost_cafile: String,
-    /// "API Key / Password".
+    /// "API Key / Password"; a Flashforge printer's check code.
     pub apikey: Option<String>,
+    /// "Serial Number" (`flashforge_serial_number`), for a Flashforge.
+    pub serial: String,
     /// The printer preset's `printer_model`: the U1 and the Centauri
     /// Carbon 2 are told apart by it, as the reference tells them.
     pub printer_model: String,
@@ -159,6 +168,12 @@ pub struct Options {
     pub bed_level: bool,
     pub flow_calibrate: bool,
     pub time_lapse: bool,
+    /// Flashforge, with `leveling`, `timelapse` and `flow_calibrate`:
+    /// "First layer inspection", and "Enable IFS" with the slot each
+    /// filament comes from.
+    pub first_layer_inspection: bool,
+    pub station: bool,
+    pub slots: Vec<flashforge::Matched>,
 }
 
 /// One of a printer's toolheads and what is loaded in it (SnapmakerLan.hpp
@@ -399,6 +414,7 @@ pub fn make(connection: &Connection, timeouts: Timeouts) -> Result<Box<dyn Host>
         )),
         "octoprint" => Ok(Box::new(octoprint::OctoPrint::new(connection, timeouts)?)),
         "elegoolink" => Ok(Box::new(elegoo::ElegooLink::new(connection, timeouts)?)),
+        "flashforge" => Ok(Box::new(flashforge::Flashforge::new(connection, timeouts)?)),
         other => Err(format!(
             "This app cannot send to a {} host yet.",
             label_of(other)
@@ -746,6 +762,28 @@ impl Http {
         read_answer(request.send(body.to_string()))
     }
 
+    /// A POST with a JSON body, answered within `ask` with at most `limit`
+    /// bytes, for a printer that does not say what its answer is.
+    pub fn post_limited(
+        &self,
+        path: &str,
+        body: &Value,
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>), String> {
+        self.by_address_only()?;
+        let agent = self.agent(Some(self.timeouts.ask));
+        let mut response = (self.headers(agent.post(self.address.url(path))))
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .map_err(said)?;
+        let status = response.status().as_u16();
+        let body = (response.body_mut().with_config())
+            .limit(limit as u64)
+            .read_to_vec()
+            .map_err(said)?;
+        Ok((status, body))
+    }
+
     /// A multipart form, the file last, its bytes counted into `progress`
     /// as they go and the sending stopped when it is called off. `counted`
     /// is the bytes of the file sent before this request, and in it.
@@ -755,6 +793,18 @@ impl Http {
         form: &Form,
         progress: &Progress,
         counted: (u64, u64),
+    ) -> Result<Answer, Failure> {
+        self.post_form_with(path, form, progress, counted, &[])
+    }
+
+    /// The same with headers of its own.
+    pub fn post_form_with(
+        &self,
+        path: &str,
+        form: &Form,
+        progress: &Progress,
+        counted: (u64, u64),
+        more: &[(&str, String)],
     ) -> Result<Answer, Failure> {
         self.by_address_only()?;
         let (body, content_type) = form.body();
@@ -768,10 +818,13 @@ impl Http {
             read: 0,
         };
         let agent = self.agent(None);
-        let request = self
+        let mut request = self
             .headers(agent.post(self.address.url(path)))
             .header("Content-Type", &content_type)
             .header("Content-Length", &length.to_string());
+        for (name, value) in more {
+            request = request.header(*name, value);
+        }
         let sent = request.send(ureq::SendBody::from_reader(&mut reader));
         if progress.cancelled() {
             return Err(Failure::Cancelled);

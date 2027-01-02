@@ -86,6 +86,7 @@ impl Printers for Own {
                 print_host_webui: device.print_host_webui,
                 printhost_cafile: device.printhost_cafile,
                 apikey: held.key,
+                serial: device.serial,
                 printer_model: device.printer_model,
             },
             timeouts: Timeouts::default(),
