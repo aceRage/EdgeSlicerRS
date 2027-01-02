@@ -2503,17 +2503,24 @@ impl Session {
         file: Option<&File>,
     ) -> Result<Option<(&'static str, Arc<Settings>)>, String> {
         // How high it prints and what it keeps clear may be set over its
-        // preset.
+        // preset; where a second head lays a copy of the project, that
+        // one's part of the bed is kept clear instead (Plater.cpp
+        // `set_bed_shape`).
         let over = |settings: Arc<Settings>| {
             let set: Vec<_> = (["printable_height", "bed_exclude_area"].into_iter())
                 .filter_map(|key| Some((key, choices.printer_over.get(key)?)))
                 .collect();
-            if set.is_empty() {
+            let copy = (file.and_then(|file| file.settings.as_deref()))
+                .and_then(|project| edge_engine::kept_for_a_copy(&settings, project));
+            if set.is_empty() && copy.is_none() {
                 return settings;
             }
             let mut settings = (*settings).clone();
             for (key, value) in set {
                 settings.insert(key, edge_config::Value::One(value.clone()));
+            }
+            if let Some(area) = copy {
+                settings.insert("bed_exclude_area", edge_config::Value::Many(area));
             }
             Arc::new(settings)
         };

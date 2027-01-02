@@ -21,6 +21,32 @@ const WORTH_SAYING: f64 = 5.0;
 const INSIDE_FROM: f64 = 0.05;
 const INSET: f64 = 0.005;
 
+/// Whose edge a skirt or brim was shortened at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// What the left of two nozzles reaches, the right one, or each its own.
+    Left,
+    Right,
+    Each,
+    /// What the head of the filament reaches, on a printer with one for each.
+    Tool,
+    /// The part of the bed kept free for a copy.
+    Copy,
+}
+
+impl Edge {
+    /// `nozzles`, from 0, are those it was shortened for; `heads` whether the
+    /// printer has one for each filament.
+    pub(crate) fn of(nozzles: &std::collections::BTreeSet<usize>, heads: bool) -> Self {
+        match (heads, nozzles.len(), nozzles.contains(&0)) {
+            (true, ..) => Self::Tool,
+            (_, 1, true) => Self::Left,
+            (_, 1, false) => Self::Right,
+            _ => Self::Each,
+        }
+    }
+}
+
 /// Something to look at before printing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Warning {
@@ -145,14 +171,14 @@ pub enum Warning {
         missed: usize,
         excluded: usize,
     },
-    /// The brims of the objects `names` end where `nozzles`, from 0, reach.
+    /// The brims of the objects `names` end at an edge.
     BrimCut {
         names: Vec<String>,
-        nozzles: Vec<usize>,
+        at: Edge,
     },
-    /// The skirt ends where `nozzles`, from 0, reach.
+    /// The skirt does.
     SkirtCut {
-        nozzles: Vec<usize>,
+        at: Edge,
     },
     /// One skirt round everything is out of every nozzle's reach.
     SkirtPerObject,
@@ -501,23 +527,30 @@ impl Warning {
                 }
             }
             // GCode.cpp `warn_cut_to_reach`: at most three names.
-            Self::BrimCut { names, nozzles } => {
+            Self::BrimCut { names, at } => {
                 let mut all = names[..names.len().min(3)].join(", ");
                 if names.len() > 3 {
                     let more = (names.len() - 3).to_string();
                     all += &fill(&tr(" and %1% more"), &[&more]);
                 }
-                let words = match nozzles[..] {
-                    [0] => "Brim of %1% shortened at the edge of the left nozzle's reach.",
-                    [_] => "Brim of %1% shortened at the edge of the right nozzle's reach.",
-                    _ => "Brim of %1% shortened at the edge of each nozzle's reach.",
+                let words = match at {
+                    Edge::Left => "Brim of %1% shortened at the edge of the left nozzle's reach.",
+                    Edge::Right => "Brim of %1% shortened at the edge of the right nozzle's reach.",
+                    Edge::Each => "Brim of %1% shortened at the edge of each nozzle's reach.",
+                    Edge::Tool | Edge::Copy => {
+                        "Brim of %1% shortened at the edge of its tool's reach."
+                    }
                 };
                 fill(&tr(words), &[&all])
             }
-            Self::SkirtCut { nozzles } => tr(match nozzles[..] {
-                [0] => "Skirt shortened at the edge of the left nozzle's reach.",
-                [_] => "Skirt shortened at the edge of the right nozzle's reach.",
-                _ => "Skirt shortened at the edge of each nozzle's reach.",
+            Self::SkirtCut { at } => tr(match at {
+                Edge::Left => "Skirt shortened at the edge of the left nozzle's reach.",
+                Edge::Right => "Skirt shortened at the edge of the right nozzle's reach.",
+                Edge::Each => "Skirt shortened at the edge of each nozzle's reach.",
+                Edge::Tool => "Skirt shortened at the edge of its tool's reach.",
+                Edge::Copy => {
+                    "Skirt shortened at the edge of the area Copy and Mirror modes keep free."
+                }
             }),
             Self::SkirtPerObject => {
                 tr("Skirt laid per object: no nozzle reaches around the whole plate.")

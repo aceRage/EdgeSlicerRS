@@ -166,6 +166,23 @@ pub(crate) fn lay_out(settings: &mut Settings) -> Result<(), Failure> {
     }
 }
 
+/// What of its bed a printer keeps clear for a project, in the place of its
+/// `bed_exclude_area`: the part a copy is laid on where `project` is printed
+/// in such a mode, as it is shown and arranged by (Plater.cpp
+/// `set_bed_shape`). None where the printer's own holds.
+pub fn kept_for_a_copy(printer: &Settings, project: &Settings) -> Option<Vec<String>> {
+    // Most projects are not.
+    project.text("print_mode")?;
+    let mut both = printer.clone();
+    for key in ["print_mode", "print_mode_tool"] {
+        if let Some(value) = project.get(key) {
+            both.insert(key, value.clone());
+        }
+    }
+    let mode = PrintMode::of(&both).ok()??;
+    mode.area(&both).map(<[String]>::to_vec)
+}
+
 /// `bed` as far as the head that prints may go over it.
 pub(crate) fn bed_of(settings: &Settings, bed: [f64; 4]) -> Result<[f64; 4], Failure> {
     Ok(PrintMode::of(settings)?

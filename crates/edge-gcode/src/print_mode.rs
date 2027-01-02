@@ -92,8 +92,10 @@ pub(crate) fn fan_repeated(line: &[u8], fan: &str) -> Option<String> {
 /// the plate's own does counts too. The head that lays the copy, or the
 /// copy itself, is there.
 pub(crate) fn leaves(text: &[u8], [x0, y0, x1, y1]: [f64; 4]) -> Option<[f64; 2]> {
-    // What rounding to three places may add.
-    const SLACK: f64 = 0.0015;
+    // How far past it the middle of a line may lie, as in the reference
+    // (BrimSkirtReach.hpp `BRIM_SKIRT_REACH_TOLERANCE`): a round skirt is not
+    // round to the thousandth. Half a thousandth more is what rounding adds.
+    const SLACK: f64 = 0.1005;
     let mut at = [None::<f64>; 2];
     let mut relative = false;
     for line in text.split(|byte| *byte == b'\n') {
@@ -223,7 +225,9 @@ mod tests {
             found("G1 X178 Y300 F600\nG1 E1\nG1 Z5\n; G1 X200\nM204 X500\n"),
             None
         );
-        assert_eq!(found("G1 X10 Y20\nG0 X178.1\n"), Some([178.1, 20.0]));
+        // The reference's own skirts stand out by as little.
+        assert_eq!(found("G1 X10 Y20\nG0 X178.1\n"), None);
+        assert_eq!(found("G1 X10 Y20\nG0 X178.11\n"), Some([178.11, 20.0]));
         assert_eq!(
             found("G1 X10 Y20\nG3 X170 Y-1 I1 J1\n"),
             Some([170.0, -1.0])
