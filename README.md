@@ -20,6 +20,7 @@ A 3D-printing slicer written in Rust: the next [EdgeSlicer](https://github.com/a
 - **Settings in a window of their own.** Filament and printer settings float over the plate, where you can move and size them, and the sidebar stays in use.
 - **A tidier sidebar.** Sections are more compact, and can be dragged beside the 3D view. Settings pages can show as icons.
 - **Fewer interruptions.** A project with presets of its own opens without a popup; what was changed is said in a small notice in the corner.
+- **A smoother Preview.** Curved surfaces no longer show rings and blotches, and large prints turn more quickly.
 - **Export as STEP.** Parts that came from a STEP file keep their exact surfaces.
 - **Caught up with EdgeSlicer 2.4.9.15**, its newest slicing changes included.
 - **Realistic View shows.** It casts shadows and darkens creases as soon as it is on, and is in Preview's View menu too.

@@ -29,7 +29,9 @@ pub const TOOLS: &[Entry] = &[
         guard: Guard::Look,
         run: window_screenshot,
         here: "Different here: the page draws itself again into the picture (`source` page), so it shows open menus and \
-lists too, and small things may differ from the window's own pixels. `target` also takes any ref of widget_list.",
+lists too, and small things may differ from the window's own pixels. `target` also takes any ref of widget_list. \
+A print in Preview is shown as it looks once the view stands still: `view_averaged_of` says how many pictures it is the average of, \
+0 when drawing them would take too long, and it looks as it does while it is turned.",
     },
     Entry {
         name: "window_list",

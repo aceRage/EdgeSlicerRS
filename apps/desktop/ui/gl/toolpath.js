@@ -9,6 +9,11 @@
   const M = GL.math;
   const MOVE = 32;
   const PACE = 16;
+  // How far lines too thin to show their shape are lit evenly while the view
+  // moves (shaders.js `u_even`). All the way would leave the fewest rings,
+  // and lose the shading of slopes, where the line above hides a part of the
+  // one below.
+  const EVEN = 0.6;
   const KIND = { start: 0, travel: 1, line: 2, wipe: 3, retract: 4, unretract: 5, seam: 6, toolChange: 7 };
 
   // libvgcode ViewerImpl.cpp DEFAULT_EXTRUSION_ROLES_COLORS, by the
@@ -563,14 +568,16 @@
       const first = Math.max(from, 1);
       const count = to - first;
       if (count <= 0) return;
-      const u = r.use('segments');
+      // Until it is known how the moves are made, they have the colours of
+      // their lines.
+      const view = show.view > 10 && !this.paced ? 0 : show.view;
+      const u = r.use(view === 11 || view === 13 ? 'changing' : 'segments');
       gl.uniformMatrix4fv(u.u_view, false, frame.view);
       gl.uniformMatrix4fv(u.u_projection, false, frame.projection);
       gl.uniform3fv(u.u_camera, frame.eye);
       gl.uniform3fv(u.u_origin, origin);
-      // Until it is known how the moves are made, they have the colours of
-      // their lines.
-      const view = show.view > 10 && !this.paced ? 0 : show.view;
+      gl.uniform1f(u.u_even, frame.still ? 0 : EVEN);
+      gl.uniform1f(u.u_pixels, r.size[1] / 2);
       gl.uniform1i(u.u_view_type, view);
       gl.uniform3fv(u.u_range, show.range);
       const dim = show.dim;
