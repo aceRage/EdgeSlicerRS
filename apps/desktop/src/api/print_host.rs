@@ -757,7 +757,7 @@ impl Session {
         args: &Value,
         done: &Arc<super::Done>,
         name: &str,
-    ) -> Result<(Vec<u8>, Option<Carried>, Vec<String>), String> {
+    ) -> Result<SlicedFile, String> {
         let ready = self.sliced_project(args, false)?;
         // The sliced file is of the plate shown.
         if !ready.plates().iter().any(|(_, one)| Arc::ptr_eq(one, done)) {
@@ -772,7 +772,11 @@ impl Session {
             let (_, notes) = ready.write(&path, saving, false, pictures, &drawn)?;
             let data = std::fs::read(&path).map_err(|error| error.to_string())?;
             let carried = self.sent_store().and_then(|_| Carried::passing(&path));
-            Ok((data, carried, notes))
+            Ok(SlicedFile {
+                data,
+                carried,
+                notes,
+            })
         })();
         // The folder is this send's own, with the one file in it.
         let _ = std::fs::remove_file(&path);
@@ -956,8 +960,8 @@ impl Session {
             Vec::new()
         };
         let (text, carried, notes) = if to_flashforge {
-            let (data, carried, notes) = self.sliced_for_sending(args, &done, &name)?;
-            (Arc::new(data), carried, notes)
+            let file = self.sliced_for_sending(args, &done, &name)?;
+            (Arc::new(file.data), file.carried, file.notes)
         } else {
             let text = Arc::new(text.into_owned());
             (text.clone(), Some(Carried::Text(text)), notes)
@@ -1221,6 +1225,14 @@ impl Session {
         };
         Ok(json!({ "gone": gone }))
     }
+}
+
+/// A plate as the sliced file that is sent, what Print History keeps of
+/// it, and what is to be said of its pictures.
+struct SlicedFile {
+    data: Vec<u8>,
+    carried: Option<Carried>,
+    notes: Vec<String>,
 }
 
 /// A mapping as the page sends one: a toolhead or slot (from 0) for each of
