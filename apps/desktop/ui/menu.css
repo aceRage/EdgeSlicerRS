@@ -99,4 +99,6 @@ body.has-menubar #strip, body.has-menubar #frame { min-height: 0; }
 #prefs-body .card-row > label { flex: 1; min-width: 0; }
 #prefs-body .card-row > input[type="number"], #prefs-body .card-row > input[type="text"], #prefs-body .card-row .unit input { width: 84px; }
 #prefs-body .card-row .lb { flex: 0 1 auto; max-width: 58%; }
+.prefs-path { flex: 1 1 0; min-width: 0; margin-left: var(--space-3); overflow: hidden; color: var(--text-3); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+#prefs-body .card-row:has(> .prefs-path) > label { flex: none; }
 #prefs-body .prefs-under { padding-left: calc(10px + var(--space-4)); }

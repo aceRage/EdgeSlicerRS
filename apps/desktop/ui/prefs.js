@@ -11,7 +11,7 @@
 // Loaded before app.js: `call`, `t`, `el`, `$`, `confirmBox` and the like
 // are app.js's, and are only used once the page runs.
 
-/* global call, t, el, $, attempt, say, confirmBox, listbox, I18n, drawnCovers, applyListing, refreshStrip, showProject,
+/* global call, t, el, $, attempt, say, confirmBox, listbox, pick, I18n, drawnCovers, applyListing, refreshStrip, showProject,
    showButtons, saveProject, EdgeTheme */
 
 const Prefs = (() => {
@@ -170,10 +170,23 @@ const Prefs = (() => {
       words.addEventListener('change', () => { shown[item.key] = words.value.trim(); });
       return words;
     }
+    if (item.kind === 'folder') {
+      // The folder itself is chosen, not typed; none kept is the usual one.
+      const browse = el('button', { type: 'button', textContent: t('Browse') });
+      browse.addEventListener('click', () => attempt(async () => {
+        const picked = await pick('folder', shown[item.key], t('Choose the folder for stored G-code files'));
+        if (!picked) return;
+        shown[item.key] = picked;
+        draw(shown);
+      }));
+      return browse;
+    }
     const field = el('input', { type: 'number', value, step: item.whole ? '1' : 'any', min: String(item.least), max: String(item.most) });
     field.addEventListener('change', () => { shown[item.key] = field.value.trim(); });
     return field;
   }
+
+  const value = (item, shown) => shown[item.key] || described.folders[item.key] || '';
 
   // The settings shown, as they stand in the dialog (not yet kept).
   function draw(shown) {
@@ -210,6 +223,12 @@ const Prefs = (() => {
         input.title = t(item.tip);
         // A setting under another ("every") is off while that one is.
         if (item.under) input.disabled = !(shown[item.under] === 'true' || shown[item.under] === '1');
+        if (item.kind === 'folder') {
+          const path = value(item, shown);
+          row.append(label, el('span', { className: 'prefs-path', textContent: path, title: path }), input);
+          card.append(row);
+          continue;
+        }
         row.append(label, item.kind === 'number' && item.unit ? el('span', { className: 'unit' }, input, ` ${t(item.unit)}`) : input);
         card.append(row);
         // The page's own list, not the system's (STYLE.md).

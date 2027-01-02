@@ -266,6 +266,20 @@ const Menu = (() => {
     return scene && scene.platePictures ? scene.platePictures(drawn, numbers) : {};
   }
 
+  // The small cover a plate that is sent has among the prints (sent.rs):
+  // of the plate shown, or with `all` of the first that goes. One that
+  // can't be drawn is no reason not to send.
+  async function sentCovers(project, all = false) {
+    try {
+      const { plates } = await call('export_sliced_plates', { project, all });
+      const scene = stage();
+      return scene && scene.platePictures ? scene.platePictures(plates.slice(0, 1), {}, scene.scene, 192) : {};
+    } catch (error) {
+      console.warn('no cover', error);
+      return {};
+    }
+  }
+
   // The preview pictures a printer's screen shows, for the G-code of the
   // plate `which` names (or, with `all`, of each): drawn by the 3D view in
   // the sizes the printer asks for. What could not be drawn is said by the
@@ -304,7 +318,7 @@ const Menu = (() => {
     let answer;
     try {
       const pictures = await slicedPictures(project, all).catch(() => ({}));
-      answer = await callOut('bambu_connect_send', { project, all, pictures, crossing });
+      answer = await callOut('bambu_connect_send', { project, all, pictures, covers: await sentCovers(project, all), crossing });
       if (!answer) return;
     } catch (error) {
       await inform(title, error.message);
@@ -330,6 +344,7 @@ const Menu = (() => {
   }
   window.sendToBambuConnect = sendToBambuConnect;
   window.slicedPictures = slicedPictures;
+  window.sentCovers = sentCovers;
   window.gcodePictures = gcodePictures;
 
   // "Export Bambu 3MF..." (`open` false) and "Export && Open in Bambu

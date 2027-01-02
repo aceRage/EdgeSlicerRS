@@ -47,6 +47,8 @@ pub enum Kind {
     },
     /// Words of the person's own, at most so many letters.
     Text(usize),
+    /// A folder, by its whole path; empty for the usual one.
+    Folder,
 }
 
 /// One setting.
@@ -446,7 +448,7 @@ pub static GENERAL: [(&str, &[Pref]); 8] = [
 
 /// "Extras": the reference's Project, Slicing, Cost and Spool Manager groups, as far
 /// as they are built.
-pub static EXTRAS: [(&str, &[Pref]); 4] = [
+pub static EXTRAS: [(&str, &[Pref]); 5] = [
     (
         "Project",
         &[
@@ -584,6 +586,41 @@ pub static EXTRAS: [(&str, &[Pref]); 4] = [
             },
         ],
     ),
+    // Preferences.cpp l.3170. What is sent is on Print History either way;
+    // these are about the copies.
+    (
+        "G-Code Archive",
+        &[
+            flag(
+                super::sent::STORES,
+                "Store G-Code Files",
+                "Keep a copy of every G-code file this PC sends to a printer - from here or from the phone - together with which printer it went to, so it can be sent again later without opening the project.",
+                false,
+            ),
+            Pref {
+                key: super::sent::FOLDER,
+                label: "Storage folder",
+                tip: "Where the copies are kept. The default is a gcode_archive folder inside the data folder; the folder is created the first time a file is stored.",
+                kind: Kind::Folder,
+                default: "",
+                under: Some(super::sent::STORES),
+            },
+            // The reference deletes the entry with its file, and says so.
+            Pref {
+                key: super::sent::MOST,
+                label: "Maximum Retention",
+                tip: "How many stored files to keep. When a new file takes the count past this, the oldest ones are deleted. The prints stay on the list.",
+                kind: Kind::Number {
+                    least: 1.0,
+                    most: 10_000.0,
+                    whole: true,
+                    unit: "files",
+                },
+                default: "100",
+                under: Some(super::sent::STORES),
+            },
+        ],
+    ),
 ];
 
 /// Whether a generic shape's dimensions are asked for before it is added
@@ -698,6 +735,8 @@ pub fn checked(pref: &Pref, value: &Value) -> Result<String, String> {
             })
         }
         Kind::Text(most) => Ok(text.chars().take(most).collect()),
+        Kind::Folder if text.is_empty() || Path::new(&text).is_absolute() => Ok(text),
+        Kind::Folder => Err(tr("Choose a folder by its whole path.")),
     }
 }
 
@@ -785,6 +824,7 @@ fn described(groups: &[(&str, &[Pref])]) -> Value {
                                 item["kind"] = json!("text");
                                 item["most"] = json!(most);
                             }
+                            Kind::Folder => item["kind"] = json!("folder"),
                         }
                         item
                     })
@@ -851,6 +891,11 @@ impl Session {
                         { "title": "Extras", "groups": described(&EXTRAS) },
                     ],
                     "values": values(&state.store.data.prefs),
+                    // What an empty folder stands for.
+                    "folders": {
+                        super::sent::FOLDER: (state.store.dir())
+                            .map(|data| super::shown(&super::sent::usual_folder(data))),
+                    },
                     "view_types": VIEW_TYPES.iter().map(|(key, name)| json!({ "key": key, "name": name })).collect::<Vec<_>>(),
                 }))
             }

@@ -73,6 +73,7 @@ mod reopening;
 mod save;
 mod scene;
 mod sculpting;
+mod sent;
 mod setup;
 mod shaping;
 mod svg;
@@ -141,6 +142,9 @@ pub struct Session {
     /// The plates last written for Bambu Connect, by the URL that hands
     /// them over, until it is opened.
     handing: Mutex<Option<(String, print_history::Sending)>>,
+    /// What writes the list of the sends, and the copies of the G-code.
+    sent_list: sent::Sent,
+    sent_folders: Arc<sent::Folders>,
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
     split_jobs: Mutex<split_to_fit::Jobs>,
@@ -1446,6 +1450,8 @@ impl Session {
             around: edge_engine::Neighbours::default(),
             recent_files: Arc::default(),
             library: Arc::default(),
+            sent_list: sent::Sent::default(),
+            sent_folders: Arc::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
             flats: texture::Known::default(),
@@ -1578,6 +1584,7 @@ impl Session {
             name if sculpting::BYTES.contains(&name) => self.sculpt_bytes(name, args),
             name if home::BYTES.contains(&name) => self.home_bytes(args),
             name if library::BYTES.contains(&name) => self.library_bytes(args),
+            name if sent::BYTES.contains(&name) => self.sent_cover(args),
             other => Err(format!(
                 "there is no call named {other} that answers in bytes"
             )),
@@ -1867,6 +1874,7 @@ impl Session {
             "custom_models" => self.custom_model_list(),
             name if home::JSON.contains(&name) => self.home_json(name, args),
             name if library::JSON.contains(&name) => self.library_json(name, args),
+            name if sent::JSON.contains(&name) => self.sent_json(name, args),
             "custom_model_save" => self.custom_model_save(args),
             "folder" => Ok(json!({ "path": shown(&self.folder_named(needed(args, "name")?)?) })),
             name if export::JSON.contains(&name) => self.export_json(name, args),

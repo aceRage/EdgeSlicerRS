@@ -20,7 +20,8 @@ use super::{
     bambu_objects,
     i18n::tr,
     lock, needed,
-    print_history::Way,
+    print_history::{Way, plain_name},
+    sent::Carried,
 };
 use crate::ultranet::{
     client::{Remote, Session as Link},
@@ -235,13 +236,13 @@ impl Session {
         let way = Way {
             action: PrintAction::UploadedOnly,
             connection: "bambu_lan",
-            // Never its serial number, which stands for a name it has not.
-            printer: Some(printer.name.clone())
-                .filter(|name| !name.eq_ignore_ascii_case(&printer.dev_id))
-                .unwrap_or_default(),
+            // Never its serial number, which stands for a name it has not
+            // (plain_name).
+            printer: plain_name(&printer.name, &printer.ip, &[&printer.dev_id, &code]),
             file: file_name,
         };
-        let sending = self.sending(args, &ready.plates(), &way)?;
+        let sending = (self.sending(args, &ready.plates(), &way)?)
+            .carrying(self.sent_store(), || Carried::passing(&path));
         let plan = Plan {
             dev_id: printer.dev_id,
             ip: printer.ip,

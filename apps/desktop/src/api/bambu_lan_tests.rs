@@ -352,6 +352,7 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
     }
     probe.ask("spoolman_bind", json!({ "spool": 21, "slot": 1 }));
 
+    probe.session.keeps_copies();
     let sent = probe.ask(
         "bambu_send",
         json!({ "project": project, "options": { "bed_leveling": false, "flow_cali": true, "timelapse": false, "use_ams": true }, "confirmed": "printer",
@@ -395,6 +396,15 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
         json!(["Connection", "Bambu LAN"])
     );
     assert!(!history.to_string().contains(SERIAL), "{history}");
+    // And once on the list of every project's, with the file that went.
+    let sends = probe.session.sends();
+    assert_eq!(sends.len(), 1);
+    let (entry, copy) = &sends[0];
+    assert_eq!(entry.printer, "Workshop P1S");
+    assert_eq!(entry.connection, "bambu_lan");
+    assert_eq!(entry.action, "sent_started");
+    assert!(copy.as_ref().unwrap().starts_with(b"PK"));
+    assert!(!format!("{entry:?}").contains(SERIAL));
     // What the bridge was asked: the access-code check, then the print.
     let checks = mock.requests("start_send_gcode_to_sdcard");
     assert_eq!(checks.len(), 1);

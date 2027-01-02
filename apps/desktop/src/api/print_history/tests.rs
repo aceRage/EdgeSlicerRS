@@ -223,7 +223,16 @@ fn a_list_goes_with_its_plate_through_undo_and_files() {
 
 /// The project open and on the U1 at `printer`, or on an OctoPrint's.
 fn on_printer(vendor_model: (&str, &str), printer: &Printer, key: Option<&str>) -> Arc<Session> {
-    let session = Arc::new(Session::with_settings(None, None));
+    kept_on_printer(vendor_model, printer, key, None)
+}
+
+fn kept_on_printer(
+    vendor_model: (&str, &str),
+    printer: &Printer,
+    key: Option<&str>,
+    data: Option<&Path>,
+) -> Arc<Session> {
+    let session = Arc::new(Session::with_settings(None, data.map(Path::to_owned)));
     ask(
         &session,
         "set_profiles",
@@ -393,4 +402,184 @@ fn times_and_ways_read_as_the_references() {
     assert_eq!(connection_said("moonraker"), "Moonraker");
     assert_eq!(connection_said("creality_print"), "Creality print");
     assert_eq!(connection_said("multiace"), "multiACE");
+}
+
+/// The list of every project's sends, by the ways of a print host: one entry
+/// for each that went, a copy of what went when that is wanted, and nothing
+/// of where the printer is.
+#[test]
+fn a_send_to_a_host_is_on_the_list_of_all_sends() {
+    let data = tempfile::tempdir().unwrap();
+    let (printer, _) = u1(U1Setup::default());
+    let session = kept_on_printer(U1, &printer, None, Some(data.path()));
+    send(&session, "one.gcode", false);
+    let sends = session.sends();
+    let [(entry, None)] = &sends[..] else {
+        panic!("{sends:?}")
+    };
+    assert_eq!(entry.project, "mcbrim_test");
+    assert!(entry.path.as_ref().unwrap().ends_with("mcbrim_test.3mf"));
+    assert_eq!(
+        (&entry.plates[..], entry.action.as_str()),
+        (&[1][..], "uploaded")
+    );
+    assert_eq!(entry.connection, "snapmaker_lan");
+    assert_eq!(entry.model, "Snapmaker U1");
+    assert_eq!(entry.file, "one.gcode");
+    assert!(entry.seconds > 0 && entry.grams > 0.0, "{entry:?}");
+    let grams: f64 = entry.filaments.iter().map(|film| film.grams).sum();
+    assert!((grams - entry.grams).abs() < 1e-6, "{entry:?}");
+    assert!(entry.filaments[0].colour.starts_with('#'), "{entry:?}");
+
+    // With copies on, what the printer was given. An export is no send.
+    session.keeps_copies();
+    let path = data.path().join("exported.gcode");
+    let mut args = json!({ "path": path });
+    let written = ask(&session, "export", args.clone());
+    if let Some(slice) = written["crossing"].get("slice") {
+        args["crossing"] = slice.clone();
+        ask(&session, "export", args);
+    }
+    send(&session, "two.gcode", true);
+    let sends = session.sends();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[1].0.action, "sent_started");
+    let copy = sends[1].1.as_ref().unwrap();
+    assert!(copy.starts_with(b"; "), "{:?}", &copy[..20]);
+    assert_eq!(copy.len() as u64, sends[1].0.kept.as_ref().unwrap().bytes);
+    assert_eq!(
+        said(&session, 1).len(),
+        3,
+        "the plate's own list has the export"
+    );
+    let list = std::fs::read_to_string(data.path().join("sent").join("list.jsonl")).unwrap();
+    assert!(!list.contains("127.0.0.1"), "{list}");
+
+    // A project closed while it was sent: its plates have no list any more.
+    let (plate, done) = {
+        let state = lock(&session.state);
+        let project = &state.projects[state.active_index()];
+        (
+            project.plate,
+            project.results[&crate::api::slot(project.plate)].clone(),
+        )
+    };
+    let way = Way {
+        action: PrintAction::UploadedOnly,
+        connection: "octoprint",
+        printer: "Bench printer".into(),
+        file: "late.gcode".into(),
+    };
+    let leaving = session.sending(&json!({}), &[(plate, done)], &way).unwrap();
+    let id = ask(&session, "projects", json!({}))["active"].clone();
+    ask(
+        &session,
+        "project_close",
+        json!({ "id": id, "discard": true }),
+    );
+    session.sent(leaving, None);
+    assert_eq!(session.sends()[2].0.printer, "Bench printer");
+}
+
+#[test]
+fn a_failed_send_is_on_no_list() {
+    let data = tempfile::tempdir().unwrap();
+    let printer = Printer::start(
+        Box::new(|got: &Got, _: &[Got]| match got.header("X-Api-Key") {
+            Some("right-key") if got.url.contains("api/version") => {
+                (200, r#"{"api":"0.1","text":"OctoPrint 1.9"}"#.into())
+            }
+            Some("right-key") => (201, r#"{"done":true}"#.into()),
+            _ => (403, "Invalid API key".into()),
+        }),
+        None,
+    );
+    let voron = ("Voron", "Voron 2.4 350");
+    let session = kept_on_printer(voron, &printer, Some("wrong"), Some(data.path()));
+    session.keeps_copies();
+    send(&session, "one.gcode", false);
+    assert_eq!(session.sends(), []);
+    assert!(!data.path().join("gcode_archive").exists());
+
+    let data = tempfile::tempdir().unwrap();
+    let session = kept_on_printer(voron, &printer, Some("right-key"), Some(data.path()));
+    send(&session, "one.gcode", true);
+    let sends = session.sends();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].0.connection, "octoprint");
+    let list = std::fs::read_to_string(data.path().join("sent").join("list.jsonl")).unwrap();
+    assert!(
+        !list.contains("right-key") && !list.contains("127.0.0.1"),
+        "{list}"
+    );
+}
+
+#[test]
+fn a_printer_goes_by_no_serial_host_or_key() {
+    let named = |name: &str| {
+        plain_name(
+            name,
+            "http://u1-shop/",
+            &["01P00A123456789", "12345678", ""],
+        )
+    };
+    assert_eq!(named("Workshop"), "Workshop");
+    assert_eq!(named("My U1-Shop printer"), "My U1-Shop printer");
+    assert_eq!(named("U1-shop"), "");
+    assert_eq!(named("P1S 01p00a123456789"), "");
+    assert_eq!(named("P1S (12345678)"), "");
+    assert_eq!(name_of("pi@bench.local", "Voron 2.4 350"), "Voron 2.4 350");
+}
+
+/// multiACE's inbox, and a Centauri Carbon.
+#[test]
+fn an_inbox_and_an_elegoo_are_on_the_list_of_all_sends() {
+    let data = tempfile::tempdir().unwrap();
+    let printer = Printer::start(
+        Box::new(
+            |got: &Got, _: &[Got]| match (got.method.as_str(), got.url.as_str()) {
+                ("GET", "/") => (200, "<html><title>ELEGOO</title></html>".into()),
+                ("POST", "/uploadFile/upload") => (
+                    200,
+                    json!({ "code": "000000", "success": true }).to_string(),
+                ),
+                ("POST", _) => (200, json!({ "ok": true }).to_string()),
+                ("GET", url) if url.contains("inbox") => (200, json!({ "ok": true }).to_string()),
+                _ => (404, "Not Found".into()),
+            },
+        ),
+        None,
+    );
+    let session = kept_on_printer(U1, &printer, None, Some(data.path()));
+    session.keeps_copies();
+    let out = |more: Value| {
+        let mut args = json!({ "name": "one.gcode", "start": false });
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let mut queued = ask(&session, "print_send", args.clone());
+        if let Some(slice) = queued["crossing"].get("slice") {
+            args["crossing"] = slice.clone();
+            queued = ask(&session, "print_send", args);
+        }
+        assert!(queued["id"].is_number(), "{queued}");
+        until(&session, "print_queue", |queue| queue["busy"] == false)
+    };
+    let queue = out(json!({ "multiace": printer.address() }));
+    assert_eq!(queue["jobs"][0]["said"], "Completed", "{queue}");
+    ask(
+        &session,
+        "print_host_set",
+        json!({ "host_type": "elegoolink", "print_host": printer.address() }),
+    );
+    let queue = out(json!({}));
+    assert_eq!(queue["jobs"][1]["said"], "Completed", "{queue}");
+    let sends = session.sends();
+    let told: Vec<(&str, &str)> = (sends.iter())
+        .map(|(entry, _)| (entry.connection.as_str(), entry.action.as_str()))
+        .collect();
+    assert_eq!(told, [("multiace", "uploaded"), ("elegoolink", "uploaded")]);
+    assert_eq!(sends[0].0.printer, "multiACE");
+    assert!(sends.iter().all(|(_, copy)| copy.is_some()));
+    assert!(!format!("{sends:?}").contains("127.0.0.1"));
 }

@@ -24,6 +24,7 @@ use super::multiace_device::filled;
 use super::multiace_sync::{left_out, place};
 use super::print_history::{Sending, Way};
 use super::print_host::{apply_sliced_nozzles, file_filaments, has_virtual_tools};
+use super::sent::Carried;
 use super::spoolman::Used;
 use super::{Session, i18n, i18n::tr, lock, needed};
 use crate::hosts::multiace::loadout::{self, Feed, HEADS, Loadout, slot_of};
@@ -318,7 +319,7 @@ impl Session {
             );
         }
         let data = Arc::new(text.into_owned());
-        let report = match preflight::report(&http, &name, data, &Progress::default()) {
+        let report = match preflight::report(&http, &name, data.clone(), &Progress::default()) {
             Ok(report) => report,
             Err(why) => return problem(why, true),
         };
@@ -351,7 +352,8 @@ impl Session {
             report,
             filaments,
             asked: None,
-            sending: self.sending(args, &plates, &way)?,
+            sending: (self.sending(args, &plates, &way)?)
+                .carrying(self.sent_store(), || Some(Carried::Text(data))),
             used: self.spools_used(&plates),
         };
         let told = review.json();

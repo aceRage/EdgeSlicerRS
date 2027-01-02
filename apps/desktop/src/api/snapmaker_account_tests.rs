@@ -887,9 +887,17 @@ fn a_plate_is_sent_through_the_account_and_started() {
         assert_eq!(info[key], is, "{key}");
     }
     let options = json!({ "force": true, "bed_level": true, "time_lapse": true });
+    cloud.probe.session.keeps_copies();
     let job = cloud.sent(true, options).unwrap();
     assert_eq!(job["said"], "Completed", "{job}");
     assert_eq!(job["progress"], 100);
+    let sends = cloud.probe.session.sends();
+    assert_eq!(sends.len(), 1);
+    let (entry, copy) = &sends[0];
+    assert_eq!(
+        (&*entry.connection, &*entry.printer),
+        ("snapmaker_cloud", "Workshop")
+    );
     let heads = cloud.probe.call("printer_toolheads", far).unwrap();
     assert_eq!(heads["unloads"], false);
 
@@ -907,6 +915,7 @@ fn a_plate_is_sent_through_the_account_and_started() {
     let file = &uploads[1];
     let sum = checksum(&file.body);
     assert!(String::from_utf8_lossy(&file.body).contains("G1 "));
+    assert_eq!(copy.as_ref(), Some(&file.body));
     assert_eq!(file.header("x-amz-checksum-sha256"), Some(sum.as_str()));
     // Nothing of the account goes to the storage.
     assert_eq!(file.header("Authorization"), None);

@@ -25,7 +25,12 @@ use std::{
 use edge_engine::{PrintAction, sliced_file::PrintedNozzle};
 use serde_json::{Value, json};
 
-use super::{Session, bambu_objects, lock, needed, print_history::Way, rack_request};
+use super::{
+    Session, bambu_objects, lock, needed,
+    print_history::{Way, plain_name},
+    rack_request,
+    sent::Carried,
+};
 use crate::api::i18n::tr;
 use crate::ultranet::{
     client::{Client, Launcher, Remote, Session as Link, State, Timeouts, sequence},
@@ -2068,13 +2073,13 @@ impl Session {
         let way = Way {
             action: PrintAction::SentAndStarted,
             connection: "bambu_lan",
-            // Never its serial number, which stands for a name it has not.
-            printer: Some(printer.name.clone())
-                .filter(|name| !name.eq_ignore_ascii_case(&printer.dev_id))
-                .unwrap_or_default(),
+            // Never its serial number, which stands for a name it has not
+            // (plain_name).
+            printer: plain_name(&printer.name, &printer.ip, &[&printer.dev_id, &plan.code]),
             file: project_name.clone(),
         };
-        let sending = self.sending(args, &ready.plates(), &way)?;
+        let sending = (self.sending(args, &ready.plates(), &way)?)
+            .carrying(self.sent_store(), || Carried::passing(&plan.file));
         let used = self.spools_used(&ready.plates());
         let session = Arc::downgrade(self);
         let shown = (client.clone(), printer.dev_id.clone(), plate.plate);

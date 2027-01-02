@@ -139,7 +139,8 @@ page is the app's own (`ui/home.js`, `ui/home.css`, `src/api/home.rs`; for the L
 | A scan when the Library is shown and the last is older than two minutes; "Scanning..." with the number of files | `library_refresh` l.1041 | **added**; also the number of files read |
 | A folder that cannot be reached shows the files of the last scan | `LibraryIndex.cpp` `scan` | **added**: "Offline". **differs**: a folder read only in part keeps the files of the rest too and says so, the limit of 100,000 files is said, links are not followed, and a drive that hangs is given up after 30 s |
 | Covers are copied from each 3MF and drawn for each mesh during the scan | `scan`, `MeshThumbnail.cpp` | **differs**: made when a card comes near the screen, two at a time, and kept up to 256 MB; the first scan does not wait for them |
-| Print History, Vendors, Vaults, Models, Plugins | the column of sections | **not yet**: the print history; the others are left out (the owner's choice) |
+| Print History: what it shows (GcodeArchive.cpp `archive`, `enforce_retention`) | each upload's file, details and preview, once "Store G-Code Files" is on | **added**, the list and the copies (`sent.rs`); the page is not yet. Every send that went through puts one entry on a list in the data folder (`sent/list.jsonl`, `sent/covers`): project and its file, plates, printer and its model, the way, what was done, time, weight, filament colours, a small cover drawn by the page (`covers`). `sent_list`, `sent_open`, `sent_project`, `sent_cover` and `sent_delete` read it and take an entry off, by its id alone. A copy of the G-code only with "Store G-Code Files". **differs**: the list is kept with the copies off too (the reference then records nothing); the limit deletes the oldest copies and leaves their entries; a copy whose length changed is the person's and is neither counted nor deleted; an address, serial number or access code is never written, where the reference writes the printer's id; "Uploaded only" and "Sent and started" in place of "Uploaded" and "Printed". A file of several plates is one entry. Sends from a phone are not on it |
+| Print History (the page), Vendors, Vaults, Models, Plugins | the column of sections | **not yet**: the print history; the others are left out (the owner's choice) |
 | Enter and Space open a card | `home.js` l.223 | **added**; also `/` or Ctrl+F (Cmd+F) for the search, Escape to end it, the arrows, Home and End over the cards, Delete to take one off the list |
 
 ## 2. Prepare
@@ -5668,7 +5669,8 @@ nothing).
 | | "Your own costs" | built: opens "Costs" |
 | Extras / Presets | "Prefer Last Used Print Profile", "Seamless System Filament Edits" | not yet; "Import Bambu Studio user presets", "Sync now", "Re-pull all": not shown |
 | Extras / Spool Manager | "Enable Spoolman integration" (`spoolman_enabled`, off), "Server URL" (`spoolman_url`), "Deduct filament usage when sending a print" (`spoolman_deduct`, on) | built (section 2, "Spool Manager"). **differs**: the two others are off while the integration is; a user and password typed in the address are kept with the other secrets and shown as `•••`, which typed again keeps them |
-| Extras / Bambu Network, Phone access, G-Code Archive | | not shown: no network plug-in, no hub |
+| Extras / G-Code Archive | "Store G-Code Files" (`ultra_gcode_archive`, off), "Storage folder" (`ultra_gcode_archive_dir`, `gcode_archive` in the data folder), "Maximum Retention" (`ultra_gcode_archive_max`, 100, 1 to 10000) | built (section 2, "Print History"). **differs**: in Extras, as there is no Devices page; "Maximum Retention" deletes copies only, and its tooltip says so |
+| Extras / Bambu Network, Phone access | | not shown: no network plug-in; the hub has its own window |
 | Extras / Troubleshooting | "Log level" | not shown: the app keeps no logs |
 
 The task named "auto-orient on import": the reference's Preferences have

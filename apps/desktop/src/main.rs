@@ -772,6 +772,7 @@ fn main() {
         if let tauri::RunEvent::Exit = event {
             ending.cameras_off();
             ending.stop_mobile_hub();
+            ending.sends_noted();
             if let Some(mcp) = &mcp {
                 mcp.close();
             }

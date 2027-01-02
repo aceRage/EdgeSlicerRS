@@ -39,6 +39,7 @@ fn a_sliced_file_is_put_on_the_card_and_nothing_is_started() {
     assert_eq!(dialog["printer"], dev_id(&probe));
     assert!(dialog["name"].as_str().unwrap().starts_with("twopart"));
 
+    probe.session.keeps_copies();
     let end = store(&probe, project, false, "bracket: v2");
     assert_eq!(end["ok"], true, "{end}");
     assert_eq!(
@@ -58,6 +59,10 @@ fn a_sliced_file_is_put_on_the_card_and_nothing_is_started() {
     let history = probe.ask("print_history", json!({ "project": project }));
     assert_eq!(history["entries"].as_array().unwrap().len(), 1, "{history}");
     assert!(history.to_string().contains("Uploaded only"), "{history}");
+    let sends = probe.session.sends();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].0.action, "uploaded");
+    assert!(sends[0].1.as_ref().unwrap().starts_with(b"PK"));
 
     // Every plate: no plate's number.
     let end = store(&probe, project, true, "every plate");
@@ -134,6 +139,7 @@ fn a_file_that_does_not_arrive_says_why() {
     assert_eq!(end["refused"], true, "{end}");
     let history = probe.ask("print_history", json!({ "project": project }));
     assert_eq!(history["entries"], json!([]));
+    assert_eq!(probe.session.sends(), []);
     probe.never_said_a_code();
 }
 
