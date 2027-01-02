@@ -1,6 +1,6 @@
 //! Preferences: what is kept, what each setting does in the session.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use serde_json::{Value, json};
 
@@ -35,7 +35,34 @@ fn the_dialog_is_described_with_the_references_defaults() {
         .iter()
         .map(|page| page["title"].as_str().unwrap())
         .collect();
-    assert_eq!(pages, ["General", "Extras"]);
+    // Preferences.cpp `create`.
+    assert_eq!(
+        pages,
+        [
+            "General",
+            "3D View",
+            "Projects & Files",
+            "Slicing & Presets",
+            "Printers & Network",
+            "Apps & Advanced",
+        ]
+    );
+    // Each section folds by a name of its own, each setting is there once,
+    // and one under another comes after it in the same section.
+    let (mut sections, mut keys) = (HashSet::new(), HashSet::new());
+    for section in PAGES.iter().flat_map(|(_, sections)| sections.iter()) {
+        assert!(sections.insert(section.id), "{} is there twice", section.id);
+        let mut before = Vec::new();
+        for pref in section.prefs {
+            assert!(keys.insert(pref.key), "{} is there twice", pref.key);
+            assert!(
+                pref.under.is_none_or(|under| before.contains(&under)),
+                "{}",
+                pref.key
+            );
+            before.push(pref.key);
+        }
+    }
     let values = &prefs["values"];
     // AppConfig.cpp `set_defaults`.
     assert_eq!(values["use_inches"], "0");
@@ -132,6 +159,11 @@ fn a_setting_is_checked_kept_and_read_again() {
     assert_eq!(
         set("print_action_last", json!("sliced")).unwrap()["values"]["print_action_last"],
         "sliced"
+    );
+    let folds = "view.camera=0;general.startup=0";
+    assert_eq!(
+        set("preferences_sections", json!(folds)).unwrap()["values"]["preferences_sections"],
+        folds
     );
     // Words of one's own: cut to their length, and nothing is a value too.
     let symbol = |value: &str| {

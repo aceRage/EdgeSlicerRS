@@ -1,4 +1,4 @@
-// "Auto slice after changes" (Preferences > Extras; Plater.cpp
+// "Auto slice after changes" (Preferences > Slicing & Presets; Plater.cpp
 // `schedule_auto_reslice_if_needed`): while Preview is shown, the plate
 // shown is sliced again by itself when something it is sliced with has
 // changed. Changes within the delay asked for make one slice.
