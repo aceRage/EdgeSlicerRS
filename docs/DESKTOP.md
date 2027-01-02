@@ -71,7 +71,13 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   is opened with, or last time's projects, are shown on Prepare): the
   recent projects, each with the picture its file carries, and the last one
   with its printer, plates and filaments. Search, sort, show in folder, take
-  off the list; a file that was moved can be found again.
+  off the list; a file that was moved can be found again. Its second page is
+  the **Library**: the 3MF, STL, STEP, OBJ and AMF files of the folders
+  picked there, with pictures, filters, search and sorting; a file's details
+  show its plates, and it is opened or added to the current project. The
+  folders are only read. What was found (`library/index.json`) and the
+  pictures (`library/covers`, 256 MB at most) are in the app's own folder; a
+  folder that cannot be reached shows the files last seen there.
 - **Prepare**: the printer, picked as in the C++ application from the
   printers added (one row for each model, its nozzles under "Diameter"),
   or the project's own; a filament preset for each filament the file

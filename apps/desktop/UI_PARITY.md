@@ -117,8 +117,8 @@ calls are listed in section 7.
 ### Home
 
 The C++ shows a web page there (`GUI/HomePanel.cpp`, `resources/web/home/home.js`) with a column of sections. Here the
-page is the app's own (`ui/home.js`, `ui/home.css`, `src/api/home.rs`) and the sections are a row of words; "Recent" is
-the first and, for now, the only one.
+page is the app's own (`ui/home.js`, `ui/home.css`, `src/api/home.rs`; for the Library `ui/library.js`, `ui/library.css`,
+`src/api/library.rs` and `crates/edge-library`) and the sections are a row of words: "Recent" and "Library". The one last shown is kept.
 
 | C++ | Where | Here |
 |---|---|---|
@@ -129,7 +129,17 @@ the first and, for now, the only one.
 | Search in name and folder; "Newest first", "Oldest first", "Name" | `home.js` l.80, l.252 | **added**: "Last opened", "Oldest first", "Name"; the order is kept |
 | New Project, Open Project | `home.js` | **added**, in the same row |
 | | | **new**: "Last project", a large card: the cover, the printer and its nozzles, the process, plates, objects, filaments, and the other plates' pictures |
-| Library, Print History, Vendors, Vaults, Models, Plugins | the column of sections | **not yet**: the library and the print history; the others are left out (the owner's choice) |
+| "Library": every 3MF, STL, STEP, OBJ and AMF in the folders picked, with its cover, title, folder, "Sliced", number of plates | `HomePanel.cpp` `library_*` l.1004, `LibraryIndex.cpp`, `home.js` l.510 | **added**; designer, tags, size and date stand in the details of the file picked, not on each card. No folder is there until one is added, as in the C++ |
+| A click opens; "Details" in the menu | `home.js` `libraryCard` | **differs** (the owner's choice): a click picks and shows the details at the right, a double click or Enter opens |
+| Details: a picture of each plate, designer, size, date, folder, license | `openLibDetail` | **added** |
+| Open, Add to current project, Show in folder, Hide from Library, "Show them again" | `libActions`, `library_open` l.1164 | **added**; a mesh is put on the plate, as in the C++ |
+| Folders: add, remove, "Include subfolders", Category, Vendor, License | `library_add_folder` l.1215 | **added**, in a dialog |
+| Filters by category, vendor, license, designer, type, folder and when added, with counts; "More filters", "Clear filters" | `libGroups`, `renderLibraryFilters` | **added**, in a column at the left in place of rows over the cards |
+| "Newest first", "Oldest first", "Recently added", "Name", "Largest first"; search also in the names of plates | `renderLibrary` | **added**; the order is kept. **differs**: each word of the search is looked for, in any order |
+| A scan when the Library is shown and the last is older than two minutes; "Scanning..." with the number of files | `library_refresh` l.1041 | **added**; also the number of files read |
+| A folder that cannot be reached shows the files of the last scan | `LibraryIndex.cpp` `scan` | **added**: "Offline". **differs**: a folder read only in part keeps the files of the rest too and says so, the limit of 100,000 files is said, links are not followed, and a drive that hangs is given up after 30 s |
+| Covers are copied from each 3MF and drawn for each mesh during the scan | `scan`, `MeshThumbnail.cpp` | **differs**: made when a card comes near the screen, two at a time, and kept up to 256 MB; the first scan does not wait for them |
+| Print History, Vendors, Vaults, Models, Plugins | the column of sections | **not yet**: the print history; the others are left out (the owner's choice) |
 | Enter and Space open a card | `home.js` l.223 | **added**; also `/` or Ctrl+F (Cmd+F) for the search, Escape to end it, the arrows, Home and End over the cards, Delete to take one off the list |
 
 ## 2. Prepare

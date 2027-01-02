@@ -18,13 +18,17 @@
 //!   be outside the folders. How many there are is said.
 //! - A disk that does not answer holds the scan up for a while, not for ever.
 //! - A 3MF that the disk failed to give is asked for again by the next scan.
+//! - Covers are made when they are first looked at ([`cover`]) and kept up to
+//!   a limit ([`Covers`]), not all of them by the scan.
 //! - Hidden files stay in the index, so those shown again are not new.
 
+mod cover;
 mod find;
 mod folder;
 mod index;
 mod scan;
 
+pub use cover::{Covers, cover, draw};
 pub use find::{Found, Group, Listing, Query, Row, Sort, Value, natural};
 pub use folder::{Folder, folders_from_json, folders_to_json, leaf};
 pub use index::{Entry, FolderState, INDEX, Index, Kept, Reach, file_id, file_type};

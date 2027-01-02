@@ -353,6 +353,22 @@ fn show_recent(
 ) -> Result<(), String> {
     main_only(&webview)?;
     let file = session.recent_file(&path)?;
+    in_folder(file)
+}
+
+/// The same for a file of the Library, by its id.
+#[tauri::command(async)]
+fn show_library(
+    webview: tauri::Webview,
+    session: tauri::State<'_, Arc<Session>>,
+    id: String,
+) -> Result<(), String> {
+    main_only(&webview)?;
+    in_folder(session.library_file(&id)?)
+}
+
+fn in_folder(file: std::path::PathBuf) -> Result<(), String> {
+    let path = file.to_string_lossy().into_owned();
     match outside::perform(&outside::HandOff::InFolder(file)) {
         outside::Outcome::Launched => Ok(()),
         outside::Outcome::NotFound => Err(path),
@@ -737,6 +753,7 @@ fn main() {
             hand_off,
             show_folder,
             show_recent,
+            show_library,
             close_window
         ])
         .build(context)

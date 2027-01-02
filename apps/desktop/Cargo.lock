@@ -1268,6 +1268,7 @@ dependencies = [
  "edge-gcode",
  "edge-geom",
  "edge-hub",
+ "edge-library",
  "edge-outline",
  "edge-text",
  "keyring-core",
@@ -1436,6 +1437,18 @@ dependencies = [
  "edge-medial",
  "rayon",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edge-library"
+version = "0.0.0"
+dependencies = [
+ "edge-3mf",
+ "edge-config",
+ "edge-mesh",
+ "edge-outline",
+ "edge-step",
+ "serde_json",
 ]
 
 [[package]]

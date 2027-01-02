@@ -268,7 +268,10 @@ impl Listing {
     }
 
     pub fn find(&self, query: &Query) -> Found {
-        let text = query.text.trim().to_lowercase();
+        // Every word has to be there, in any order; the C++ looks for the
+        // whole text as it was typed.
+        let text = query.text.to_lowercase();
+        let words: Vec<&str> = text.split_whitespace().collect();
         let mut picked: [Vec<bool>; 7] =
             std::array::from_fn(|group| vec![false; self.values[group].len()]);
         for (group, name) in &query.picked {
@@ -290,7 +293,7 @@ impl Listing {
                 .iter()
                 .filter(|group| !picked[**group][row.values[**group] as usize]);
             let (first, second) = (out.next(), out.next());
-            if second.is_some() || !(text.is_empty() || row.text.contains(&text)) {
+            if second.is_some() || !words.iter().all(|word| row.text.contains(word)) {
                 continue;
             }
             match first {
@@ -446,6 +449,8 @@ mod tests {
             ("hinge", &["lid.3mf"]),
             (" personal ", &["part10.stl", "Part9.stl"]),
             ("m/sub", &["Part9.stl"]),
+            ("sub personal", &["Part9.stl"]),
+            ("personal nothing", &[]),
             ("nothing", &[]),
         ] {
             let query = Query {
