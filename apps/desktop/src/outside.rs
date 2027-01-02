@@ -271,11 +271,17 @@ fn in_folder(file: &Path) -> Vec<String> {
     if cfg!(target_os = "macos") {
         vec!["open".into(), "-R".into(), path]
     } else if cfg!(windows) {
-        vec!["explorer".into(), format!("/select,{path}")]
+        vec!["explorer".into(), explorer_select(&path)]
     } else {
         let folder = file.parent().unwrap_or(file);
         vec!["xdg-open".into(), folder.to_string_lossy().into_owned()]
     }
+}
+
+/// Explorer reads its command line its own way: the quotes stand round the
+/// path alone, and the path has backslashes (`desktop_open_any_folderEx`).
+fn explorer_select(path: &str) -> String {
+    format!("/select,\"{}\"", path.replace('/', "\\"))
 }
 
 /// `macos_open_by_bundle_id_args`: `open -b com.bambulab.bambu-studio <file>`.
@@ -616,7 +622,19 @@ pub fn perform(what: &HandOff) -> Outcome {
             if !file.is_file() {
                 return Outcome::Failed(path);
             }
-            if start(&in_folder(file)) {
+            let argv = in_folder(file);
+            // As it is, without the quotes `args` would put round it all.
+            #[cfg(windows)]
+            let started = {
+                use std::os::windows::process::CommandExt;
+                let mut command = Command::new(&argv[0]);
+                command.raw_arg(&argv[1]);
+                quiet(&mut command);
+                command.spawn().is_ok()
+            };
+            #[cfg(not(windows))]
+            let started = start(&argv);
+            if started {
                 Outcome::Launched
             } else {
                 Outcome::Failed(path)

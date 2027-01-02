@@ -318,9 +318,13 @@ fn a_file_is_marked_in_its_folder_where_the_file_manager_can() {
     let expected: &[&str] = if cfg!(target_os = "macos") {
         &["open", "-R", "/models/a b.3mf"]
     } else if cfg!(windows) {
-        &["explorer", "/select,/models/a b.3mf"]
+        &["explorer", "/select,\"\\models\\a b.3mf\""]
     } else {
         &["xdg-open", "/models"]
     };
     assert_eq!(in_folder(file), expected);
+    assert_eq!(
+        explorer_select("C:/My models/a b.3mf"),
+        r#"/select,"C:\My models\a b.3mf""#
+    );
 }
