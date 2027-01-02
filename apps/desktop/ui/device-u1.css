@@ -91,7 +91,7 @@ button.u1-reading:hover:not(:disabled), button.u1-reading[aria-expanded="true"] 
 .u1-plate svg { width: 52px; height: 52px; stroke-width: 0.6; color: var(--text-off); }
 .u1-plate > [hidden] { display: none; }
 #u1-file { grid-area: file; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 2.8em; line-height: 1.4; overflow: hidden; overflow-wrap: anywhere; }
-#u1-percent { grid-area: percent; align-self: center; font-size: 32px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+#u1-percent { grid-area: percent; align-self: center; font-size: calc(32px * var(--text)); font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .u1-rest { grid-area: rest; display: flex; justify-content: space-between; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .u1-info.none #u1-file, .u1-info.none #u1-percent, .u1-info.none .u1-rest { color: var(--text-off); }
 .u1-info > .queue-bar { flex: none; height: 6px; }

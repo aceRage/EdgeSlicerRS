@@ -169,6 +169,12 @@ pub static PAGES: [(&str, &[Section]); 6] = [
                         under: None,
                     },
                     flag(
+                        "use_12h_time_format",
+                        "Use 12-hour time format",
+                        "Show clock times (estimated finish time, recent project dates) in 12-hour format with AM/PM instead of 24-hour format.",
+                        false,
+                    ),
+                    flag(
                         super::reopening::REOPEN,
                         "Reopen the open projects at the next start",
                         "When EdgeSlicer closes with several projects in the project strip, they come back at the next start as they were, unsaved changes included.",
@@ -188,6 +194,23 @@ pub static PAGES: [(&str, &[Section]); 6] = [
                         // kept until it is set, and the page follows the system's.
                         kind: Kind::Flag,
                         default: "",
+                        under: None,
+                    },
+                    Pref {
+                        // ui/prefs.js `textFactor`, at once; the reference's tooltip
+                        // goes on about a restart (TextSize.hpp).
+                        key: "text_size",
+                        label: "Text size",
+                        tip: "Makes the text of EdgeSlicer smaller or larger. Rows and buttons that hold text follow, icons keep their size.",
+                        kind: Kind::Choice(&[
+                            ("80", "80", "%"),
+                            ("90", "90", "%"),
+                            ("95", "95", "%"),
+                            ("100", "%d%% (default)", ""),
+                            ("110", "110", "%"),
+                            ("120", "120", "%"),
+                        ]),
+                        default: "100",
                         under: None,
                     },
                     Pref {
@@ -410,12 +433,23 @@ pub static PAGES: [(&str, &[Section]); 6] = [
                     false,
                 )],
             },
-            // The reference's "Project strip and recent files": the strip has no
-            // setting here.
             Section {
                 id: "projects.recent",
-                title: "Recent projects",
+                title: "Project strip and recent files",
                 prefs: &[
+                    Pref {
+                        key: OPEN_PROJECTS,
+                        label: "Maximum open projects",
+                        tip: "How many projects the project strip keeps open (2 to 16, 8 by default). Each one stays loaded, sliced results included, so more open projects use more memory. At the limit you are asked which one to close.",
+                        kind: Kind::Number {
+                            least: 2.0,
+                            most: super::MAX_OPEN as f64,
+                            whole: true,
+                            unit: "",
+                        },
+                        default: "8",
+                        under: None,
+                    },
                     Pref {
                         key: "max_recent_count",
                         label: "Maximum recent files",
@@ -576,6 +610,18 @@ pub static PAGES: [(&str, &[Section]); 6] = [
                         "If enabled, EdgeSlicer will remember the last selected option in the print button's dropdown (for example Print, Print plate, Export plate sliced file, or Export G-code file) and restore it on the next startup and when the printer or preset changes, when the current printer still offers it.",
                         false,
                     ),
+                    flag(
+                        super::presets::HIDES_GENERIC,
+                        "Hide generic filaments when the printer has its own",
+                        "Leave a generic library filament (\"<name> @System\") out of the sidebar filament lists and Apply All when the printer has its own preset of the same filament installed, so the printer's tuned preset is the one you pick. The filament you have selected always stays in the list, and the Filament settings tab still lists every preset.",
+                        true,
+                    ),
+                    flag(
+                        super::printers::last_process::PREFERS_LAST,
+                        "Prefer Last Used Print Profile",
+                        "When a project's print profile is not available, pick the profile you last used at the same layer height instead of the first compatible one.",
+                        true,
+                    ),
                 ],
             },
             Section {
@@ -704,6 +750,9 @@ pub static PAGES: [(&str, &[Section]); 6] = [
         }],
     ),
 ];
+
+/// How many projects stay open (ProjectStrip.cpp `CFG_MAX_OPEN`).
+pub(super) const OPEN_PROJECTS: &str = "project_strip_max_open";
 
 /// Whether a generic shape's dimensions are asked for before it is added
 /// (AppConfig.cpp).

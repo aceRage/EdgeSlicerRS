@@ -162,7 +162,7 @@ const Library = (() => {
     const wide = $('lib-grid').clientWidth;
     grid.across = Math.max(1, Math.floor((wide + GAP) / (NARROWEST + GAP)));
     grid.width = (wide - GAP * (grid.across - 1)) / grid.across;
-    grid.height = Math.round(grid.width * 3 / 4) + WORDS;
+    grid.height = Math.round(grid.width * 3 / 4) + Math.round(WORDS * Math.max(1, Prefs.textFactor()));
   }
   const firstSeen = () => (grid.height ? Math.max(0, Math.floor($('lib-scroll').scrollTop / (grid.height + GAP))) * grid.across : 0);
 

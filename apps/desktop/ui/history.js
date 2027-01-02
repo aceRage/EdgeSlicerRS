@@ -39,7 +39,7 @@ const PrintLog = (() => {
   };
   // The time on the clock it was sent by, wherever this is read.
   const local = (one) => new Date((one.time + one.offset * 60) * 1000);
-  const clock = (one) => format('clock', { hour: 'numeric', minute: '2-digit' }).format(local(one));
+  const clock = (one) => Prefs.clock(local(one), { zone: 'UTC' });
   const dayOf = (one) => Math.floor((one.time + one.offset * 60) / 86400);
   function today() {
     const now = new Date();

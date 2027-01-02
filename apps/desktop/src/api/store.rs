@@ -64,6 +64,8 @@ pub struct Remembered {
 
 const AMS_FILAMENTS: &str = "ams_filament_ids";
 const AMS_SEEN: &str = "ams_seen";
+/// As the reference has it (Plater.cpp `record_preferred_print_profile`).
+const LAST_PROCESSES: &str = "last_print_profiles";
 const SPOOLS: &str = "spoolman_bindings";
 
 /// Everything kept.
@@ -121,6 +123,9 @@ pub struct Data {
     /// connected, by its serial (`ams_sync.rs` `Seen`, as JSON): the
     /// reference's `bambu_status_snapshot` section, in a shape of its own.
     pub ams_seen: BTreeMap<String, String>,
+    /// The process last used at each layer height ("0.20"), the reference's
+    /// `last_print_profiles` section.
+    pub last_processes: BTreeMap<String, String>,
     /// The Spoolman spool bound to each filament slot, "slot_0" on, as the
     /// reference keeps them in its `spoolman_bindings` section
     /// (SpoolmanDialog.cpp `bind_slot`).
@@ -331,6 +336,7 @@ impl Data {
         data.curved_tops = section("curved_tops_acknowledged");
         data.ams_filaments = section(AMS_FILAMENTS);
         data.ams_seen = section(AMS_SEEN);
+        data.last_processes = section(LAST_PROCESSES);
         data.spools = section(SPOOLS);
         if let Some(layout) = root.get("layout") {
             data.sidebar_width = layout
@@ -542,6 +548,9 @@ impl Data {
         }
         if !self.ams_seen.is_empty() {
             root.insert(AMS_SEEN.into(), json!(self.ams_seen));
+        }
+        if !self.last_processes.is_empty() {
+            root.insert(LAST_PROCESSES.into(), json!(self.last_processes));
         }
         if !self.spools.is_empty() {
             root.insert(SPOOLS.into(), json!(self.spools));

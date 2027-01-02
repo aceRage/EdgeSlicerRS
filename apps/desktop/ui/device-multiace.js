@@ -47,7 +47,7 @@ async function readMultiace() {
   // One that stops answering for a moment does not empty the card.
   if (!answer.problem) {
     aceCard.told = answer;
-    aceCard.at = new Date().toLocaleTimeString();
+    aceCard.at = Prefs.clock(new Date(), { seconds: true });
   } else if (!answer.unreachable) {
     aceCard.told = null;
   }

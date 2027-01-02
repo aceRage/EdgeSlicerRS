@@ -76,6 +76,11 @@ fn the_dialog_is_described_with_the_references_defaults() {
     assert_eq!(values["warn_infill_vibration"], "true");
     assert_eq!(values["gcode_include_filament_prices"], "false");
     assert_eq!(values["preview_default_view_type"], "auto");
+    assert_eq!(values["text_size"], "100");
+    assert_eq!(values["use_12h_time_format"], "false");
+    assert_eq!(values["project_strip_max_open"], "8");
+    assert_eq!(values["hide_generic_filament_dupes"], "true");
+    assert_eq!(values["prefer_last_print_profile"], "true");
     for (key, on) in [
         // Off; once turned on, the reference has the last two off.
         ("opengl_realistic_mode", "false"),

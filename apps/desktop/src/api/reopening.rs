@@ -153,6 +153,7 @@ impl Session {
             };
             let room = {
                 let state = lock(&self.state);
+                // All that were open come back, whatever the limit is now.
                 state.projects.len() < MAX_OPEN || state.projects[state.active_index()].blank()
             };
             let origin = about["origin"].as_str().map(PathBuf::from);

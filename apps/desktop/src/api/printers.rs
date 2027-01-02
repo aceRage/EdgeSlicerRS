@@ -67,7 +67,7 @@ fn brand(vendor: &str) -> &str {
 /// What a preset is called without the printer it is cut for: its name
 /// up to the "@" (PresetBundle.cpp, "Derive the profile logical name aka
 /// alias from the preset name").
-fn alias(name: &str) -> &str {
+pub(super) fn alias(name: &str) -> &str {
     let short = name.split('@').next().unwrap_or(name).trim_end();
     if short.is_empty() { name } else { short }
 }
@@ -170,7 +170,8 @@ fn similar<'a>(
 /// The process a project is put on when it goes to a printer and what it
 /// brings along ([`taken`]) names none that fits: the one
 /// last used with that printer; else the one it is on, if that fits;
-/// else one of the same name cut for this printer; else the printer's
+/// else one of the same name cut for this printer; else the one last used
+/// at its layer height (`remembered`, `last_process.rs`); else the printer's
 /// usual one; else the first (PresetBundle.cpp `update_selections`, then
 /// `PreferedPrintProfileMatch`).
 fn pick_process(
@@ -179,6 +180,7 @@ fn pick_process(
     base: &str,
     current: Option<&str>,
     kept: Option<&str>,
+    remembered: Option<&str>,
 ) -> Option<String> {
     let all = offered.all_processes();
     let fits = |name: &&str| all.contains(name);
@@ -192,6 +194,7 @@ fn pick_process(
     kept.filter(fits)
         .or(current.filter(fits))
         .or_else(|| current.and_then(same_name))
+        .or(remembered.filter(fits))
         .map(str::to_owned)
         .or_else(|| shelf.usual_for(base).0)
         .or_else(|| offered.processes.first().cloned())
@@ -718,12 +721,14 @@ impl Session {
         let process = (leaving.as_ref())
             .and_then(|leaving| leaving.process_on(machine, &offered))
             .or_else(|| {
+                let remembered = self.used_at_the_height(&current, saved.as_deref());
                 pick_process(
                     &shelf,
                     &offered,
                     &base,
                     process_now.as_deref(),
                     kept.process.as_deref(),
+                    remembered.as_deref(),
                 )
             });
         let filaments: Vec<String> = (0..count)
@@ -1348,6 +1353,7 @@ impl Session {
 }
 
 pub(super) mod keeping;
+pub(super) mod last_process;
 mod standing;
 pub(super) mod taken;
 

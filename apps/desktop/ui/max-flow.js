@@ -25,8 +25,8 @@ const MaxFlow = (() => {
 
   // The day and the minute a test was made.
   function when(seconds) {
-    const form = { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false };
-    return new Intl.DateTimeFormat(document.documentElement.lang || undefined, form).format(new Date(seconds * 1000));
+    const date = new Date(seconds * 1000);
+    return `${new Intl.DateTimeFormat(document.documentElement.lang || undefined, { day: '2-digit', month: 'short' }).format(date)}, ${Prefs.clock(date)}`;
   }
 
   // `slot`: the filament, from 1, whose settings page asked.

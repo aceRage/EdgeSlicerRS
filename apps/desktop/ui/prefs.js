@@ -3,7 +3,8 @@
 // Preferences (Preferences.cpp `PreferencesDialog`): the dialog, drawn
 // from the session's description of it (`preferences`, src/api/prefs.rs):
 // six pages of sections that fold, and a search through all of them;
-// and what the page does for each setting: the theme, the camera's
+// and what the page does for each setting: the theme, the size of the text,
+// how clock times are written, the camera's
 // buttons and wheel (gl/stage.js reads `Prefs.get`), the units, the view
 // type Preview opens with, the print button's last action, and the
 // timers of "Auto-Backup" and "Auto-Save project". Every value is kept
@@ -13,7 +14,7 @@
 // are app.js's, and are only used once the page runs.
 
 /* global call, t, el, $, attempt, say, confirmBox, listbox, pick, I18n, drawnCovers, applyListing, refreshStrip, showProject,
-   showButtons, saveProject, EdgeTheme */
+   showButtons, saveProject, EdgeTheme, presetsByMachine */
 
 const Prefs = (() => {
   let values = {};
@@ -28,6 +29,7 @@ const Prefs = (() => {
     // "Enable Dark mode": none kept follows the system.
     const dark = values.dark_color_mode;
     EdgeTheme.set(dark === 'true' ? 'dark' : dark === 'false' ? 'light' : null);
+    document.documentElement.style.setProperty('--text', String(textFactor()));
     schedule();
     for (const listener of listeners) listener(values);
   }
@@ -109,6 +111,32 @@ const Prefs = (() => {
     return `${length}  ${imperial() ? `${number(grams / OZ, 2)} oz` : `${number(grams, 2)} g`}`;
   };
 
+  // ---- clock times ("Use 12-hour time format", `use_12h_time_format`) ----
+
+  // Every clock time of the page: "21:05", or "9:05 PM" in the words of the
+  // language shown (the reference's `format_clock_time` has AM and PM in
+  // every one). `zone`: another than this computer's.
+  function clock(date, { seconds = false, zone } = {}) {
+    const twelve = flag('use_12h_time_format');
+    const form = { hour: twelve ? 'numeric' : '2-digit', minute: '2-digit', hourCycle: twelve ? 'h12' : 'h23', timeZone: zone };
+    if (seconds) form.second = '2-digit';
+    return new Intl.DateTimeFormat(document.documentElement.lang || undefined, form).format(date);
+  }
+
+  // ---- "Text size" (`text_size`, TextSize.hpp) ----
+
+  // style.css makes every size of text, and what holds it, of `--text`.
+  const textFactor = () => (Number(values.text_size) || 100) / 100;
+  // One of the sizes of text in pixels, for what is drawn on a canvas.
+  function textPx(name) {
+    const probe = el('span', { hidden: true });
+    probe.style.fontSize = `var(${name})`;
+    document.body.append(probe);
+    const px = parseFloat(getComputedStyle(probe).fontSize);
+    probe.remove();
+    return px;
+  }
+
   // ---- the view type Preview opens with (`preview_default_view_type`) ----
 
   // A calibration opens in the view of what it varies, whatever is chosen
@@ -160,7 +188,7 @@ const Prefs = (() => {
     }
     if (item.kind === 'choice') {
       const select = el('select');
-      for (const option of item.options) select.append(new Option(t(option.label) + option.after, option.value));
+      for (const option of item.options) select.append(new Option(t(option.label).replace('%d%%', `${option.value}%`) + option.after, option.value));
       select.value = value;
       select.dataset.value = value;
       select.addEventListener('change', () => { shown[item.key] = select.value; });
@@ -337,6 +365,8 @@ const Prefs = (() => {
           if (key === 'language' || value === values[key] || (key === 'dark_color_mode' && value === '')) continue;
           await set(key, value);
         }
+        // The lists of filaments are another where some are hidden or not.
+        presetsByMachine.clear();
         if (shown.language !== I18n.language) await I18n.choose(shown.language);
         // What the page shows that the settings change.
         if (typeof showProject === 'function') await showProject();
@@ -353,6 +383,7 @@ const Prefs = (() => {
     get: (key) => values[key],
     flag,
     onChange: (listener) => listeners.push(listener),
+    clock, textFactor, textPx,
     imperial, lengthUnit, fromMm, toMm, filamentText,
     defaultViewType, viewTypePicked, printAction, choosePrintAction,
   };

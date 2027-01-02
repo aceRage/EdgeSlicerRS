@@ -17,7 +17,7 @@ use edge_gcode::{FilamentUse, Summary};
 use serde_json::{Value, json};
 
 use super::scene::Paths;
-use super::{File, MAX_OPEN, Session, State, costs, i18n, lock, scene, shown};
+use super::{File, Session, State, costs, i18n, lock, scene, shown};
 
 /// The most a G-code file may hold.
 const MOST_BYTES: u64 = 2 << 30;
@@ -337,7 +337,7 @@ fn place(state: &mut State, path: &Path) -> Option<Value> {
         return Some(state.listing_with(json!({ "id": id, "already": true })));
     }
     let blank = state.projects[state.active_index()].blank();
-    (!blank && state.projects.len() >= MAX_OPEN)
+    (!blank && state.projects.len() >= state.max_open())
         .then(|| state.listing_with(json!({ "full": true })))
 }
 

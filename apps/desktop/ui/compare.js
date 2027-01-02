@@ -46,7 +46,7 @@ const Compare = (() => {
   function label(one) {
     if (one.file) return one.name || one.file;
     const projects = new Set(kept.filter((other) => !other.file).map((other) => other.project));
-    return [`P${one.plate}`, projects.size > 1 ? one.name : null, one.printer, new Date(one.at).toLocaleTimeString()]
+    return [`P${one.plate}`, projects.size > 1 ? one.name : null, one.printer, Prefs.clock(new Date(one.at), { seconds: true })]
       .filter(Boolean).join(' · ') || t('Untitled snapshot');
   }
 
@@ -255,7 +255,7 @@ const Compare = (() => {
       stroke(own, token(side ? '--diff-b' : '--diff-a'), 2, side * pane);
       pen.restore();
       pen.fillStyle = token('--text-2');
-      pen.font = `${token('--size-label')} ${token('--font-ui')}`;
+      pen.font = `${Prefs.textPx('--size-label')}px ${token('--font-ui')}`;
       pen.fillText(t(side ? 'B' : 'A'), side * pane + 8, 18);
     }
     pen.fillStyle = token('--line-2');

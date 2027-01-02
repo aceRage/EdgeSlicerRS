@@ -28,7 +28,7 @@
 .dv-plate svg { width: 44px; height: 44px; stroke-width: 0.6; color: var(--text-off); }
 #dv-file { grid-area: file; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dv-far { grid-area: far; display: flex; align-items: baseline; gap: var(--space-4); color: var(--text-2); font-variant-numeric: tabular-nums; }
-.dv-far b { color: var(--accent); font-size: 26px; font-weight: 600; line-height: 1.2; }
+.dv-far b { color: var(--accent); font-size: calc(26px * var(--text)); font-weight: 600; line-height: 1.2; }
 #dv-left { margin-left: auto; }
 .dv-gauge { grid-area: gauge; display: flex; align-items: center; gap: var(--space-2); }
 .dv-gauge .queue-bar { height: 8px; }

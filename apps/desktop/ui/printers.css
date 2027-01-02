@@ -34,7 +34,7 @@
 .printer-pick:focus-visible { outline-offset: -2px; }
 .printer-pick[aria-disabled="true"] { cursor: default; }
 #printer-cover { width: 30px; height: 30px; }
-.printer-pick-text { display: flex; flex-direction: column; min-width: 0; line-height: 15px; }
+.printer-pick-text { display: flex; flex-direction: column; min-width: 0; line-height: calc(15px * var(--text)); }
 .printer-pick .lb-value { font-weight: 650; }
 #printer-info { font-size: var(--size-label); font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #printer-info:empty { display: none; }
@@ -108,7 +108,7 @@ dialog.rack-dialog .card-row > .lb { flex: 0 0 116px; }
   border-radius: var(--radius-s);
   background: var(--surface-well);
   color: var(--text-1);
-  line-height: 14px;
+  line-height: calc(14px * var(--text));
   text-align: left;
   cursor: pointer;
 }

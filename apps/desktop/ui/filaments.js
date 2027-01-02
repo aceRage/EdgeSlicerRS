@@ -269,7 +269,7 @@ const Filaments = (() => {
   function seenAt(seconds, now = new Date()) {
     const at = new Date(seconds * 1000);
     const two = (value) => String(value).padStart(2, '0');
-    const time = `${two(at.getHours())}:${two(at.getMinutes())}`;
+    const time = Prefs.clock(at);
     return at.toDateString() === now.toDateString() ? time : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${time}`;
   }
 
@@ -770,7 +770,8 @@ const Filaments = (() => {
   // Grouped and starred as each filament's own list is (Plater.cpp
   // l.3999, `FavoriteComboList`).
   function applyAll(project, lists) {
-    const { inside_filaments: inside = [], user_filaments: user = [], filaments: system = [], favorite_filaments: favorites = [] } = lists || {};
+    const { inside_filaments: inside = [], user_filaments: user = [], favorite_filaments: favorites = [], shadowed_filaments: shadowed = [] } = lists || {};
+    const system = ((lists && lists.filaments) || []).filter((one) => !shadowed.includes(one));
     const offered = [...inside, ...user, ...system];
     const box = $('apply-all');
     const fromPresets = project.choices.source === 'presets';

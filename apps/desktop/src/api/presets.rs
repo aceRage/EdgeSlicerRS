@@ -31,6 +31,10 @@ use super::{
     text,
 };
 
+/// Whether the shared library's filaments are left out where the printer has
+/// its own (PresetComboBoxes.cpp `hide_generic_filament_dupes`).
+pub(super) const HIDES_GENERIC: &str = "hide_generic_filament_dupes";
+
 /// The presets read, and the folder they are kept in; none without a
 /// data folder (a test's session), when nothing can be saved.
 pub(super) struct Users {
@@ -505,6 +509,53 @@ impl Session {
         offered
     }
 
+    /// Of the filaments offered, the shared library's that go with any
+    /// printer and that this one has its own of (PresetBundle.cpp
+    /// `shadowed_generic_filaments`), while those are to be hidden. One of
+    /// the very same name the shelf leaves out already; here it is one the
+    /// vendor calls by the fibre in it ("Fiberon PA6-CF20" for "Fiberon
+    /// PA6-CF": the same maker and material, digits added).
+    fn shadowed(&self, shelf: &Shelf, offered: &[String]) -> Vec<String> {
+        if !super::prefs::on(&lock(&self.state).store.data.prefs, HIDES_GENERIC) {
+            return Vec::new();
+        }
+        let of = |name: &str| self.resolve_named(shelf, Kind::Filament, name).ok();
+        let (shared, own): (Vec<&String>, Vec<&String>) =
+            offered.iter().partition(|name| shelf.is_shared(name));
+        (shared.into_iter())
+            .filter(|name| {
+                let alike = |one: &&&String| {
+                    (printers::alias(one).strip_prefix(printers::alias(name)))
+                        .is_some_and(|more| more.bytes().all(|c| c.is_ascii_digit()))
+                };
+                let alike: Vec<&&String> = own.iter().filter(alike).collect();
+                if alike.is_empty() {
+                    return false;
+                }
+                let Some(generic) = of(name) else {
+                    return false;
+                };
+                let printers = generic.texts("compatible_printers").unwrap_or_default();
+                if printers.iter().any(|printer| !printer.is_empty()) {
+                    return false;
+                }
+                alike.into_iter().any(|one| {
+                    printers::alias(one) == printers::alias(name)
+                        || of(one).is_some_and(|own| {
+                            ["filament_vendor", "filament_type"].iter().all(|key| {
+                                let first = |settings: &Settings| {
+                                    (settings.texts(key)?.first().cloned())
+                                        .filter(|text| !text.is_empty())
+                                };
+                                first(&generic).is_some() && first(&generic) == first(&own)
+                            })
+                        })
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
     /// The `presets` call: what a printer is offered, the person's apart.
     pub(super) fn presets_for(&self, args: &Value) -> Result<Value, String> {
         let shelf = self.shelf(needed(args, "vendor")?)?;
@@ -543,6 +594,7 @@ impl Session {
             // What the printer's own profile usually prints with.
             "usual_process": process,
             "usual_filament": filament,
+            "shadowed_filaments": self.shadowed(&shelf, &offered.filaments),
         }))
     }
 

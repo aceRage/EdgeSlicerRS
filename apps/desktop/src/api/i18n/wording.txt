@@ -23,6 +23,7 @@ Printer:	GUI/PrinterWebView.cpp:158
 Column width
 Drag to widen or narrow the column; double-click for its usual width
 There is no room for it beside the 3D view in this window.
+Makes the text of EdgeSlicer smaller or larger. Rows and buttons that hold text follow, icons keep their size.
 How the sidebar shows the pages of the process, object and plate settings (Quality, Strength, Speed...).\nText tabs: tabs with names above the settings.\nIcons beside the sidebar: small icons that stick out of the sidebar into the 3D view, which leaves more room for the settings. Point at an icon to see its name.
 It answers so while a head is set to manual.
 Not understood in multiACE's answer, and left out: %s
