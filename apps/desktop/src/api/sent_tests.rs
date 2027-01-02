@@ -372,6 +372,10 @@ fn the_page_gets_the_list_and_only_what_is_on_it() {
     );
     assert!(!list.to_string().contains("boat.3mf"), "no path is told");
 
+    let last = call("sent_list", json!({ "last": 1 })).unwrap();
+    assert_eq!(last["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(last["entries"][0]["id"], "000000000002", "the latest");
+
     let id = json!({ "id": "000000000001" });
     let open = call("sent_open", id.clone()).unwrap();
     assert_eq!(

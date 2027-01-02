@@ -720,3 +720,17 @@ Search %1% files
 Choose a folder by its whole path.
 How many stored files to keep. When a new file takes the count past this, the oldest ones are deleted. The prints stay on the list.
 This print is no longer on the list.
+%1% is taken off the list, and its copy of the G-code is deleted. This cannot be undone.
+%1% is taken off the list. This cannot be undone.
+%1% prints on the list could not be read. They are left as they are.
+%1% sent
+about %1% h
+about %1% min
+Copies of the G-code are not kept. "Store G-Code Files" in Preferences turns that on.
+Delete print
+Last prints
+No copy of the G-code
+Search prints
+Sent
+The last print could not be kept whole: %1%
+What was done

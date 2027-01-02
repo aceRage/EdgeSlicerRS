@@ -6,7 +6,8 @@
 
 #home-bar { flex: none; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-5); }
 .home-tools { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
-#home-search, #lib-search { flex: 0 1 260px; min-width: 110px; }
+#home-search, #lib-search, #log-search { flex: 0 1 260px; min-width: 110px; }
+.home-tools > button { flex: none; white-space: nowrap; }
 .home-sorting { flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text-2); white-space: nowrap; }
 .home-sorting .lb { width: auto; min-width: 130px; }
 

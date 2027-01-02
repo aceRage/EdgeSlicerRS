@@ -1,0 +1,79 @@
+/* Print History, the third section of Home (history.js): a button for each
+   printer with the sum of what is shown, and a table by day, of which only
+   the rows near the screen are made. And "Last prints" on Recent. */
+
+#history { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 var(--space-5) var(--space-4); }
+#log-bar { flex: none; display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
+#log-printers { flex: 1; min-width: 0; display: flex; gap: 6px; padding: 2px; overflow-x: auto; scrollbar-width: none; }
+#log-printers::-webkit-scrollbar { display: none; }
+.log-printer { flex: none; display: inline-flex; align-items: center; gap: 8px; max-width: 260px; }
+.log-printer > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.log-printer[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text-1); font-weight: 600; }
+.log-count { color: var(--text-3); font: var(--size-small) var(--font-mono); font-weight: 400; }
+#log-sum { flex: none; color: var(--text-2); white-space: nowrap; }
+#log-notes { flex: none; margin-bottom: var(--space-3); color: var(--text-3); }
+#log-notes p { margin: 0; }
+#log-notes .warn { color: var(--warn); }
+#log-notes .link { height: auto; }
+#log-empty { margin: var(--space-5) 0; color: var(--text-2); text-align: center; }
+
+/* The table. A row is 42 px and a day's line 34 (ROW and DAY there). */
+#log-table { --log-columns: minmax(200px, 2.7fr) minmax(100px, 1fr) 84px minmax(140px, 1fr) 76px 150px 190px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#log-table[hidden] { display: none; }
+#log-table.dated { --log-columns: minmax(200px, 2.2fr) minmax(100px, 1fr) 150px minmax(140px, 1fr) 76px 150px 190px; }
+#log-scroll { flex: 1; min-height: 0; overflow-y: auto; isolation: isolate; }
+#log-head, .log-row { display: grid; grid-template-columns: var(--log-columns); align-items: center; column-gap: var(--space-3); padding: 0 var(--space-3); }
+#log-head { position: sticky; top: 0; z-index: 1; height: var(--control-l); border-bottom: 1px solid var(--line-2); background: var(--surface-raised); color: var(--text-1); font-weight: 600; }
+#log-head > :nth-child(5), #log-head > :nth-child(6) { text-align: right; }
+#log-rows { position: relative; }
+.log-row, .log-day { position: absolute; top: 0; left: 0; right: 0; box-sizing: border-box; border-bottom: 1px solid var(--line-1); contain: layout style; }
+.log-row { height: 42px; }
+.log-day { display: flex; align-items: flex-end; height: 34px; padding: 0 var(--space-3) 5px; }
+.log-day > span { color: var(--text-3); font-size: var(--size-caps); font-weight: 600; letter-spacing: var(--caps-spacing); text-transform: uppercase; }
+.log-row:hover, .log-row:focus-within { background: var(--fill-hover); }
+.log-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.log-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-plate { display: flex; align-items: center; gap: var(--space-3); }
+.log-cover { flex: none; width: 50px; height: 36px; border: 1px solid var(--line-1); border-radius: var(--radius-m); }
+.log-cover > canvas { max-width: 92%; max-height: 92%; }
+.log-cover > svg { width: 20px; height: 20px; }
+.log-words { display: grid; min-width: 0; line-height: 1.3; }
+.log-facts { display: none; }
+.log-sent, .log-time { font-variant-numeric: tabular-nums; }
+.log-done > span::before { content: ""; display: inline-block; box-sizing: border-box; width: 7px; height: 7px; margin-right: 7px; border: 1.5px solid var(--text-3); border-radius: 50%; }
+.log-done.started > span::before { border-color: var(--ok); background: var(--ok); }
+.log-time { text-align: right; }
+.log-row > .log-film { display: flex; align-items: center; justify-content: flex-end; }
+.log-time, .log-film, .log-long { font-family: var(--font-mono); }
+.log-row > .log-end { display: flex; align-items: center; justify-content: flex-end; gap: 6px; overflow: visible; }
+.log-none { color: var(--text-3); font-size: var(--size-small); }
+.log-open, .log-more { height: 26px; opacity: 0; }
+.log-more { width: 26px; padding: 0; }
+.log-row:hover .log-open, .log-row:hover .log-more, .log-row:focus-within .log-open, .log-row:focus-within .log-more { opacity: 1; }
+
+/* "Last prints", beside the last project. */
+#home-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+#home-top > section { min-width: 0; margin-bottom: var(--space-5); }
+#home-top.prints { grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); }
+.home-part-head { display: flex; align-items: baseline; justify-content: space-between; }
+#home-to-prints { height: auto; }
+#home-prints { display: grid; grid-template-rows: repeat(4, minmax(0, 1fr)); height: 224px; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-raised); list-style: none; }
+#home-prints > li { display: grid; min-height: 0; }
+#home-prints > li + li { border-top: 1px solid var(--line-1); }
+.log-last { display: flex; align-items: center; gap: var(--space-3); width: 100%; height: 100%; padding: 0 var(--space-3) 0 0; border: 0; border-radius: 0; background: none; text-align: left; }
+.log-last:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.log-last .log-cover { width: 62px; height: 100%; border: 0; border-right: 1px solid var(--line-1); border-radius: 0; }
+.log-last .log-words { flex: 1; }
+.log-long { color: var(--text-2); }
+
+@media (max-width: 1100px) {
+  #home-top.prints { grid-template-columns: minmax(0, 1fr); }
+  #home-top > #home-prints-part { display: none; }
+  #history { padding-left: var(--space-4); padding-right: var(--space-4); }
+  #log-search { flex-basis: 150px; }
+  /* Time and filament go under the name. */
+  #log-table { --log-columns: minmax(170px, 3fr) minmax(90px, 1fr) 66px 126px 150px; }
+  #log-table.dated { --log-columns: minmax(170px, 3fr) minmax(80px, 1fr) 140px 126px 150px; }
+  #log-head > :nth-child(5), #log-head > :nth-child(6), .log-row > .log-time, .log-row > .log-film { display: none; }
+  .log-facts { display: inline; }
+}

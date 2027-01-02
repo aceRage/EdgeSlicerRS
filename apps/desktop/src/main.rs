@@ -367,6 +367,17 @@ fn show_library(
     in_folder(session.library_file(&id)?)
 }
 
+/// The same for the copy of a sent print's G-code, by the print's id.
+#[tauri::command(async)]
+fn show_sent(
+    webview: tauri::Webview,
+    session: tauri::State<'_, Arc<Session>>,
+    id: String,
+) -> Result<(), String> {
+    main_only(&webview)?;
+    in_folder(session.sent_file(&id)?)
+}
+
 fn in_folder(file: std::path::PathBuf) -> Result<(), String> {
     let path = file.to_string_lossy().into_owned();
     match outside::perform(&outside::HandOff::InFolder(file)) {
@@ -754,6 +765,7 @@ fn main() {
             show_folder,
             show_recent,
             show_library,
+            show_sent,
             close_window
         ])
         .build(context)

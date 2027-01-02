@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="all-printers.css">
 <link rel="stylesheet" href="home.css">
 <link rel="stylesheet" href="library.css">
+<link rel="stylesheet" href="history.css">
 <link rel="stylesheet" href="menu.css">
 <link rel="stylesheet" href="presets.css">
 <link rel="stylesheet" href="setup.css">
@@ -90,12 +91,13 @@
     </div>
   </header>
 
-  <!-- Home: the projects last opened or saved (home.js), and the Library (library.js). It is the window's, not a project's. -->
+  <!-- Home: the projects last opened or saved (home.js), the Library (library.js) and Print History (history.js). It is the window's, not a project's. -->
   <section id="home" role="tabpanel" aria-labelledby="tab-home" hidden>
     <header id="home-bar">
       <div id="home-sections" role="tablist" aria-label="Home">
         <button type="button" role="tab" id="home-to-recent" aria-controls="home-body">Recent</button>
         <button type="button" role="tab" id="home-to-library" aria-controls="library">Library</button>
+        <button type="button" role="tab" id="home-to-history" aria-controls="history">Print History</button>
       </div>
       <div id="home-tools" class="home-tools" data-section="recent">
         <button type="button" id="home-new">New project</button>
@@ -109,13 +111,23 @@
         <input type="search" id="lib-search" aria-label="Search the Library" autocomplete="off" spellcheck="false">
         <label id="lib-sorting" class="home-sorting"><span class="home-sort-word">Sort by</span> <select id="lib-sort" aria-label="Sort by"></select></label>
       </div>
+      <div class="home-tools" data-section="history" hidden>
+        <input type="search" id="log-search" placeholder="Search prints" aria-label="Search prints" autocomplete="off" spellcheck="false">
+        <label id="log-sorting" class="home-sorting"><span class="home-sort-word">Sort by</span> <select id="log-sort" aria-label="Sort by"></select></label>
+      </div>
     </header>
     <div id="home-body" role="tabpanel" aria-labelledby="home-to-recent" data-section="recent">
       <div id="home-full">
-        <section id="home-last-part" hidden>
-          <h3 class="caps">Last project</h3>
-          <div id="home-last"></div>
-        </section>
+        <div id="home-top">
+          <section id="home-last-part" hidden>
+            <h3 class="caps">Last project</h3>
+            <div id="home-last"></div>
+          </section>
+          <section id="home-prints-part" hidden>
+            <div class="home-part-head"><h3 class="caps">Last prints</h3> <button type="button" id="home-to-prints" class="link">Print History</button></div>
+            <ul id="home-prints" aria-label="Last prints"></ul>
+          </section>
+        </div>
         <section id="home-recent-part">
           <h3 class="caps">Recent projects</h3>
           <ul id="home-recent" aria-label="Recent projects"></ul>
@@ -128,6 +140,17 @@
         <p>Projects you open or save will show up here. You can also drop a model or a project anywhere on this window.</p>
         <div class="home-row"><button type="button" id="home-empty-new" class="primary">New project</button> <button type="button" id="home-empty-open">Open project</button></div>
       </div>
+    </div>
+    <div id="history" role="tabpanel" aria-labelledby="home-to-history" data-section="history" hidden>
+      <div id="log-bar"><div id="log-printers" role="group" aria-label="Printers"></div><span id="log-sum" role="status"></span></div>
+      <div id="log-notes" hidden></div>
+      <div id="log-table" role="grid" aria-label="Print History">
+        <div id="log-scroll">
+          <div id="log-head" role="row" aria-rowindex="1"></div>
+          <div id="log-rows" role="rowgroup"></div>
+        </div>
+      </div>
+      <p id="log-empty" hidden></p>
     </div>
     <div id="library" role="tabpanel" aria-labelledby="home-to-library" data-section="library" hidden>
       <div id="lib-full" hidden>

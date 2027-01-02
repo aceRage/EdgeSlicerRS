@@ -244,10 +244,11 @@ const Prefs = (() => {
     }
   }
 
-  async function show() {
+  // `key`: the setting to begin at.
+  async function show(key = null) {
     if (!described) await load();
     const shown = { ...values, language: I18n.language };
-    page = 0;
+    page = Math.max(0, described.pages.findIndex((one) => one.groups.some((group) => group.items.some((item) => item.key === key))));
     draw(shown);
     const dialog = $('prefs');
     dialog.returnValue = 'cancel';
@@ -264,6 +265,8 @@ const Prefs = (() => {
       });
     }, { once: true });
     dialog.showModal();
+    const at = key && $(`pref-${key}`);
+    if (at) { at.scrollIntoView({ block: 'center' }); at.focus(); }
   }
 
   return {
