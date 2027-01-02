@@ -719,3 +719,4 @@ Search %1% files
 %1% links not followed
 Choose a folder by its whole path.
 How many stored files to keep. When a new file takes the count past this, the oldest ones are deleted. The prints stay on the list.
+This print is no longer on the list.

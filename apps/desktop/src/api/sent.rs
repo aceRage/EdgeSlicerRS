@@ -37,7 +37,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Session, lock, prefs};
+use super::{Session, i18n::tr, lock, prefs};
 
 /// "Store G-Code Files", "Storage folder" and how many files to keep, by
 /// the reference's keys (Preferences.cpp "G-Code Archive").
@@ -521,7 +521,7 @@ impl Worker {
         let waiting = lock(&self.waiting.0);
         (self.waiting.1)
             .wait_timeout_while(waiting, within, |waiting| *waiting > 0)
-            .map_or(false, |(waiting, _)| *waiting == 0)
+            .is_ok_and(|(waiting, _)| *waiting == 0)
     }
 }
 
@@ -629,7 +629,195 @@ pub(super) fn usual_folder(data: &Path) -> PathBuf {
     data.join("gcode_archive")
 }
 
+/// Which copies are there, by folder: asked on threads of their own, since a
+/// folder may be on a disk that does not answer.
+#[derive(Debug, Default)]
+pub(super) struct Folders {
+    of: Mutex<HashMap<PathBuf, Look>>,
+    done: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Look {
+    asking: bool,
+    /// The files that are there as this app wrote them.
+    there: Option<HashSet<String>>,
+}
+
+impl Folders {
+    /// The copies of `kept` that are there, and whether a folder is still
+    /// being asked. What was known before holds until it answers.
+    fn look(
+        self: &Arc<Self>,
+        kept: &[&Kept],
+        within: Duration,
+        ask: fn(&Path, &[Kept]) -> HashSet<String>,
+    ) -> (HashSet<PathBuf>, bool) {
+        let mut folders: HashMap<&Path, Vec<Kept>> = HashMap::new();
+        for one in kept {
+            folders.entry(&one.folder).or_default().push((*one).clone());
+        }
+        let mut of = lock(&self.of);
+        for (folder, files) in &folders {
+            let look = of.entry(folder.to_path_buf()).or_default();
+            if look.asking {
+                continue;
+            }
+            look.asking = true;
+            let (folders, folder, files) = (self.clone(), folder.to_path_buf(), files.clone());
+            std::thread::spawn(move || {
+                let there = ask(&folder, &files);
+                let look = Look {
+                    asking: false,
+                    there: Some(there),
+                };
+                lock(&folders.of).insert(folder, look);
+                folders.done.notify_all();
+            });
+        }
+        let busy = |of: &HashMap<PathBuf, Look>| {
+            (folders.keys()).any(|folder| of.get(*folder).is_some_and(|look| look.asking))
+        };
+        let of = (self.done)
+            .wait_timeout_while(of, within, |of| busy(of))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+        let there = (folders.keys())
+            .filter_map(|folder| Some((*folder, of.get(*folder)?.there.as_ref()?)))
+            .flat_map(|(folder, files)| files.iter().map(|file| folder.join(file)))
+            .collect();
+        (there, busy(&of))
+    }
+}
+
+/// The files among `files` that are in the folder as they were written.
+fn in_folder(folder: &Path, files: &[Kept]) -> HashSet<String> {
+    let there: HashSet<std::ffi::OsString> = (std::fs::read_dir(folder).into_iter().flatten())
+        .filter_map(|file| Some(file.ok()?.file_name()))
+        .collect();
+    (files.iter())
+        .filter(|kept| there.contains(std::ffi::OsStr::new(&kept.file)) && kept.is_there())
+        .map(|kept| kept.file.clone())
+        .collect()
+}
+
+/// The calls answered here.
+pub(super) const JSON: [&str; 4] = ["sent_list", "sent_open", "sent_project", "sent_delete"];
+pub(super) const BYTES: [&str; 1] = ["sent_cover"];
+
+/// How long an answer waits for the list to be written and for the folders
+/// of the copies.
+const MOMENT: Duration = Duration::from_millis(250);
+
 impl Session {
+    /// `sent_list`: `{ entries: [{ id, time, offset, project, plates,
+    /// plate_name, printer, model, way, action, said, file, seconds, grams,
+    /// filaments: [{ colour, type }], copy, source }], copies, unread,
+    /// problem, waiting }`, in the order they were written. `time` in seconds
+    /// since 1970, `offset` the clock's from UTC then in minutes; `copy`
+    /// whether its G-code is there, `source` whether its project had a file;
+    /// `copies` whether copies are being kept, `unread` how many lines this
+    /// build cannot read, `problem` what could not be written; `waiting` while
+    /// something is still being written or a folder has not answered. No path
+    /// is told.
+    fn sent_list(&self) -> Result<Value, String> {
+        let written = self.sent_list.listed(MOMENT);
+        let found = match self.sent_shelf() {
+            Some(shelf) => shelf.read()?,
+            None => Found::default(),
+        };
+        let kept: Vec<&Kept> = (found.entries.iter())
+            .filter_map(|entry| entry.kept.as_ref())
+            .collect();
+        let (there, asking) = self.sent_folders.look(&kept, MOMENT, in_folder);
+        let entries: Vec<Value> = (found.entries.iter())
+            .map(|entry| {
+                json!({
+                    "id": entry.id, "time": entry.time, "offset": entry.offset,
+                    "project": entry.project, "plates": entry.plates,
+                    "plate_name": entry.plate_name, "printer": entry.printer,
+                    "model": entry.model,
+                    "way": super::print_history::connection_said(&entry.connection),
+                    "action": entry.action,
+                    "said": super::print_history::action_said(&entry.action),
+                    "file": entry.file, "seconds": entry.seconds, "grams": entry.grams,
+                    "filaments": (entry.filaments.iter())
+                        .map(|film| json!({ "colour": film.colour, "type": film.kind }))
+                        .collect::<Vec<_>>(),
+                    "copy": (entry.kept.as_ref()).is_some_and(|kept| there.contains(&kept.path())),
+                    "source": entry.path.is_some(),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "entries": entries,
+            "copies": self.sent_store().is_some(),
+            "unread": found.unread,
+            "problem": self.sent_list.problem(),
+            "waiting": asking || !written || !self.sent_list.settled(Duration::ZERO),
+        }))
+    }
+
+    /// The entry `args` names by its `id`, and no other file than its own.
+    fn sent_entry(&self, args: &Value) -> Result<(Shelf, Entry), String> {
+        let id = super::needed(args, "id")?;
+        let gone = || tr("This print is no longer on the list.");
+        let shelf = self.sent_shelf().ok_or_else(gone)?;
+        let entry = (shelf.read()?.entries.into_iter())
+            .find(|entry| entry.id == id)
+            .ok_or_else(gone)?;
+        Ok((shelf, entry))
+    }
+
+    /// The copy of an entry's G-code, for Preview and for the window to show
+    /// in the system's file manager.
+    pub fn sent_file(&self, id: &str) -> Result<PathBuf, String> {
+        let (_, entry) = self.sent_entry(&json!({ "id": id }))?;
+        (entry.kept.filter(Kept::is_there))
+            .map(|kept| kept.path())
+            .ok_or_else(|| tr("The archived file is gone."))
+    }
+
+    /// `sent_delete`: takes an entry off, with its cover and its copy of the
+    /// G-code. Where a copy is there and cannot be deleted, both stay.
+    fn sent_delete(&self, args: &Value) -> Result<Value, String> {
+        let (shelf, entry) = self.sent_entry(args)?;
+        if let Some(kept) = entry.kept.as_ref().filter(|kept| kept.is_there()) {
+            std::fs::remove_file(kept.path())
+                .map_err(|error| format!("{}: {error}", kept.path().display()))?;
+        }
+        shelf.remove(&entry.id)?;
+        self.sent_list()
+    }
+
+    /// `sent_open` and `sent_project` answer `{ path }`, what is to be opened:
+    /// the copy of the G-code, or the project it came from.
+    pub(super) fn sent_json(&self, name: &str, args: &Value) -> Result<Value, String> {
+        match name {
+            "sent_list" => self.sent_list(),
+            "sent_delete" => self.sent_delete(args),
+            "sent_open" => {
+                let path = self.sent_file(super::needed(args, "id")?)?;
+                Ok(json!({ "path": super::shown(&path) }))
+            }
+            _ => {
+                let (_, entry) = self.sent_entry(args)?;
+                let path = entry.path.filter(|path| Path::new(path).is_file());
+                let path = path.ok_or_else(|| tr("File is missing"))?;
+                Ok(json!({ "path": path }))
+            }
+        }
+    }
+
+    /// `sent_cover`: the small picture of an entry, empty when it has none.
+    pub(super) fn sent_cover(&self, args: &Value) -> Result<Vec<u8>, String> {
+        let id = super::needed(args, "id")?;
+        let shelf = self.sent_shelf().filter(|_| is_id(id));
+        Ok(shelf
+            .and_then(|shelf| std::fs::read(shelf.cover(id)).ok())
+            .unwrap_or_default())
+    }
+
     /// The list's place; none when nothing is kept beyond the run.
     pub(super) fn sent_shelf(&self) -> Option<Shelf> {
         lock(&self.state).store.dir().map(Shelf::in_data)

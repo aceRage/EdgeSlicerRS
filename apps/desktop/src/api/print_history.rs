@@ -447,7 +447,7 @@ fn entry_of(
 
 /// The reference's words for a way (`connection_label`); one not known
 /// here by its own word, made to read.
-fn connection_said(key: &str) -> String {
+pub(super) fn connection_said(key: &str) -> String {
     match key {
         "bambu_lan" => tr("Bambu LAN"),
         "bambu_cloud" => tr("Bambu cloud"),
@@ -470,6 +470,16 @@ fn connection_said(key: &str) -> String {
             })
         }
     }
+}
+
+/// What was done, by the word it is kept by.
+pub(super) fn action_said(key: &str) -> String {
+    tr(match key {
+        "sent_started" => "Sent and started",
+        "uploaded" => "Uploaded only",
+        "exported" => "Exported to file",
+        _ => "Sent to printer",
+    })
 }
 
 /// "1 h 23 min", "45 min" or "30 s"; empty for none.
@@ -517,12 +527,7 @@ fn shown(entry: &PrintEntry) -> Value {
         "id": entry.uid,
         "time": if time.is_empty() { tr("Unknown time") } else { time },
         "action": entry.action.key(),
-        "said": match entry.action {
-            PrintAction::Sent => tr("Sent to printer"),
-            PrintAction::SentAndStarted => tr("Sent and started"),
-            PrintAction::UploadedOnly => tr("Uploaded only"),
-            PrintAction::Exported => tr("Exported to file"),
-        },
+        "said": action_said(entry.action.key()),
         "printer": printer,
         "lines": lines,
     })

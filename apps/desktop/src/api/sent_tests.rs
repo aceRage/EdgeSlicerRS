@@ -329,3 +329,139 @@ fn the_three_preferences_are_as_the_references() {
         super::super::shown(&data.path().join("gcode_archive"))
     );
 }
+
+/// The page names an entry, never a file.
+#[test]
+fn the_page_gets_the_list_and_only_what_is_on_it() {
+    let data = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::with_settings(None, Some(data.path().to_owned())));
+    let call = |name: &str, args: Value| session.call(name, &args);
+    let empty = call("sent_list", json!({})).unwrap();
+    assert_eq!(
+        (&empty["entries"], &empty["copies"]),
+        (&json!([]), &json!(false))
+    );
+    session.keeps_copies();
+    let store = session.sent_store().unwrap();
+    let project = data.path().join("boat.3mf");
+    std::fs::write(&project, "3mf").unwrap();
+    let mut first = entry(1, 10);
+    first.path = Some(super::super::shown(&project));
+    send(
+        &session.sent_list,
+        data.path(),
+        first,
+        b"G1 X1",
+        Some(&store),
+    );
+    send(&session.sent_list, data.path(), entry(2, 20), b"G1", None);
+    let list = call("sent_list", json!({})).unwrap();
+    let of = |key: &str| {
+        let entries = list["entries"].as_array().unwrap();
+        entries
+            .iter()
+            .map(|entry| entry[key].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("copy"), [true, false]);
+    assert_eq!(of("said"), ["Sent and started", "Sent and started"]);
+    assert_eq!(of("way"), ["Snapmaker LAN", "Snapmaker LAN"]);
+    assert_eq!(
+        (&list["copies"], &list["waiting"]),
+        (&json!(true), &json!(false))
+    );
+    assert!(!list.to_string().contains("boat.3mf"), "no path is told");
+
+    let id = json!({ "id": "000000000001" });
+    let open = call("sent_open", id.clone()).unwrap();
+    assert_eq!(
+        std::fs::read(open["path"].as_str().unwrap()).unwrap(),
+        b"G1 X1"
+    );
+    assert_eq!(
+        call("sent_project", id.clone()).unwrap()["path"],
+        super::super::shown(&project)
+    );
+    let cover = session.call_bytes("sent_cover", &id).unwrap();
+    assert!(cover.starts_with(b"\x89PNG"));
+    for bad in [
+        json!("000000000003"),
+        json!(project),
+        json!("../list"),
+        json!(7),
+    ] {
+        let bad = json!({ "id": bad });
+        for name in ["sent_open", "sent_project", "sent_delete"] {
+            assert!(call(name, bad.clone()).is_err(), "{name} {bad}");
+        }
+        assert!(
+            session
+                .call_bytes("sent_cover", &bad)
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        call("sent_open", json!({ "id": "000000000002" })).unwrap_err(),
+        "The archived file is gone."
+    );
+    assert_eq!(
+        call("sent_project", json!({ "id": "000000000002" })).unwrap_err(),
+        "File is missing"
+    );
+
+    let left = call("sent_delete", id.clone()).unwrap();
+    assert_eq!(left["entries"].as_array().unwrap().len(), 1);
+    assert!(!Path::new(open["path"].as_str().unwrap()).exists());
+    assert!(project.exists());
+    assert!(session.call_bytes("sent_cover", &id).unwrap().is_empty());
+}
+
+/// A folder on a disk that says nothing: the list is there at once, and says
+/// that it is waiting.
+#[test]
+fn a_folder_that_does_not_answer_keeps_the_list_from_nobody() {
+    let folders = Arc::new(Folders::default());
+    let mut one = entry(1, 1);
+    one.kept = Some(Kept {
+        folder: std::env::temp_dir(),
+        file: copy_name(&one, ".gcode"),
+        bytes: 1,
+    });
+    let kept = one.kept.as_ref().unwrap();
+    let slow = |_: &Path, files: &[Kept]| {
+        std::thread::sleep(Duration::from_millis(400));
+        files.iter().map(|kept| kept.file.clone()).collect()
+    };
+    let began = Instant::now();
+    let (there, asking) = folders.look(&[kept], Duration::from_millis(20), slow);
+    assert!(there.is_empty() && asking && began.elapsed() < Duration::from_millis(300));
+    let (there, asking) = folders.look(&[kept], WAIT, slow);
+    assert!(there.contains(&kept.path()) && !asking);
+}
+
+/// How long a list of 5,000 takes to be read and told:
+/// `cargo test --release -- --ignored --nocapture a_long_list`.
+#[test]
+#[ignore = "a measurement"]
+fn a_long_list_is_read_quickly() {
+    let data = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::with_settings(None, Some(data.path().to_owned())));
+    let shelf = Shelf::in_data(data.path());
+    std::fs::create_dir_all(&shelf.0).unwrap();
+    let lines: String = (0..5000).map(|id| entry(id, 1).line() + "\n").collect();
+    std::fs::write(shelf.list(), &lines).unwrap();
+    for _ in 0..3 {
+        let began = Instant::now();
+        let list = session.call("sent_list", &json!({})).unwrap();
+        let listed = began.elapsed();
+        let began = Instant::now();
+        shelf.add(&entry(9999, 1)).unwrap();
+        println!(
+            "{} entries, {} kB: told in {listed:?}, one more added in {:?}",
+            list["entries"].as_array().unwrap().len(),
+            lines.len() / 1000,
+            began.elapsed()
+        );
+    }
+}
