@@ -292,6 +292,121 @@ fn an_unedited_plate_keeps_its_pictures() {
     assert!(entry(&file, "_rels/.rels").contains("/Metadata/plate_1.png"));
 }
 
+/// Pictures as the page would draw them of a plate, told apart by `what`.
+fn drawn(what: &str) -> edge_engine::Pictures {
+    edge_engine::Pictures {
+        plate: format!("{what} plate").into_bytes(),
+        small: format!("{what} small").into_bytes(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_plate_that_changed_has_the_picture_drawn_of_it_or_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = Model::open(&reference("tests/mcbrim_test.3mf")).unwrap();
+    // All three are shown by the pictures of its file.
+    assert_eq!(model.plates_to_draw(&Saving::Own), [0_u32; 0]);
+    let id = model.plates()[1].id();
+    let copy = model.plates()[1].copies()[0];
+    let aside = |model: &mut Model| {
+        let (at, _) = model.in_scene(Some(&U1), copy).unwrap();
+        let to = at.then(&Transform::translation([1.0, 0.0, 0.0]));
+        model.set_transforms(Some(&U1), &[(copy, to)]).unwrap();
+    };
+    aside(&mut model);
+    assert_eq!(model.plates_to_draw(&Saving::Own), [id]);
+
+    // Saved with no one to draw it, the plate has none; the others theirs.
+    let file = dir.path().join("moved.3mf");
+    model.save(&file, &Saving::Own, Some(&U1)).unwrap();
+    let names = entries(&file);
+    assert!(!names.iter().any(|name| name.ends_with("_2.png")));
+    assert!(!names.contains(&"Metadata/plate_2_small.png".to_owned()));
+    assert!(names.contains(&"Metadata/plate_1.png".to_owned()));
+
+    // Drawn, it has that picture, and no other of the old ones.
+    model.set_covers([(id, drawn("moved"))].into(), &Saving::Own);
+    assert_eq!(model.plates_to_draw(&Saving::Own), [0_u32; 0]);
+    model.save(&file, &Saving::Own, Some(&U1)).unwrap();
+    assert_eq!(entry(&file, "Metadata/plate_2.png"), "moved plate");
+    assert_eq!(entry(&file, "Metadata/plate_2_small.png"), "moved small");
+    assert!(!entries(&file).contains(&"Metadata/top_2.png".to_owned()));
+    let settings = entry(&file, "Metadata/model_settings.config");
+    assert!(settings.contains(r#"key="thumbnail_file" value="Metadata/plate_2.png""#));
+    // The same bytes each time, and it is read back as the plate's own.
+    let twice = dir.path().join("twice.3mf");
+    model.save(&twice, &Saving::Own, Some(&U1)).unwrap();
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        std::fs::read(&twice).unwrap()
+    );
+    let again = Model::open(&file).unwrap();
+    assert_eq!(again.plates_to_draw(&Saving::Own), [0_u32; 0]);
+
+    // Moved on, what was drawn shows it no longer.
+    aside(&mut model);
+    assert_eq!(model.plates_to_draw(&Saving::Own), [id]);
+    model.save(&file, &Saving::Own, Some(&U1)).unwrap();
+    assert!(!entries(&file).contains(&"Metadata/plate_2.png".to_owned()));
+}
+
+#[test]
+fn a_picture_in_other_colours_goes_and_a_filament_more_changes_none() {
+    let model = Model::open(&reference("tests/mcbrim_test.3mf")).unwrap();
+    let mut settings = model.settings().unwrap().as_ref().clone();
+    let colours = settings.texts("filament_colour").unwrap().to_vec();
+    let saving = |colours: Vec<String>, settings: &mut Settings| {
+        settings.insert("filament_colour", edge_config::Value::Many(colours));
+        Saving::Settings {
+            settings: settings.clone(),
+            presets: true,
+        }
+    };
+    let mut more = colours.clone();
+    more.push("#123456".into());
+    assert_eq!(
+        model.plates_to_draw(&saving(more, &mut settings)),
+        [0_u32; 0]
+    );
+    let mut other = colours;
+    other[0] = "#123457".into();
+    let other = saving(other, &mut settings);
+    assert_eq!(model.plates_to_draw(&other), [1, 2, 3]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("recoloured.3mf");
+    model.save(&file, &other, Some(&U1)).unwrap();
+    assert!(!entries(&file).iter().any(|name| name.ends_with(".png")));
+}
+
+#[test]
+fn a_model_read_alone_is_saved_with_its_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model =
+        Model::open(&reference("resources/handy_models/OrcaToleranceTest.stl")).unwrap();
+    assert_eq!(model.plates_to_draw(&Saving::None), [1]);
+    let plain = dir.path().join("plain.3mf");
+    model.save(&plain, &Saving::None, Some(&U1)).unwrap();
+    model.set_covers([(1, drawn("alone"))].into(), &Saving::None);
+    assert_eq!(model.plates_to_draw(&Saving::None), [0_u32; 0]);
+    let file = dir.path().join("alone.3mf");
+    model.save(&file, &Saving::None, Some(&U1)).unwrap();
+    assert_eq!(entry(&file, "Metadata/plate_1.png"), "alone plate");
+    let rels = entry(&file, "_rels/.rels");
+    assert!(rels.contains("/Metadata/plate_1.png"), "{rels}");
+    assert!(rels.contains("/Metadata/plate_1_small.png"), "{rels}");
+    // The picture is all there is to tell the two files by.
+    let lines = |file: &Path| -> Vec<String> {
+        (entry(file, "Metadata/model_settings.config").lines())
+            .filter(|line| !line.contains("thumbnail_file"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(lines(&file), lines(&plain));
+    // Nothing to print, nothing to draw.
+    assert_eq!(Model::new().plates_to_draw(&Saving::None), [0_u32; 0]);
+}
+
 #[test]
 fn what_goes_by_an_objects_place_follows_it_when_one_before_it_is_deleted() {
     let dir = tempfile::tempdir().unwrap();

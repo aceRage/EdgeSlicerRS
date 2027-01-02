@@ -11,7 +11,7 @@
 // Loaded before app.js: `call`, `t`, `el`, `$`, `confirmBox` and the like
 // are app.js's, and are only used once the page runs.
 
-/* global call, t, el, $, attempt, say, confirmBox, listbox, I18n, applyListing, refreshStrip, showProject,
+/* global call, t, el, $, attempt, say, confirmBox, listbox, I18n, drawnCovers, applyListing, refreshStrip, showProject,
    showButtons, saveProject, EdgeTheme */
 
 const Prefs = (() => {
@@ -68,7 +68,7 @@ const Prefs = (() => {
   async function autosave() {
     const { due } = await call('autosave_due');
     for (const id of due) {
-      const answer = await call('project_save', { project: id });
+      const answer = await call('project_save', { project: id, covers: await drawnCovers(id) });
       if (answer.saved) say(`Auto-saved ${answer.path}.`);
     }
     if (due.length) await refreshStrip();

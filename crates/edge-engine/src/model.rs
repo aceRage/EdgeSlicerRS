@@ -726,10 +726,10 @@ pub struct ModelPlate {
     /// The copies on it, in the order the plate lists them.
     order: Vec<u64>,
     /// What its file held of it beyond this, to be saved with it.
-    kept: Option<Arc<PlateKept>>,
+    pub(crate) kept: Option<Arc<PlateKept>>,
     /// What its slice depended on when it was read: while that is so, its
     /// pictures in the file still show it.
-    read: Option<PlateStamp>,
+    pub(crate) read: Option<PlateStamp>,
     /// The G-code set at its layers (pauses, custom G-code, filament
     /// changes), when it has an entry: one emptied stays, as the
     /// reference keeps it. It goes with the plate, whatever its number.
@@ -755,6 +755,11 @@ impl ModelPlate {
     /// The copies on it, by [`ModelCopy::id`], in the plate's own order.
     pub fn copies(&self) -> &[u64] {
         &self.order
+    }
+
+    /// The order it sets for filaments on the first layer.
+    pub(crate) fn first_layer_sequence(&self) -> &[u32] {
+        &self.first_layer_sequence
     }
 
     /// The G-code set at its layers, when it has an entry.
@@ -788,6 +793,13 @@ pub struct PlateStamp {
     lone: bool,
     /// Where its prime tower was put.
     tower: [u64; 2],
+}
+
+impl PlateStamp {
+    /// Whether nothing on the plate is printed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.copies.is_empty()
+    }
 }
 
 /// A part's paint, and with [`Model::set_airbrush`] the field it is of.
@@ -859,6 +871,9 @@ pub struct Model {
     /// Its own fees and markup, to be written in place of those its file
     /// has; none to leave them ([`Model::set_pricing`]).
     pub(crate) pricing: Option<String>,
+    /// The pictures drawn of its plates here and what its file's show
+    /// (`covers.rs`).
+    pub(crate) covers: crate::covers::Covers,
 }
 
 impl Default for Model {
@@ -885,6 +900,7 @@ impl Model {
             loose_key: fresh(),
             histories: None,
             pricing: None,
+            covers: Default::default(),
         }
     }
 
@@ -3326,6 +3342,7 @@ impl From<Opened> for Model {
                     loose_key: fresh(),
                     histories: None,
                     pricing: None,
+                    covers: Default::default(),
                 }
             }
             Held::Project { project, .. } => {
@@ -3416,6 +3433,7 @@ impl From<Opened> for Model {
                     loose_key: fresh(),
                     histories: None,
                     pricing: None,
+                    covers: Default::default(),
                     loose_custom_gcode: if project.plates.is_empty() {
                         project.custom_gcode.get(&1).cloned()
                     } else {
@@ -3428,6 +3446,7 @@ impl From<Opened> for Model {
                     let id = model.plates[at].id;
                     model.plates[at].read = Some(model.stamp(Some(id)));
                 }
+                model.covers = crate::covers::Covers::read(model.settings.as_deref());
                 model
             }
         }

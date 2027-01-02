@@ -1535,9 +1535,9 @@
     // number (`numbers`: { copy id: number }, the pick picture a printer
     // that skips objects reads); and the first at 128 × 128. As base64,
     // by plate number. Only the printable copies on each plate are drawn.
-    platePictures(plates, numbers) {
+    platePictures(plates, numbers, scene = this.scene) {
       const out = {};
-      if (!this.scene || !this.scene.data) return out;
+      if (!scene || !scene.data) return out;
       const r = this.renderer;
       const gl = r.gl;
       const SIZE = 512;
@@ -1561,7 +1561,6 @@
       small.height = 128;
       const smallContext = small.getContext('2d');
       const png = (from) => from.toDataURL('image/png').slice('data:image/png;base64,'.length);
-      const scene = this.scene;
       const draw = (plate, view, how) => {
         const placings = scene.data.placings.filter((placing) => (placing.plate === plate || scene.plates.length <= 1) && placing.printable);
         let box = null;
@@ -1632,6 +1631,38 @@
         this.frame();
       }
       return out;
+    },
+
+    // The pictures a saved project shows its `plates` by, as
+    // `platePictures` draws them, of any open project: of its scene as the
+    // session has it now, in a stage of its own, with the meshes that are
+    // here already.
+    async coverPictures(project, plates) {
+      if (!this.active || !plates.length) return {};
+      const data = await this.call('scene', { project });
+      const wanted = new Set(data.placings
+        .filter((placing) => placing.printable && (plates.includes(placing.plate) || data.plates.length <= 1))
+        .map((placing) => `${data.key}:${data.objects[placing.object].mesh}`));
+      const scene = new GL.Scene(this.renderer);
+      const own = [];
+      try {
+        for (const key of wanted) {
+          let mesh = this.scene.meshes.get(key);
+          if (!mesh) {
+            mesh = this.renderer.meshFromBytes(await this.bytes('scene_mesh', { project, mesh: Number(key.slice(data.key.length + 1)) }));
+            own.push(mesh);
+          }
+          scene.addMesh(key, mesh);
+        }
+        scene.set(data);
+        const numbers = {};
+        data.placings.forEach((placing, index) => { numbers[placing.id] = index + 1; });
+        return this.platePictures(plates, numbers, scene);
+      } finally {
+        scene.set(null);
+        for (const mesh of own) this.renderer.drop(mesh);
+        this.renderer.drop(scene.palette);
+      }
     },
 
     // The preview pictures of a plate's G-code, in `sizes` ([[width,

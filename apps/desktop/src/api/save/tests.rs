@@ -157,6 +157,54 @@ fn a_model_without_a_project_file_asks_where_and_is_saved_as_a_3mf() {
 }
 
 #[test]
+fn the_pages_pictures_are_saved_while_the_project_is_as_they_show_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (id, path) = open_copy(&session, dir.path(), THREE_PLATES);
+    let covers = || ask(&session, "project_covers", json!({ "project": id }));
+    let has = |name: &str| {
+        let file = std::fs::File::open(&path).unwrap();
+        zip::ZipArchive::new(file).unwrap().by_name(name).is_ok()
+    };
+    let scene = ask(&session, "scene", json!({ "project": id }));
+    let on_two: Vec<&Value> = (scene["placings"].as_array().unwrap().iter())
+        .filter(|placing| placing["plate"] == 2)
+        .map(|placing| &placing["id"])
+        .collect();
+    assert!(on_two.len() > 2);
+    let leave_out = |at: usize| {
+        ask(
+            &session,
+            "scene_edit",
+            json!({ "project": id, "op": "printable", "copies": [on_two[at]], "value": false }),
+        )
+    };
+    leave_out(0);
+    let drawn = covers();
+    assert!(drawn["plates"].as_array().unwrap().contains(&json!(2)));
+    // "UE5H" is "PNG" in base64.
+    let given = |of: &Value| {
+        json!({ "project": id, "accept": true,
+            "covers": { "of": of, "pictures": { "2": { "plate": "UE5H", "small": "UE5H" } } } })
+    };
+    ask(&session, "project_save", given(&drawn["of"]));
+    assert!(has("Metadata/plate_2.png"));
+    assert!(!has("Metadata/top_2.png"));
+    // Nothing to draw for the next save, which keeps it.
+    assert!(!covers()["plates"].as_array().unwrap().contains(&json!(2)));
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "accept": true }),
+    );
+    assert!(has("Metadata/plate_2.png"));
+    // Drawn of what is no longer there, it is left out.
+    leave_out(1);
+    ask(&session, "project_save", given(&drawn["of"]));
+    assert!(!has("Metadata/plate_2.png"));
+}
+
+#[test]
 fn what_would_not_be_kept_is_asked_about_before_anything_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let session = Arc::new(Session::new(None));
