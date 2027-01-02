@@ -317,6 +317,24 @@ fn unread_on_objects(project: &Project, plate: Option<usize>) -> Vec<String> {
         .collect()
 }
 
+/// What is painted on the objects of a plate that nothing here prints by,
+/// each object and paint said once.
+fn unprinted_paint(project: &Project, plate: Option<usize>) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (object, _) in project.printed(plate) {
+        let name = object.name.as_deref().unwrap_or_default();
+        for what in (object.parts.iter()).flat_map(edge_3mf::Part::unprinted_paint) {
+            let note = format!(
+                "object \"{name}\" has {what}: not followed; it is printed as if they were not painted"
+            );
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+    }
+    notes
+}
+
 /// The objects on a plate that set something for themselves, and a body
 /// for each of their printed parts.
 fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<Body>) {
@@ -1092,6 +1110,7 @@ pub(crate) fn placed(
         }
     })?;
     let mut unread = unread_on_objects(project, plate);
+    unread.extend(unprinted_paint(project, plate));
     unread.extend_from_slice(strays);
     Ok(Loaded {
         bodies,

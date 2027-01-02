@@ -169,6 +169,8 @@ pub(crate) struct Reaching {
     pub contacts: Vec<ExPolygon>,
     /// Dense layers of supports that would lie in it.
     pub dense: Vec<ExPolygon>,
+    /// Where stabilizers stand on it beside the part.
+    pub feet: Vec<ExPolygon>,
     /// What is dense on the contact layer beside the contact.
     pub beside: Vec<ExPolygon>,
     /// On which of the raft's layers they have dense ones.
@@ -230,6 +232,12 @@ pub(crate) fn lay(
             .laid;
     }
     contact = union(&contact, &reaching.contacts)?;
+    if !reaching.feet.is_empty() {
+        // Not where a column of the supports is laid at that height
+        // (`generate_raft_base`).
+        let laid = [body(count - 1), &reaching.dense, &reaching.beside].concat();
+        contact = union(&contact, &edge_clip::difference(&reaching.feet, &laid)?)?;
+    }
     let fine = scaled(if count > 1 { FINE } else { EPSILON });
     let dense = edge_clip::offset(&union(&contact, &reaching.dense)?, fine, Join::Square)?;
     let spread = (scaled(settings.first_layer_expansion) - fine).max(0);

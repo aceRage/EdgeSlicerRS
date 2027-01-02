@@ -276,7 +276,6 @@
 "Printing Progress":"Printing progress",
 "Printing Silk Filament\nDid you know that Silk filament needs special consideration to print it successfully? Higher temperature and lower speed are always recommended for the best results.":"Printing Silk Filament\nDid you know that Silk filament needs special consideration to print successfully? A higher temperature and lower speed are always recommended for the best results.",
 "Processing G-code from Previous file...":"Processing G-Code from previous file…",
-"Purging after filament change will be done inside objects' infills. This may lower the amount of waste and decrease the print time. If the walls are printed with transparent filament, the mixed color infill will be seen outside. It will not take effect, unless the prime tower is enabled.":"Purging after filament change will be done inside objects' infills. This may lower the amount of waste and decrease the print time. If the walls are printed with transparent filament, the mixed color infill will be visible. It will not take effect unless the prime tower is enabled.",
 "Randomly jitter while printing the wall, so that the surface has a rough look. This setting controls the fuzzy position.":"This setting makes the toolhead randomly jitter while printing walls so that the surface has a rough textured look. This setting controls the fuzzy position.",
 "Recent projects":"Recent Projects",
 "Recommended nozzle temperature range of this filament. 0 means no set":"Recommended nozzle temperature range of this filament. 0 means not set",

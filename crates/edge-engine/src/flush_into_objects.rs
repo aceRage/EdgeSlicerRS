@@ -57,7 +57,7 @@ pub(crate) struct Order {
 
 impl Order {
     /// The filaments of the walls and the sparse infill on `layer`.
-    fn at(&self, layer: usize) -> (usize, usize) {
+    pub(crate) fn at(&self, layer: usize) -> (usize, usize) {
         (self.mixed.get(layer).copied()).unwrap_or((self.wall, self.sparse))
     }
 }
@@ -147,7 +147,8 @@ impl Pieces {
     /// whatever nozzle the change is to.) What is `thinner` than its layer
     /// takes none either: it is one of a mix's filaments over the other.
     /// `mixed` is what regions in a mix have their walls and sparse infill in
-    /// on each layer, from 0.
+    /// on each layer, from 0. `fill_only` is for what a tool is primed in
+    /// (`crate::prime_into_model`): sparse infill, whatever takes all.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gather(
         settings: &Settings,
@@ -162,11 +163,16 @@ impl Pieces {
         anywhere: &Anywhere<'_>,
         thinner: &Thinner<'_>,
         mixed: &BTreeMap<usize, Vec<(usize, usize)>>,
+        fill_only: bool,
     ) -> Result<Option<Self>, ConfigError> {
         let takes = (0..boxes.len().max(1))
             .map(|copy| {
                 let own = own.iter().find(|own| own.object == copy);
-                Takes::read(settings, own.map_or(&[][..], |own| &own.settings))
+                let takes = Takes::read(settings, own.map_or(&[][..], |own| &own.settings))?;
+                Ok(Takes {
+                    all: takes.all && !fill_only,
+                    ..takes
+                })
             })
             .collect::<Result<Vec<Takes>, _>>()?;
         if takes.iter().all(|takes| !takes.all && !takes.infill) {
@@ -230,6 +236,9 @@ impl Pieces {
                     let mut areas: BTreeMap<(u32, usize), usize> = BTreeMap::new();
                     // Whether all of a piece is sparse infill.
                     let mut sparse: BTreeSet<usize> = BTreeSet::new();
+                    // The bands behind light walls, which hide what is
+                    // flushed and take none of it.
+                    let mut bands: BTreeSet<usize> = BTreeSet::new();
                     for (line, path) in fills_by[slot][layer].iter().enumerate() {
                         let Some(at) = path.points.first() else {
                             continue;
@@ -256,6 +265,9 @@ impl Pieces {
                         if path.role != Role::SparseInfill {
                             sparse.remove(&place);
                         }
+                        if path.is_band() {
+                            bands.insert(place);
+                        }
                         pieces[place].paths.push(line);
                         pieces[place].volume += path.volume_mm3();
                     }
@@ -263,6 +275,7 @@ impl Pieces {
                         let takes = takes[piece.copy];
                         piece.may = !soluble(piece.filament)
                             && !thinner(slot, layer)
+                            && !bands.contains(&at)
                             && (takes.all || (takes.infill && sparse.contains(&at)));
                         if piece.may {
                             let loops = (piece.island.and_then(|own| walls.islands.get(own)))
@@ -451,7 +464,7 @@ pub(crate) fn turns(alike: &[usize], all: &dyn Fn(usize) -> bool) -> Vec<(usize,
 
 /// Whether filament `a` prints before `b` where a layer's go in `order`
 /// (`LayerTools::is_extruder_order`).
-fn goes_before(order: &[usize], a: usize, b: usize) -> bool {
+pub(crate) fn goes_before(order: &[usize], a: usize, b: usize) -> bool {
     a != b
         && order.iter().position(|own| *own == a).is_some_and(|at| {
             (order.iter())

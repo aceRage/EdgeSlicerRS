@@ -50,13 +50,12 @@ impl Writer<'_> {
     }
 
     /// The usual temperature again after an interface at `from`. Before the
-    /// purge (`soon`) it is not waited for. After it, it is where the nozzle
-    /// has to heat up, so that the part is not begun too cold: also where it
-    /// was asked for before the purge, which the reference trusts to have
-    /// been long enough.
+    /// purge (`soon`) only a hotter nozzle goes back, without a wait. After
+    /// it, it is waited for where the nozzle has to heat up, so that the part
+    /// is not begun too cold (aceRage/EdgeSlicer#1806).
     pub(crate) fn after_tower_interface(&mut self, from: f64, soon: bool) -> io::Result<()> {
         let usual = self.usual();
-        if usual == from {
+        if usual == from || (soon && usual > from) {
             return Ok(());
         }
         let why = match soon {
@@ -213,11 +212,11 @@ mod tests {
         let cool = "M104 S240 ; tower interface cool down during tower";
         let expected = ["M109 S260 ; tower interface temperature", cool];
         assert_eq!(heats(&lines), expected);
-        // Heating up is waited for before the part all the same.
+        // Heating up is waited for before the part, and not asked for sooner.
         let (lines, _) = block(225.0, true, &|_| {});
         assert_eq!(
             heats(&lines)[1..],
-            [cool, "M109 S240 ; tower interface done, normal temperature"]
+            ["M109 S240 ; tower interface done, normal temperature"]
         );
     }
 

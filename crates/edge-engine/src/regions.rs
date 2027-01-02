@@ -30,7 +30,7 @@ pub(crate) const BASE: usize = 1 << 20;
 
 /// The settings of the reference's `PrintObjectConfig` (PrintConfig.hpp),
 /// which an object may set for itself, in order of name.
-pub const OBJECT_KEYS: [&str; 268] = [
+pub const OBJECT_KEYS: [&str; 276] = [
     "apply_scarf_seam_on_circles",
     "bridge_acceleration",
     "bridge_no_support",
@@ -99,6 +99,9 @@ pub const OBJECT_KEYS: [&str; 268] = [
     "flush_into_infill",
     "flush_into_objects",
     "flush_into_support",
+    "flush_light_wall_brightness",
+    "flush_light_wall_depth",
+    "flush_light_wall_protection",
     "gap_fill_target",
     "image_fill_detail",
     "image_fill_params",
@@ -109,6 +112,11 @@ pub const OBJECT_KEYS: [&str; 268] = [
     "initial_layer_travel_acceleration",
     "inner_wall_acceleration",
     "inner_wall_jerk",
+    "inset_depth",
+    "inset_depth_2",
+    "inset_depth_3",
+    "inset_depth_4",
+    "inset_edge_wall",
     "interface_shells",
     "interlocking_beam",
     "interlocking_beam_layer_count",
@@ -304,7 +312,7 @@ pub const OBJECT_KEYS: [&str; 268] = [
 /// The settings of the reference's `PrintRegionConfig` (PrintConfig.hpp),
 /// which an object, a part, a modifier or a height range may set, in order
 /// of name.
-pub const REGION_KEYS: [&str; 223] = [
+pub const REGION_KEYS: [&str; 224] = [
     "adaptive_infill_gradient",
     "adaptive_infill_interior_density",
     "adaptive_infill_mode",
@@ -441,6 +449,7 @@ pub const REGION_KEYS: [&str; 223] = [
     "overhang_shadow_distance",
     "overhang_shadow_inner_wall",
     "overhang_shadow_speed_ratio",
+    "overhang_totally_speed",
     "override_paint",
     "precise_outer_wall",
     "print_flow_ratio",

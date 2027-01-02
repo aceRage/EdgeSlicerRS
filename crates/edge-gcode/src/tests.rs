@@ -4520,6 +4520,92 @@ fn over_air_mm(text: &str) -> f64 {
     length
 }
 
+/// How fast the overhang walls of a wall 20 mm square over `beneath` go.
+fn speeds_over(settings: &PrintSettings, beneath: &[ExPolygon]) -> Vec<f64> {
+    let mut speeds = speeds_in(&wall_over(settings, beneath, None), "Overhang wall");
+    assert!(!speeds.is_empty());
+    speeds.sort_by(f64::total_cmp);
+    speeds.dedup();
+    speeds
+}
+
+/// Two bars with a gap between them that a wall goes straight across.
+fn bars() -> Vec<ExPolygon> {
+    let bar = |x: f64| {
+        let mut bar = square(x, -1.0, 22.0);
+        let middle = scaled(x + 1.0);
+        for point in &mut bar[0].contour.points {
+            point.x = if point.x < middle {
+                scaled(x)
+            } else {
+                scaled(x + 7.0)
+            };
+        }
+        bar
+    };
+    [bar(-1.0), bar(14.0)].concat()
+}
+
+#[test]
+fn a_curve_over_air_goes_at_its_own_speed_and_a_straight_line_at_the_bridges() {
+    let own = |speed: FloatOrPercent| PrintSettings {
+        enable_overhang_speed: true,
+        inner_wall_speed: 100.0,
+        curve_speed: Some(speed),
+        ..overhanging()
+    };
+    let without = PrintSettings {
+        curve_speed: None,
+        ..own(FloatOrPercent::Value(1.0))
+    };
+    let corner = square(0.0, 0.0, 10.0);
+    // Round a corner over air.
+    assert_eq!(speeds_over(&without, &corner), [25.0]);
+    assert_eq!(
+        speeds_over(&own(FloatOrPercent::Value(12.0)), &corner),
+        [12.0]
+    );
+    // A share of the inner walls' speed, which it is never above.
+    assert_eq!(
+        speeds_over(&own(FloatOrPercent::Percent(40.0)), &corner),
+        [40.0]
+    );
+    assert_eq!(
+        speeds_over(&own(FloatOrPercent::Value(150.0)), &corner),
+        [100.0]
+    );
+    // From bar to bar it is held at both ends, though its seam is there.
+    assert_eq!(
+        speeds_over(&own(FloatOrPercent::Value(12.0)), &bars()),
+        [25.0]
+    );
+    // With walls slowed over curled edges, at most the last of the
+    // overhang speeds (10 mm/s).
+    let curled = PrintSettings {
+        slowdown_for_curled_perimeters: true,
+        ..own(FloatOrPercent::Value(12.0))
+    };
+    assert_eq!(speeds_over(&curled, &corner), [10.0]);
+    // The filament's own for it goes before it.
+    let filament = PrintSettings {
+        unsupported_speed: Some(7.0),
+        ..own(FloatOrPercent::Value(12.0))
+    };
+    assert_eq!(
+        speeds_over(&filament, &corner),
+        speeds_over(
+            &PrintSettings {
+                curve_speed: None,
+                ..filament.clone()
+            },
+            &corner
+        )
+    );
+    // The fan is on all along, as it is without it.
+    let text = wall_over(&own(FloatOrPercent::Value(12.0)), &corner, None);
+    assert!(text.contains("M106 S255"));
+}
+
 #[test]
 fn a_wall_over_air_is_as_thin_as_the_line_it_is_part_of() {
     // A wall 0.45 mm wide; over air its plastic makes a line of 0.36.
@@ -10071,22 +10157,48 @@ fn a_finished_tool_is_switched_off_with_no_standby_difference() {
     assert!(heaters(0.0, Some([0, 0])).is_empty());
 }
 
-/// A tool cooled to its filament's idle temperature is heated for its turn
-/// where the difference for the others is 0.
+/// A tool is heated for its turn where the difference for idle ones is 0,
+/// whether or not it was cooled to its filament's idle temperature: nothing
+/// says the start G-code left it hot. Not where the change's own G-code has
+/// waited for that temperature (GCode.cpp `OozePrevention::post_toolchange`).
 #[test]
-fn a_tool_with_an_idle_temperature_is_heated_again_after_its_change() {
-    let settings = two_tools(Some("T[next_extruder]")).map(|tool| PrintSettings {
-        standby_temperature_delta: Some(0.0),
-        idle_temperature: Some(150.0),
-        tool_change_temperature_wait: true,
-        ..tool
-    });
-    let text = in_filaments(&[&[0, 1], &[1, 0]], &settings).0;
-    let last = text.rsplit("\nT0\n").next().expect(&text);
-    assert!(
-        last.contains("M109 S210 T0 ; set nozzle temperature"),
-        "{text}"
-    );
+fn a_tool_is_heated_for_its_turn_unless_its_change_has_waited_for_it() {
+    let printed = |change: &str, idle: Option<f64>| {
+        let settings = two_tools(Some(change)).map(|tool| PrintSettings {
+            standby_temperature_delta: Some(0.0),
+            idle_temperature: idle,
+            tool_change_temperature_wait: true,
+            ..tool
+        });
+        in_filaments(&[&[0, 1], &[1, 0]], &settings).0
+    };
+    let waits = "M109 S210 T0 ; set nozzle temperature";
+    for idle in [None, Some(150.0)] {
+        let text = printed("T[next_extruder]", idle);
+        let last = text.rsplit("\nT0\n").next().expect(&text);
+        assert!(last.contains(waits), "{text}");
+        // It waits itself: nothing is said twice.
+        assert!(!printed(CHANGE, idle).contains(waits));
+    }
+    // Waited for, then cooled again.
+    let cooled = format!("{}\nM104 S100", CHANGE);
+    assert!(printed(&cooled, None).contains(waits));
+}
+
+#[test]
+fn a_changes_own_wait_is_read_from_its_g_code() {
+    let read = |text: &str| waited_for(text, 1);
+    assert_eq!(read("M109 S220 T1\nT1"), Some(220));
+    assert_eq!(read("T1\nM109 R220 ; wait"), Some(220));
+    // For the tool put away, for another, or not waited for at all.
+    assert_eq!(read("M109 S220\nT1"), None);
+    assert_eq!(read("M109 S220 T0\nT1"), None);
+    assert_eq!(read("T1\nM104 S220"), None);
+    assert_eq!(read("T1\n;M109 S220"), None);
+    // Waited for less, and more, than it is then told.
+    assert_eq!(read("T1\nM109 S150\nM104 S220"), None);
+    assert_eq!(read("T1\nM109 S220\nM104 S200"), Some(200));
+    assert_eq!(read("TIMELAPSE_TAKE_FRAME\nT1\nM109 S220"), Some(220));
 }
 
 /// A filament with a temperature for its first layer alone keeps it: 0 is
@@ -11371,4 +11483,79 @@ fn late_marks_are_found_in_one_go() {
     looked_for.sort();
     assert_eq!(found, looked_for);
     assert_eq!(found.len(), 4);
+}
+
+/// Object by object, a start G-code that asks which tools are in use has
+/// heated those of the later objects too (aceRage/EdgeSlicer#1784).
+#[test]
+fn tools_only_later_objects_use_are_off_until_their_turn() {
+    const CHANGE: &str = "T{next_extruder}\nM109 S{new_filament_temp}";
+    const START: &str = "{if is_extruder_used[1]}M104 S200 T1{endif}\nT0";
+    // The layers' filaments, two to a copy; what is switched off ahead of
+    // the first object.
+    let off = |filaments: [usize; 4], set: &dyn Fn(&mut PrintSettings)| -> Vec<String> {
+        let loops = [wall(0.0, 0.0, 10.0, 0)];
+        let layers: Vec<Layer<'_>> = (filaments.iter().enumerate())
+            .map(|(at, filament)| Layer {
+                z: 0.2 * (at % 2 + 1) as f64,
+                filament: *filament,
+                loops: &loops,
+                islands: std::slice::from_ref(&(0..1)),
+                ..one_layer(&[], &[], &[])[0]
+            })
+            .collect();
+        let settings = two_tools(Some(CHANGE)).map(|mut own| {
+            own.machine_start_gcode = Some(START.into());
+            own.plate.labels = (0..2)
+                .map(|at| copy_at("a", at, at as u32 + 1, 60.0 * at as f64))
+                .collect();
+            own.plate.by_object = (0..2)
+                .map(|copy| ObjectRun {
+                    copy,
+                    entries: copy * 2..(copy + 1) * 2,
+                    tower: None,
+                    nozzles: Vec::new(),
+                })
+                .collect();
+            set(&mut own);
+            own
+        });
+        let mut out = Vec::new();
+        write_tools(&mut out, &layers, &settings).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        (text.lines())
+            .take_while(|line| !line.starts_with(";LAYER_CHANGE"))
+            .filter(|line| line.starts_with("M104 S0 "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let cold = ["M104 S0 T1 ; set nozzle temperature"];
+    assert_eq!(off([0, 0, 1, 1], &|_| {}), cold);
+    assert_eq!(off([0, 0, 0, 1], &|_| {}), cold);
+    // Waited for after the change, whatever the printer's own G-code does.
+    assert_eq!(
+        off([0, 0, 1, 1], &|own| {
+            own.change_filament_gcode = None;
+            own.tool_change_temperature_wait = true;
+        }),
+        cold
+    );
+    let none = Vec::<String>::new();
+    // The first object prints with it too.
+    assert_eq!(off([0, 1, 0, 1], &|_| {}), none);
+    let unless: [&dyn Fn(&mut PrintSettings); 5] = [
+        // Nothing has heated it, nothing would wait for it, one nozzle
+        // for both, a head picked at the change.
+        &|own| own.machine_start_gcode = Some("T0".into()),
+        &|own| own.change_filament_gcode = Some("T{next_extruder}".into()),
+        &|own| own.single_nozzle = true,
+        &|own| own.any_head = true,
+        // Both filaments on one heater.
+        &|own| {
+            (own.variables).set_list("physical_extruder_map", vec![Value::Int(0), Value::Int(0)]);
+        },
+    ];
+    for (at, set) in unless.into_iter().enumerate() {
+        assert_eq!(off([0, 0, 1, 1], set), none, "{at}");
+    }
 }

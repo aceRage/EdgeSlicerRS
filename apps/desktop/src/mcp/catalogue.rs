@@ -10,6 +10,39 @@ use super::{Fail, Mcp, Reply, jobs::Job};
 
 const REFERENCE: &str = include_str!("reference_tools.json");
 
+/// What the reference's tools take that this app has nothing for yet: the
+/// tool, the argument, and the values it lacks (none: all of it). Left out of
+/// what is listed, so that a call with it is refused and not taken for done.
+const LACKS: &[(&str, &str, &[&str])] = &[
+    ("view_set", "settings_view", &[]),
+    ("view_set", "custom_view", &[]),
+    ("view_set", "gizmo", &["inset", "no_top_layers"]),
+    ("settings_page_select", "setting", &[]),
+    ("widget_click", "button", &["left_slow"]),
+    ("paint_facets", "kind", &["inset", "open_top"]),
+    ("paint_facets", "state", &["inset", "open_top"]),
+    ("paint_facets", "painted_state", &["inset", "open_top"]),
+    ("paint_facets", "slot", &[]),
+    ("paint_facets", "painted_slot", &[]),
+    ("clear_painting", "kind", &["inset", "open_top"]),
+];
+
+/// Takes what a tool lacks here out of its arguments.
+fn without_lacks(name: &str, schema: &mut Value) {
+    for (_, argument, values) in LACKS.iter().filter(|(tool, ..)| *tool == name) {
+        let Some(all) = schema["properties"].as_object_mut() else {
+            continue;
+        };
+        if values.is_empty() {
+            all.remove(*argument);
+        } else if let Some(known) =
+            (all.get_mut(*argument)).and_then(|one| one["enum"].as_array_mut())
+        {
+            known.retain(|one| !values.iter().any(|value| one == value));
+        }
+    }
+}
+
 /// Which calls a tool may go beside (CommandTypes.hpp `GuardClass`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guard {
@@ -66,6 +99,7 @@ impl Catalogue {
                 let text = listed["description"].as_str().unwrap_or_default();
                 listed["description"] = json!(format!("{} In the reference: {text}", entry.here));
             }
+            without_lacks(entry.name, &mut listed["inputSchema"]);
             tools.push(Tool {
                 entry,
                 schema: listed["inputSchema"].clone(),
@@ -468,11 +502,39 @@ mod tests {
         assert_eq!(source, listed);
     }
 
+    /// What a tool lacks here is refused, not passed over, and each entry of
+    /// the table is one of the reference's.
+    #[test]
+    fn what_a_tool_lacks_is_not_offered() {
+        let reference: Vec<Value> = serde_json::from_str(REFERENCE).unwrap();
+        let offered = Catalogue::new(super::super::tools::ALL);
+        for (name, argument, values) in LACKS {
+            let listed = reference.iter().find(|one| one["name"] == *name).unwrap();
+            let theirs = &listed["inputSchema"]["properties"][argument];
+            assert!(theirs.is_object(), "{name} {argument}");
+            let here = &offered.find(name).unwrap().schema["properties"][argument];
+            assert_eq!(here.is_null(), values.is_empty(), "{name} {argument}");
+            for value in *values {
+                let has = |one: &Value| {
+                    (one["enum"].as_array()).is_some_and(|all| all.iter().any(|one| one == value))
+                };
+                assert!(has(theirs) && !has(here), "{name} {argument} {value}");
+            }
+        }
+    }
+
     /// Every other tool of the reference is here.
     #[test]
     fn what_is_left_out_has_nothing_to_work_on() {
-        // No phone hub, no "Skip objects" window.
+        // No phone hub, no "Skip objects" window; of pin 4609f57f92 a
+        // pointer's drag, groups that fold, Apply Inset and the numbers of
+        // one layer's shape.
         let left = [
+            "widget_drag",
+            "get_layer_shape",
+            "apply_inset",
+            "settings_groups",
+            "settings_group_fold",
             "skip_objects_sample",
             "private_hub_state",
             "private_hub_printers",

@@ -248,7 +248,7 @@ pub(crate) fn clearances_changed(own: &Settings, sliced: &Settings) -> bool {
 /// How far a by-object skirt reaches past the objects beyond the
 /// clearance (Print.cpp `Print::object_skirt_offset`), its line width
 /// taken as the first layer's.
-fn object_skirt_offset(config: &Config<'_>, all_short: bool) -> f64 {
+fn object_skirt_offset(config: &Config<'_>, pieces: &[Piece], all_short: bool) -> f64 {
     let loops = config.number("skirt_loops");
     if loops == 0.0 || config.text("skirt_type") != "perobject" {
         return 0.0;
@@ -275,7 +275,18 @@ fn object_skirt_offset(config: &Config<'_>, all_short: bool) -> f64 {
     } else if config.text("draft_shield") == "enabled"
         || config.number("skirt_height") * max_layer > config.number("nozzle_height")
     {
-        distance + width
+        // All its loops above the first layer, outside the widest brim.
+        let brim = (config.own)
+            .and_then(|own| edge_adhesion::AdhesionSettings::from_settings(own).ok())
+            .map_or(0.0, |own| {
+                let pieces = pieces.iter().map(|piece| (&piece.outline, piece.height));
+                crate::sequential::widest_brim(&own, pieces)
+            });
+        let above_first = match config.text("single_loop_draft_shield") == "1" {
+            true => width,
+            false => skirt_width,
+        };
+        brim + distance + above_first
     } else if distance + skirt_width > radius / 2.0 {
         distance + skirt_width - radius / 2.0
     } else {
@@ -755,7 +766,7 @@ impl Model {
             params.clearance_radius = clearance_radius(config);
         } else {
             let all_short = pieces.iter().all(|p| p.height < params.nozzle_height);
-            params.object_skirt_offset = object_skirt_offset(config, all_short);
+            params.object_skirt_offset = object_skirt_offset(config, pieces, all_short);
             params.clearance_radius = clearance_radius(config) + params.object_skirt_offset * 2.0;
         }
         // Where the printer would rather have the pile, as the

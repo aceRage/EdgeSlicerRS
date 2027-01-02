@@ -5,27 +5,18 @@
 //! mesh does. This is what the reference makes of them
 //! (TriangleMeshSlicer.cpp `make_loops`): pieces that end on one edge or
 //! corner of the mesh are joined first (`chain_open_polylines_exact`),
-//! then each to the nearest piece within [`LARGEST_GAP`]
-//! (`chain_open_polylines_close_gaps`); both first keeping the way the
-//! pieces run, then turning them round where that is what fits. The
-//! longest piece goes first. Of two that are as good the one met first in
-//! the mesh's own order is taken, where the reference leaves it to its
-//! sort, its hash table and the order its threads finished in.
+//! then each to the nearest end, the smallest gaps first and up to
+//! [`LARGEST_GAP`] (`chain_open_polylines_close_gaps`); both first keeping
+//! the way the pieces run, then turning them round where that is what fits
+//! and carrying each on at both its ends. The longest piece goes first. An
+//! outline of pieces that ran both ways is an outer one or a hole by where
+//! it lies and by what most of its triangles say (`orient_patched_loops`).
+//! Of two that are as good the one met first in the mesh's own order is
+//! taken, where the reference leaves it to its sort, its hash table and the
+//! order its threads finished in.
 //!
-//! Three things are done otherwise:
-//!
-//! - Pieces that end on the same spot ([`SAME_SPOT`]) are joined before any
-//!   gap is closed. A file whose triangles share no corners has every
-//!   piece one step long and its neighbour in the very same place, and
-//!   the reference, which looks for the nearest within 2 mm at once,
-//!   closes a loop as soon as it comes within 2 mm of its start.
-//! - Whether a piece near its own start is closed or carried on is asked
-//!   whenever there is another to carry on with. The reference asks only
-//!   if its own start is the nearer of the two, and so closes the piece,
-//!   however short, just where another fits better; one of two points is
-//!   then no outline and is lost.
-//! - A join on an edge inside a flat face leaves no point there, as
-//!   nowhere else on the outline ([`crate::flat`]).
+//! One thing is done otherwise: a join on an edge inside a flat face leaves
+//! no point there, as nowhere else on the outline ([`crate::flat`]).
 
 use edge_geom::{Point2, Polygon, scaled};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -35,13 +26,17 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub const LARGEST_GAP: f64 = 2.0;
 
 /// Ends no farther apart than this, in mm, are one point worked out from
-/// two sides (`EPSILON`, the first of the gaps `make_loops` once tried in
-/// turn): a corner's copies are numbered differently, and so rounded
-/// differently, by a unit or two.
+/// two sides (`EPSILON`): a corner's copies are numbered differently, and so
+/// rounded differently, by a unit or two.
 const SAME_SPOT: f64 = 1e-4;
 
+/// The gaps closed in turn (`max_gaps`): ends that touch are joined,
+/// whichever way their triangles face, before anything is joined across a
+/// real gap.
+const GAPS: [f64; 7] = [SAME_SPOT, 0.001, 0.01, 0.1, 0.5, 1.0, LARGEST_GAP];
+
 /// How much of a piece's length its closing step may be for it to be
-/// closed while there is another to carry on with.
+/// closed while there is another to carry on with, or a wider gap to try.
 const CLOSING_SHARE: f64 = 0.3;
 
 /// A piece of an outline, with the solid on its left.
@@ -64,14 +59,20 @@ pub(crate) fn join(pieces: Vec<Piece>, flat: &FxHashSet<u64>, closed: &mut Vec<P
     let mut joining = Joining {
         lengths: pieces.iter().map(|piece| length(&piece.points)).collect(),
         used: vec![false; pieces.len()],
+        turned: vec![0.0; pieces.len()],
+        patched: Vec::new(),
         pieces,
     };
     joining.on_the_mesh(flat, closed, false);
     joining.on_the_mesh(flat, closed, true);
-    for gap in [SAME_SPOT, LARGEST_GAP] {
+    for gap in GAPS {
+        if joining.used.iter().all(|used| *used) {
+            break;
+        }
         joining.across_gaps(closed, gap, false);
         joining.across_gaps(closed, gap, true);
     }
+    settle(closed, std::mem::take(&mut joining.patched));
     // A leftover with no extent is a corner the plane only touched.
     let spot = scaled(SAME_SPOT) as f64;
     (joining.pieces.iter().zip(&joining.used))
@@ -85,6 +86,60 @@ struct Joining {
     lengths: Vec<f64>,
     /// Closed, or part of another.
     used: Vec<bool>,
+    /// How much of each piece's length runs against the triangles it was cut
+    /// from (`turned_length`).
+    turned: Vec<f64>,
+    /// The outlines closed of pieces that ran both ways: which, and the
+    /// share of its length that was turned round (`PatchedLoop`).
+    patched: Vec<(usize, f64)>,
+}
+
+/// Turns each outline that was put together of pieces that ran both ways
+/// into an outer one or a hole (`orient_patched_loops`). Outside all
+/// material there are no holes. Inside it most of the triangles say, and
+/// where they do not agree it is a hole.
+fn settle(closed: &mut [Polygon], mut patched: Vec<(usize, f64)>) {
+    if patched.is_empty() {
+        return;
+    }
+    let mut areas: Vec<f64> = closed.iter().map(Polygon::signed_area_mm2).collect();
+    // The largest first, so that what is round an outline is settled.
+    patched.sort_by(|a, b| areas[b.0].abs().total_cmp(&areas[a.0].abs()));
+    for (own, turned) in patched {
+        let at = closed[own].points[0];
+        let round: i32 = (closed.iter().enumerate())
+            .filter(|(other, polygon)| {
+                *other != own && areas[*other].abs() > areas[own].abs() && holds(polygon, at)
+            })
+            .map(|(other, _)| if areas[other] > 0.0 { 1 } else { -1 })
+            .sum();
+        let outer = round <= 0
+            || (turned < 0.25 && areas[own] > 0.0)
+            || (turned > 0.75 && areas[own] < 0.0);
+        if outer != (areas[own] > 0.0) {
+            closed[own].points.reverse();
+            areas[own] = -areas[own];
+        }
+    }
+}
+
+/// Whether `at` is inside `polygon`, its border left out.
+fn holds(polygon: &Polygon, at: Point2) -> bool {
+    let mut inside = false;
+    let points = &polygon.points;
+    for (i, &b) in points.iter().enumerate() {
+        let a = points[(i + points.len() - 1) % points.len()];
+        let [ax, ay] = [i128::from(a.x - at.x), i128::from(a.y - at.y)];
+        let [bx, by] = [i128::from(b.x - at.x), i128::from(b.y - at.y)];
+        let side = ax * by - ay * bx;
+        if side == 0 && ax * bx <= 0 && ay * by <= 0 {
+            return false;
+        }
+        if (ay > 0) != (by > 0) && (side > 0) == (by > ay) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 impl Joining {
@@ -101,6 +156,9 @@ impl Joining {
     /// on. A point both have is kept once, or not at all if it is no
     /// corner of the model.
     fn carry_on(&mut self, at: u32, (next, from_start): End, corner: bool) {
+        let (length, turned) = (self.lengths[next as usize], self.turned[next as usize]);
+        self.lengths[at as usize] += length;
+        self.turned[at as usize] += if from_start { turned } else { length - turned };
         let mut more = std::mem::take(&mut self.pieces[next as usize].points);
         if !from_start {
             more.reverse();
@@ -114,21 +172,29 @@ impl Joining {
         self.used[next as usize] = true;
     }
 
+    /// Turns piece `at` round, so that it is carried on at its other end.
+    fn turn(&mut self, at: u32) {
+        let own = at as usize;
+        let piece = &mut self.pieces[own];
+        piece.points.reverse();
+        std::mem::swap(&mut piece.start, &mut piece.end);
+        self.turned[own] = self.lengths[own] - self.turned[own];
+    }
+
     /// Piece `at` as an outline. One put together from pieces that ran
-    /// both ways does not say which side the solid is on: it is taken for
-    /// an outer one ("This heuristic may close some holes and cavities").
-    fn close(&mut self, at: u32, mixed: bool, closed: &mut Vec<Polygon>) {
-        self.used[at as usize] = true;
-        let mut points = std::mem::take(&mut self.pieces[at as usize].points);
+    /// both ways does not say which side the solid is on ([`settle`]).
+    fn close(&mut self, at: u32, closed: &mut Vec<Polygon>) {
+        let own = at as usize;
+        self.used[own] = true;
+        let mut points = std::mem::take(&mut self.pieces[own].points);
         points.dedup();
-        let mut polygon = Polygon { points };
-        if polygon.points.len() < 3 {
+        if points.len() < 3 {
             return;
         }
-        if mixed && polygon.signed_area_mm2() < 0.0 {
-            polygon.points.reverse();
+        if self.turned[own] > 0.0 && self.lengths[own] > 0.0 {
+            (self.patched).push((closed.len(), self.turned[own] / self.lengths[own]));
         }
-        closed.push(polygon);
+        closed.push(Polygon { points });
     }
 
     /// Joins pieces that end on the same edge or corner of the mesh.
@@ -155,15 +221,29 @@ impl Joining {
             self.used[own] = true;
             // Round a corner of the mesh and back to it.
             if self.pieces[own].start == self.pieces[own].end {
-                self.close(at, false, closed);
+                self.close(at, closed);
                 continue;
             }
+            // Where pieces may be turned it is carried on at both its ends.
+            let mut other_end = turned;
             loop {
                 let meets = self.pieces[own].end;
                 let next = (ends.get(&meets).into_iter().flatten())
                     .find(|(piece, _)| !self.used[*piece as usize])
                     .copied();
                 let Some(next) = next else {
+                    if std::mem::take(&mut other_end) {
+                        let (start, end) = (self.pieces[own].start, self.pieces[own].end);
+                        self.turn(at);
+                        for (spot, was) in [(start, true), (end, false)] {
+                            if let Some(held) = (ends.get_mut(&spot))
+                                .and_then(|ends| ends.iter_mut().find(|end| **end == (at, was)))
+                            {
+                                held.1 = !was;
+                            }
+                        }
+                        continue;
+                    }
                     self.used[own] = false;
                     break;
                 };
@@ -173,7 +253,6 @@ impl Joining {
                 } else {
                     (far.start, (next.0, true))
                 };
-                self.lengths[own] += self.lengths[next.0 as usize];
                 self.carry_on(at, next, !flat.contains(&meets));
                 self.pieces[own].end = far;
                 if turned {
@@ -195,7 +274,7 @@ impl Joining {
                             points.remove(0);
                         }
                     }
-                    self.close(at, turned, closed);
+                    self.close(at, closed);
                     break;
                 }
             }
@@ -204,15 +283,11 @@ impl Joining {
 
     /// Joins each piece to the nearest one less than `gap` mm away.
     fn across_gaps(&mut self, closed: &mut Vec<Polygon>, gap: f64, turned: bool) {
-        for at in 0..self.pieces.len() {
-            if !self.used[at] {
-                self.lengths[at] = length(&self.pieces[at].points);
-            }
-        }
         let order = self.longest_first();
         if order.is_empty() {
             return;
         }
+        let widest = gap == LARGEST_GAP;
         let reach = scaled(gap) as f64;
         let mut near = Near::new(reach, self, &order, turned);
         for &at in &order {
@@ -226,26 +301,32 @@ impl Joining {
                 near.remove(self, (at, false));
             }
             self.used[own] = true;
-            let mut joined = 1;
+            let mut other_end = turned;
             loop {
                 let points = &self.pieces[own].points;
                 let (first, last) = (points[0], points[points.len() - 1]);
                 let next = near.nearest(self, last);
                 let apart = distance2(first, last);
-                let mut closes = apart < reach * reach;
-                if closes && next.is_some() {
+                // Always to the nearest end, its own start too; two points go
+                // round nothing and wait for another.
+                let mut closes = points.len() > 2
+                    && apart < reach * reach
+                    && next.is_none_or(|(_, other)| apart <= other);
+                if closes && (next.is_some() || !widest) {
                     closes = apart.sqrt() < CLOSING_SHARE * self.lengths[own];
                 }
-                // Two points go round nothing.
-                closes &= points.len() > 2;
                 if closes {
                     if apart == 0.0 {
                         self.pieces[own].points.pop();
                     }
-                    self.close(at, turned && joined > 1, closed);
+                    self.close(at, closed);
                     break;
                 }
-                let Some(next) = next else {
+                let Some((next, _)) = next else {
+                    if std::mem::take(&mut other_end) {
+                        self.turn(at);
+                        continue;
+                    }
                     self.used[own] = false;
                     near.insert(self, (at, true));
                     if turned {
@@ -257,10 +338,7 @@ impl Joining {
                 if turned {
                     near.remove(self, (next.0, false));
                 }
-                let step = self.spot(next);
-                self.lengths[own] += distance2(last, step).sqrt() + self.lengths[next.0 as usize];
                 self.carry_on(at, next, true);
-                joined += 1;
             }
         }
     }
@@ -361,8 +439,8 @@ impl Near {
     }
 
     /// The end nearest to `spot`, less than the reach away, of a piece
-    /// that is not used.
-    fn nearest(&mut self, joining: &Joining, spot: Point2) -> Option<End> {
+    /// that is not used, and the square of how far it is.
+    fn nearest(&mut self, joining: &Joining, spot: Point2) -> Option<(End, f64)> {
         let last = self.grids.len() - 1;
         for (level, grid) in self.grids.iter_mut().enumerate() {
             let bits = grid.bits;
@@ -404,8 +482,8 @@ impl Near {
                     }
                 }
             }
-            if let Some((.., end)) = best {
-                return Some(end);
+            if let Some((apart, .., end)) = best {
+                return Some((end, apart));
             }
         }
         None

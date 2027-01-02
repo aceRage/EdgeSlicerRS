@@ -1278,22 +1278,43 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
     t.line("toolchange_cyclic_order", use_cyclic_ordering);
     t.line("toolchange_cyclic_first_layer", use_cyclic_ordering);
 
+    // A tool changer that primes in the infill (and support) without a tower.
+    let primes_in_model = !have_prime_tower
+        && !semm
+        && have_multiple_filaments
+        && config.on("toolchange_prime_in_model");
     t.line(
         "prime_volume",
-        have_prime_tower && (!purge_in_primetower || !semm),
+        (have_prime_tower && (!purge_in_primetower || !semm)) || primes_in_model,
     );
     // A Bambu Lab tower primes `filament_prime_volume` instead.
-    t.field("prime_volume", have_prime_tower && !is_bbl_printer);
+    t.field(
+        "prime_volume",
+        (have_prime_tower && !is_bbl_printer) || primes_in_model,
+    );
     t.line("prime_volume_mode", is_bbl_printer);
 
-    t.fields(
-        &[
-            "flush_into_infill",
-            "flush_into_support",
-            "flush_into_objects",
-        ],
-        have_prime_tower,
+    t.field("flush_into_infill", have_prime_tower || primes_in_model);
+    // Without a tower the infill's switch turns the priming on, and the
+    // support's only adds to it.
+    let into_infill = config.on("flush_into_infill");
+    t.field(
+        "flush_into_support",
+        have_prime_tower || (primes_in_model && into_infill),
     );
+    t.field("flush_into_objects", have_prime_tower);
+    // Protecting light walls is of what is flushed into the infill.
+    let protects = config.on("flush_light_wall_protection");
+    let can_protect = into_infill
+        && (primes_in_model
+            || (have_prime_tower
+                && have_multiple_filaments
+                && (!supports_wipe_tower_2 || (purge_in_primetower && semm))));
+    t.field("flush_light_wall_protection", can_protect);
+    for key in ["flush_light_wall_depth", "flush_light_wall_brightness"] {
+        t.line(key, protects);
+        t.field(key, protects && can_protect);
+    }
 
     let have_avoid_crossing_perimeters = config.on("reduce_crossing_wall");
     t.line("max_travel_detour_distance", have_avoid_crossing_perimeters);
@@ -1305,6 +1326,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
             "overhang_2_4_speed",
             "overhang_3_4_speed",
             "overhang_4_4_speed",
+            "overhang_totally_speed",
         ],
         has_overhang_speed,
     );
@@ -1897,6 +1919,28 @@ pub(super) mod tests {
         assert!(bambu.hidden("wipe_tower_extra_spacing") && !bambu.hidden("timelapse_type"));
         assert!(!bambu.hidden("prime_tower_line_width"));
         assert!(plain.hidden("timelapse_type"));
+        // Without a tower a tool changer's profile may have its tools prime
+        // in the infill, and in the support with it.
+        let primes = |semm: u8, more: &str| {
+            let json = format!(
+                r#"{{"toolchange_prime_in_model": "1", "single_extruder_multi_material": "{semm}"{more}}}"#
+            );
+            toggles(&Settings::from_json(&json).unwrap(), 2, true)
+        };
+        let off = primes(0, "");
+        assert!(!off.off("flush_into_infill") && off.off("flush_into_support"));
+        assert!(!off.off("prime_volume") && !off.hidden("prime_volume"));
+        assert!(off.off("flush_light_wall_protection") && off.off("flush_into_objects"));
+        let on = primes(0, r#", "flush_into_infill": "1""#);
+        assert!(!on.off("flush_into_support") && !on.off("flush_light_wall_protection"));
+        assert!(on.hidden("flush_light_wall_depth"));
+        let protects = primes(
+            0,
+            r#", "flush_into_infill": "1", "flush_light_wall_protection": "1""#,
+        );
+        assert!(!protects.hidden("flush_light_wall_depth"));
+        assert!(!protects.off("flush_light_wall_brightness"));
+        assert!(primes(1, "").off("flush_into_infill"));
         // One filament has nothing to share out among features.
         assert!(plain.hidden("wall_filament"));
         let two = toggles(&Settings::default(), 2, true);

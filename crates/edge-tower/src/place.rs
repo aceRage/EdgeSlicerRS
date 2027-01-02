@@ -318,7 +318,7 @@ fn footprint(
             ),
         }
     } else {
-        match rib {
+        let spread = match rib {
             Some((rib_width, extra)) => {
                 let square = if volume > 1e-4 {
                     (volume / layer * spacing).sqrt()
@@ -336,6 +336,21 @@ fn footprint(
                 }
                 (width, (depth + mixed_rows).max(min_depth))
             }
+        };
+        // The rows the tower really lays, where a change purges the prime
+        // volume. What the flushing volumes ask of a change is not known
+        // before slicing and stays spread over the tower.
+        let rows = match !semm_flush && volume > 1e-4 {
+            true => planned(settings, tower, ground, factor),
+            false => None,
+        };
+        match rows {
+            // The volume holds a purge more than a layer usually makes:
+            // that room stays.
+            Some((w, depth)) if two_nozzles => (spread.0.max(w), spread.1.max(depth)),
+            Some((w, depth)) if rib.is_some() => (w, depth),
+            Some((w, depth)) => (w, depth.max(min_depth)),
+            None => spread,
         }
     };
     // The brim as it is laid, in whole loops (WipeTower.cpp
@@ -365,7 +380,94 @@ fn footprint(
         true => crate::type1::run_in_room(settings, &ground.filaments, f64::from(pw))?,
         false => tower.interfaces.reserve(&ground.filaments, f64::from(pw)),
     } as f32;
-    Ok(Some((w, depth, brim.max(run_in))))
+    brim = brim.max(run_in);
+    // Ribs that are not rounded end in square corners, which a mitred brim
+    // reaches past by more than its width (`square_rib_brim_reach`).
+    if matches!(tower.wall, crate::Wall::Ribs { rounded: false, .. }) {
+        brim *= std::f32::consts::SQRT_2;
+    }
+    Ok(Some((w, depth, brim)))
+}
+
+/// How wide and deep a tower without bands is, from the rows its changes
+/// take: each filament's from the one that makes it deepest, on the deeper
+/// of the first and the other layers (WipeTower2.cpp `estimate_footprint`,
+/// aceRage/EdgeSlicer#1795). `None` where no row fits between the walls.
+fn planned(
+    settings: &Settings,
+    tower: &TowerSettings,
+    ground: &Ground,
+    factor: f64,
+) -> Option<(f32, f32)> {
+    let filaments = &ground.filaments;
+    let line = crate::WIDTH_TO_NOZZLE * tower.nozzle_diameter;
+    // A layer starts with the filament in hand; a cyclic order starts each
+    // with the same one and changes to all of them.
+    let changes = match settings.text("toolchange_ordering") == Some("cyclic") {
+        true => filaments.len(),
+        false => filaments.len() - 1,
+    };
+    let first = match ground.first_layer_height > 0.0 {
+        true => ground.first_layer_height,
+        false => ground.layer_height,
+    };
+    let depth_at = |width: f64| -> Option<f64> {
+        let mut deepest = 0.0f64;
+        for (height, first_layer) in [(first, true), (ground.layer_height, false)] {
+            let mut depths = Vec::new();
+            for (at, to) in filaments.iter().enumerate() {
+                let least = (tower.minimal_purge.get(*to))
+                    .or(tower.minimal_purge.first())
+                    .copied()
+                    .unwrap_or(0.0);
+                let mut most = 0.0f64;
+                for (_, from) in filaments.iter().enumerate().filter(|(i, _)| *i != at) {
+                    let beads = tower.beads(Some(*from), *to);
+                    if width - line - 2.0 * beads.ram <= 1e-4 {
+                        return None;
+                    }
+                    let ram = tower.ramming.get(*from).copied().flatten();
+                    let volume = tower.prime_volume.max(least);
+                    let rows = tower.planned_by(width, height, first_layer, ram, volume, beads);
+                    most = most.max(rows.depth());
+                }
+                depths.push(most);
+            }
+            depths.sort_by(|a, b| b.total_cmp(a));
+            let layer = match factor > 1.0 {
+                true => depths[0] * changes as f64 * factor,
+                false => depths.iter().take(changes).sum(),
+            };
+            deepest = deepest.max(layer);
+        }
+        Some(deepest + line)
+    };
+    let width = tower.width;
+    let depth = depth_at(width)?;
+    if !matches!(tower.wall, crate::Wall::Ribs { .. }) {
+        return Some((width as f32, depth as f32));
+    }
+    // The body squared, its rows planned again at that width, then the ribs.
+    let side = f64::from(align_ceil((depth * width).sqrt() as f32, line as f32));
+    let depth = depth_at(side)?;
+    let shape = crate::Shape {
+        span: side,
+        blocks: depth - line,
+        height: ground.height,
+        line,
+        wall: tower.wall,
+        blocks32: (depth - line) as f32,
+    };
+    let wall = shape
+        .wall(0.0, shape.blocks, shape.blocks32, Some(0.0))
+        .ok()?;
+    let across = |of: fn(&(f64, f64)) -> f64| {
+        let (low, high) = (wall.iter().map(of)).fold((f64::MAX, f64::MIN), |(low, high), at| {
+            (low.min(at), high.max(at))
+        });
+        (high - low) as f32
+    };
+    Some((across(|at| at.0), across(|at| at.1)))
 }
 
 /// The tower as estimated before slicing, in mm.
@@ -1270,8 +1372,9 @@ mod tests {
     #[test]
     fn the_estimate_has_a_band_for_each_kind() {
         // What the reference reserves for a U1 plate of PLA and PETG by
-        // turns on tools that ram, with material blocks and without: "wipe
-        // tower clamped to ..., size {30, 50.2}" and "{30, 27}".
+        // turns on tools that ram, with material blocks: "wipe tower clamped
+        // to ..., size {30, 50.2}". Without them three changes, each a row
+        // of ram and 18 that purge, 0.6 mm apart, and the wall's line.
         let depth = |blocks: &str| {
             let (settings, tower) = tower(&format!(
                 r#"{{"enable_prime_tower": "1", "prime_tower_width": "30", "prime_volume": "45",
@@ -1297,15 +1400,16 @@ mod tests {
                 .depth
         };
         assert!((depth("1") - 50.2).abs() < 1e-3, "{}", depth("1"));
-        assert!((depth("0") - 27.0).abs() < 1e-3, "{}", depth("0"));
+        assert!((depth("0") - 34.7).abs() < 1e-3, "{}", depth("0"));
     }
 
     #[test]
     fn the_estimate_holds_a_least_purge_for_each_change() {
         // WipeTowerEstimate.cpp: one filament fewer than the plate prints
         // in, each purging the larger of prime_volume and the largest of
-        // their least purges, 200 mm³ over 35 mm at 0.2 mm; on a printer of
-        // two nozzles as many as there are filaments.
+        // their least purges, 200 mm³ in rows 32.5 mm long at 0.2 mm: 68 of
+        // them and the wall's line. On a printer of two nozzles as many as
+        // there are filaments, spread over the tower, where that is more.
         let depth = |nozzles: &str| {
             let (settings, tower) = tower(&format!(
                 r#"{{"enable_prime_tower": "1", "prime_tower_width": "35", "prime_volume": "45",
@@ -1318,9 +1422,37 @@ mod tests {
                 .unwrap()
                 .depth
         };
-        assert!((depth(r#""0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+        let rows = 68.0 * 0.5 + 0.5;
+        assert!(
+            (depth(r#""0.4""#) - rows).abs() < 1e-4,
+            "{}",
+            depth(r#""0.4""#)
+        );
         assert!((depth(r#""0.4", "0.4""#) - 400.0 / 7.0).abs() < 1e-4);
-        assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - 200.0 / 7.0).abs() < 1e-4);
+        assert!((depth(r#""0.4", "0.4", "0.4", "0.4""#) - rows).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_square_ribs_brim_reaches_past_its_corner() {
+        let size = |rounded: &str| {
+            let (settings, tower) = tower(&format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "35", "prime_volume": "45",
+                    "single_extruder_multi_material": "0", "nozzle_diameter": ["0.4"],
+                    "prime_tower_brim_width": "4", "wipe_tower_rib_width": "8",
+                    "wipe_tower_wall_type": "rib", "wipe_tower_fillet_wall": "{rounded}"}}"#
+            ));
+            estimated_size(&settings, &tower, &ground())
+                .unwrap()
+                .unwrap()
+        };
+        let (square, round) = (size("0"), size("1"));
+        assert!((square.brim / round.brim - 2f64.sqrt()).abs() < 1e-6);
+        // Purged in rows 32.5 mm long the body is 8 mm deep; made square it
+        // is 17 mm wide, and its ribs reach past that to both sides.
+        for size in [square, round] {
+            assert!((size.width - size.depth).abs() < 1.5, "{size:?}");
+            assert!(size.width > 17.0 + 4.0 && size.width < 40.0, "{size:?}");
+        }
     }
 
     #[test]

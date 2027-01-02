@@ -268,6 +268,7 @@ const FOLLOWED: &str = "\
     slowdown_end_acc enable_overhang_speed slowdown_for_curled_perimeters \
     overhang_shadow_inner_wall overhang_shadow_speed_ratio overhang_shadow_distance \
     overhang_1_4_speed overhang_2_4_speed overhang_3_4_speed overhang_4_4_speed \
+    overhang_totally_speed \
     bridge_speed internal_bridge_speed wave_bridge_speed layer_time_speed_smoothing \
     layer_time_speed_max_variation layer_time_speed_max_speedup \
     layer_time_speed_max_slowdown layer_time_speed_max_time_increase \
@@ -352,6 +353,7 @@ const FOLLOWED: &str = "\
     top_surface_filament bottom_surface_filament ironing_filament brim_filament_id \
     wipe_tower_filament ooze_prevention standby_temperature_delta preheat_time \
     preheat_steps delta_temperature flush_into_infill flush_into_objects \
+    toolchange_prime_in_model flush_light_wall_protection flush_light_wall_depth flush_light_wall_brightness \
     flush_into_support interlocking_beam toolchange_ordering toolchange_cyclic_order \
     toolchange_cyclic_first_layer interface_shells \
     enable_order_independent_overlap_carving paint_depth_mode paint_depth_walls \

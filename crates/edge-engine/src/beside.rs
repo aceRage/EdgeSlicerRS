@@ -49,11 +49,8 @@ pub(crate) fn asked(settings: &Settings) -> bool {
 /// Something about them to look at before printing, of one object.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BesideNotice {
-    /// Stabilizers, and none stand, as the object is on a raft: ribs, or
-    /// struts and pillars.
-    StabilizersOnRaft {
-        ribs: bool,
-    },
+    /// Ribs, and none stand, as the object is on a raft.
+    RibsOnRaft,
     /// So many of all stabilizer ribs do not stand on the bed, and so many
     /// tines are left out.
     RibsLost {
@@ -217,7 +214,7 @@ impl BesideNotice {
         }
         if let Some(own) = &beside.stabilizers {
             if own.on_raft {
-                said.push(Self::StabilizersOnRaft { ribs: own.ribs });
+                said.push(Self::RibsOnRaft);
             }
             let lost = own.ribs_planned.saturating_sub(own.ribs_standing) + own.ribs_lost;
             if lost > 0 || own.tines_skipped > 0 {
@@ -323,15 +320,9 @@ impl BesideNotice {
     pub(crate) fn text(&self) -> (&'static str, Vec<String>) {
         let tenths = |mm: f64| ((mm * 10.0).round() / 10.0).to_string();
         match self {
-            Self::StabilizersOnRaft { ribs: true } => (
+            Self::RibsOnRaft => (
                 "Object %1%: rib stabilizers can't stand on a raft, so none were generated. \
                  Set the raft layers to 0, or choose another column shape.",
-                Vec::new(),
-            ),
-            // The reference lays these, in the air beside the raft.
-            Self::StabilizersOnRaft { ribs: false } => (
-                "Object %1%: side stabilizers can't stand on a raft, so none were generated. \
-                 Set the raft layers to 0, or turn the stabilizers off.",
                 Vec::new(),
             ),
             Self::RibsLost { ribs, of, tines } => (

@@ -33,14 +33,14 @@ pub const TOOLS: &[Entry] = &[
         name: "project_get_settings",
         guard: Guard::Look,
         run: project_get,
-        here: "Different here: no filament maps (the slice works them out), and `bed_type` has the project's and the \
+        here: "Different here: no filament maps (the slice works them out), no filament_colour, and `bed_type` has the project's and the \
                plate's own choice.",
     },
     Entry {
         name: "project_set_settings",
         guard: Guard::Change,
         run: project_set,
-        here: "Different here: filament maps are not set; the towers, the flushing and the bed type are each a step of \
+        here: "Different here: filament maps and filament_colour are not set; the towers, the flushing and the bed type are each a step of \
                their own.",
     },
 ];

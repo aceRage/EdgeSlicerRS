@@ -12,20 +12,9 @@
 # The C++ application's own words (`_L`), newer than its catalog: they
 # go through t() / tr() like any message id, and read in English in every
 # language until a pin bump brings catalogs that have them.
-All non-solid parts (modifiers) were deleted	GUI/Plater.cpp:16185
+All non-solid parts (modifiers) were deleted	GUI/Plater.cpp:18677
 Only for a preset inside the project: list it for every printer, and keep it selected when you switch printers. Otherwise it is offered only for the printers its parent preset is made for.	GUI/SavePresetDialog.cpp:120
-or raise the clearance.	GUI/Gizmos/GLGizmoCut.cpp:7741
-will fuse this clearance shut. Keep it below	GUI/Gizmos/GLGizmoCut.cpp:7739
 Extras	GUI/Preferences.cpp:1832
-Settings pages	GUI/Preferences.cpp:2634
-Text tabs	GUI/Preferences.cpp:2640
-Icons beside the sidebar	GUI/Preferences.cpp:2640
-Own column on the left	GUI/Plater.cpp:4492
-Own column on the right	GUI/Plater.cpp:4493
-Back to the sidebar	GUI/Plater.cpp:4496
-Sidebar sections	GUI/MainFrame.cpp:4413
-Fold all on this page	GUI/TabCustomView.cpp:79
-Unfold all on this page	GUI/TabCustomView.cpp:79
 Painted supports, seams and colours are cleared by a remesh.	GUI/RemeshDialog.cpp:187
 Printer:	GUI/PrinterWebView.cpp:158
 

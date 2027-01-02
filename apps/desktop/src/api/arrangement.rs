@@ -74,6 +74,8 @@ struct Printer {
     trays: Vec<Tray>,
     /// Each nozzle's side, size, kind, and whether it is fit to print.
     nozzles: Vec<(Option<usize>, String, &'static str, bool)>,
+    /// The side with a rack, where some nozzle hangs in one.
+    rack: Option<usize>,
 }
 
 /// A filament the plate prints in, from 1.
@@ -221,6 +223,9 @@ impl Printer {
             };
             // A rack is the main extruder's.
             let own = side(if at >= 0x10 { 0 } else { at });
+            if at >= 0x10 {
+                found.rack = own;
+            }
             let size = format!("{:.1}", nozzle.diameter);
             let kind = super::nozzles::kind(nozzle).unwrap_or("Standard");
             found.nozzles.push((own, size, kind, nozzle.normal()));
@@ -295,6 +300,33 @@ impl Printer {
             .map(|part| format!("{part};"))
             .collect();
         format!("dev={};{parts}", self.dev_id)
+    }
+
+    /// What a side without a nozzle for the project has instead
+    /// (BambuDualNozzleSync.cpp `nozzle_shortfall_text`).
+    fn shortfall(&self, side: usize, sizes: [f64; 2]) -> String {
+        let wanted = sizes[side];
+        let own = || (self.nozzles.iter()).filter(|(own, ..)| *own == Some(side));
+        let size = |text: &str| text.parse::<f64>().ok().filter(|size| *size > 0.0);
+        let sizes: Vec<f64> = own().filter_map(|(_, text, ..)| size(text)).collect();
+        let text = if wanted <= 0.0 || sizes.iter().any(|size| (size - wanted).abs() < 0.01) {
+            tr("The %1% extruder has no usable nozzle. Check it before you print.")
+        } else if self.rack == Some(side) {
+            tr(
+                "The %1% extruder and its rack have no usable %2% mm nozzle, which this project uses. Add one before you print.",
+            )
+            .replace("%2%", &wanted.to_string())
+        } else if let Some(first) = sizes.first() {
+            tr("The %1% extruder has a %2% mm nozzle, this project uses %3% mm. Change it before you print.")
+                .replace("%2%", &first.to_string())
+                .replace("%3%", &wanted.to_string())
+        } else {
+            tr(
+                "The printer reports no nozzle size for the %1% extruder. This project uses %2% mm: check the nozzle before you print.",
+            )
+            .replace("%2%", &wanted.to_string())
+        };
+        text.replace("%1%", &side_word(side))
     }
 
     /// "2 x AMS, 1 x AMS HT, 6 nozzles (Standard)" (`side_summary`).
@@ -998,10 +1030,14 @@ fn given(args: &Value, filaments: usize) -> Result<Arranged, String> {
     Ok(Arranged { map, trays, none })
 }
 
+/// "left" or "right", as the texts name a side.
+fn side_word(side: usize) -> String {
+    tr(if side == 0 { "left" } else { "right" })
+}
+
 impl Look {
     fn told(&self, now: &Arranged, why: Option<Reason>) -> Value {
         let printer = self.printer.as_ref().ok();
-        let side_word = |side: usize| tr(if side == 0 { "left" } else { "right" });
         // What cannot be confirmed so, and what is only said.
         let (mut wrong, mut said) = (Vec::new(), Vec::new());
         let on = |side: usize| -> Vec<&Used> {
@@ -1043,8 +1079,8 @@ impl Look {
                 && !printer.nozzles.is_empty()
                 && printer.usable(side, self.sizes).is_empty()
             {
-                let text = tr("The %s extruder has no usable nozzle of this project's diameter.");
-                wrong.push(text.replacen("%s", &side_word(side), 1));
+                // The plate can be sliced before the nozzle is changed.
+                said.push(printer.shortfall(side, self.sizes));
             }
             if let Ok(off) = &self.off {
                 wrong.extend(

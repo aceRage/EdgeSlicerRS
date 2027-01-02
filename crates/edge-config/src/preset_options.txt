@@ -143,6 +143,9 @@ process flush_into_infill
 process flush_into_objects
 process flush_into_prime_tower
 process flush_into_support
+process flush_light_wall_brightness
+process flush_light_wall_depth
+process flush_light_wall_protection
 process fuzzy_skin
 process fuzzy_skin_first_layer
 process fuzzy_skin_layers_between_ripple_offset
@@ -194,6 +197,11 @@ process inner_wall_acceleration
 process inner_wall_jerk
 process inner_wall_line_width
 process inner_wall_speed
+process inset_depth
+process inset_depth_2
+process inset_depth_3
+process inset_depth_4
+process inset_edge_wall
 process interface_shells
 process interlocking_beam
 process interlocking_beam_layer_count
@@ -312,6 +320,7 @@ process overhang_reverse_threshold
 process overhang_shadow_distance
 process overhang_shadow_inner_wall
 process overhang_shadow_speed_ratio
+process overhang_totally_speed
 process paint_depth_mm
 process paint_depth_mode
 process paint_depth_solid_interfaces
@@ -976,6 +985,7 @@ printer tool_change_on_wipe_tower
 printer tool_change_temprature_wait
 printer tool_part_fan_name
 printer tool_slot_model
+printer toolchange_prime_in_model
 printer tower_precool_max_time
 printer travel_slope
 printer unload_filaments_at_end

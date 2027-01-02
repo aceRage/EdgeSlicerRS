@@ -919,34 +919,18 @@ impl Plan {
             .collect()
     }
 
-    /// Where a wall of physical layer `layer` starts: an outermost wall
-    /// at its seam, a wall behind one beside the seam of the outer wall
-    /// nearest it (SeamPlacer.cpp `place_seam`). `turned` says the wall
-    /// is laid the other way round from its points, `nozzle` where the
-    /// nozzle is, and `staggered` that a wall behind another starts on
-    /// round from it (`staggered_inner_seams`), where its object does not
-    /// say so itself. None where the layer has no outer wall to go by.
-    pub(crate) fn place(
+    /// The object and the contour of its layer whose seam a wall goes by
+    /// (SeamPlacer.cpp `find_closest_perimeter_point`).
+    pub(crate) fn outer_of(
         &self,
         layer: usize,
         wall: &ExtrusionLoop,
         turned: bool,
-        nozzle: Option<Point2>,
-        staggered: bool,
-    ) -> Option<Placed> {
+    ) -> Option<(usize, usize)> {
         let points = &wall.polygon.points;
         let count = points.len();
-        if let Some(settled) = wall.starts.filter(|start| !start.by_nozzle) {
-            let (edge, start) = seam::project(points, settled.at);
-            return Some(Placed {
-                edge,
-                start: opened_at(points, edge, start),
-                unsupported: settled.unsupported,
-                by_nozzle: false,
-            });
-        }
-        let (object, perimeter) = match self.walls.get(&(layer, address(wall))) {
-            Some(&(object, perimeter)) => (object as usize, perimeter as usize),
+        match self.walls.get(&(layer, address(wall))) {
+            Some(&(object, perimeter)) => Some((object as usize, perimeter as usize)),
             None => {
                 // Every outermost wall was planned, on the loops the
                 // writer is given (thinned ahead of the plan).
@@ -973,9 +957,57 @@ impl Plan {
                     }
                     found = Some(perimeter);
                 }
-                (object, found?)
+                Some((object, found?))
             }
-        };
+        }
+    }
+
+    /// Whether walls behind others start on round from them in any object,
+    /// where one that does not say so itself does as `staggered` says.
+    pub(crate) fn staggers(&self, staggered: bool) -> bool {
+        (self.frames.iter()).any(|frame| frame.staggered.unwrap_or(staggered))
+    }
+
+    /// Where a wall of physical layer `layer` starts: an outermost wall
+    /// at its seam, a wall behind one beside the seam of the outer wall
+    /// nearest it (SeamPlacer.cpp `place_seam`). `turned` says the wall
+    /// is laid the other way round from its points, `nozzle` where the
+    /// nozzle is, and `staggered` that a wall behind another starts on
+    /// round from it (`staggered_inner_seams`), where its object does not
+    /// say so itself. None where the layer has no outer wall to go by.
+    pub(crate) fn place(
+        &self,
+        layer: usize,
+        wall: &ExtrusionLoop,
+        turned: bool,
+        nozzle: Option<Point2>,
+        staggered: bool,
+    ) -> Option<Placed> {
+        self.place_going(layer, wall, turned, nozzle, staggered, false)
+    }
+
+    /// [`Self::place`], a staggered start `back` against the way the wall
+    /// is laid instead of on along it.
+    pub(crate) fn place_going(
+        &self,
+        layer: usize,
+        wall: &ExtrusionLoop,
+        turned: bool,
+        nozzle: Option<Point2>,
+        staggered: bool,
+        back: bool,
+    ) -> Option<Placed> {
+        let points = &wall.polygon.points;
+        if let Some(settled) = wall.starts.filter(|start| !start.by_nozzle) {
+            let (edge, start) = seam::project(points, settled.at);
+            return Some(Placed {
+                edge,
+                start: opened_at(points, edge, start),
+                unsupported: settled.unsupported,
+                by_nozzle: false,
+            });
+        }
+        let (object, perimeter) = self.outer_of(layer, wall, turned)?;
         let centre = self.objects[object].centre;
         let seams = &self.objects[object].layers[layer];
         let perimeter = &seams.perimeters[perimeter];
@@ -1081,7 +1113,8 @@ impl Plan {
             let depth = (wall.flow.width as f32).max(depth);
             // Whole times round end where they started.
             let depth = depth % (wall.length_mm() as f32);
-            (edge, start) = seam::advance(points, edge, start, f64::from(depth) / 1e-6, turned);
+            let along = f64::from(depth) / 1e-6;
+            (edge, start) = seam::advance(points, edge, start, along, turned != back);
         }
         placed((edge, start))
     }

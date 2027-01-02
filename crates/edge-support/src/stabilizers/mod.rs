@@ -257,7 +257,7 @@ impl StabilizerSettings {
 pub struct StabilizerReport {
     /// Whether they are ribs, not struts and pillars.
     pub ribs: bool,
-    /// None, for the part stands on a raft, and ribs would stand on it.
+    /// None, for the part stands on a raft, and they are ribs.
     pub on_raft: bool,
     /// Painted places none gets to.
     pub unreachable: Vec<[f64; 3]>,
@@ -476,6 +476,20 @@ pub(crate) struct Pillar {
     pub(crate) way: Vec2,
     pub(crate) top: f64,
     pub(crate) column: bool,
+}
+
+impl Pillar {
+    /// Its outline at height `z` (`pillar_section`).
+    pub(crate) fn section(&self, z: f64, settings: &StabilizerSettings) -> ExPolygon {
+        let grown = settings.taper(z, self.top) + settings.foot(z);
+        match self.column {
+            true => Frame::new(self.at, self.way, settings).outline(grown),
+            false => {
+                let radius = settings.radius + grown;
+                ellipse(self.at, [1.0, 0.0], radius, radius)
+            }
+        }
+    }
 }
 
 /// A diagonal at 45 degrees from the middle of one pillar at height `from_z`
@@ -1083,16 +1097,7 @@ pub(crate) fn slice(
             let z = cut_at(layer);
             let mut standing: Vec<ExPolygon> = (plan.pillars.iter())
                 .filter(|pillar| z <= pillar.top + EPSILON)
-                .map(|pillar| {
-                    let grown = settings.taper(z, pillar.top) + settings.foot(z);
-                    match pillar.column {
-                        true => Frame::new(pillar.at, pillar.way, settings).outline(grown),
-                        false => {
-                            let radius = settings.radius + grown;
-                            ellipse(pillar.at, [1.0, 0.0], radius, radius)
-                        }
-                    }
-                })
+                .map(|pillar| pillar.section(z, settings))
                 .collect();
             for brace in &plan.braces {
                 let [low, high] = brace.heights();

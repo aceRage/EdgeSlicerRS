@@ -34,13 +34,6 @@ struct Silent {
     /// print at all.
     with: Option<(&'static str, Off)>,
     /// What only changes the print with this one on, and so is said with it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the list the guard test checks every setting against"
-        )
-    )]
     covers: &'static [&'static str],
 }
 
@@ -76,7 +69,7 @@ const SILENT: &[Silent] = &[
     // layer time (PrintConfig.cpp `handle_legacy`): a project or preset from
     // before may still ask for it.
     silent("min_layer_time_pause", Is("0")),
-    // Speed and motion.
+    // Flushing.
     // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
     // of settings.
     silent("extruder_rack_nozzle_diameter", Blank),
@@ -407,7 +400,9 @@ fn heading(key: &str) -> Option<&'static Silent> {
 /// Whether nothing follows `key` on the plate, so that the print's notes say
 /// so when it is set: what the settings pages mark.
 pub fn is_not_followed(key: &str) -> bool {
-    key == "post_process" || heading(key).is_some()
+    key == "post_process"
+        || heading(key).is_some()
+        || (SILENT.iter()).any(|silent| silent.covers.contains(&key))
 }
 
 /// Whether `value` set on an object, a part or a modifier for `key` is the
@@ -769,6 +764,13 @@ mod tests {
             "support_fast_purge_mode",
             "flush_multiplier_fast",
             "support_group",
+            // Of the areas painted with the Inset tool, which are said where
+            // they are painted (`load::unread_on_objects`).
+            "inset_depth",
+            "inset_depth_2",
+            "inset_depth_3",
+            "inset_depth_4",
+            "inset_edge_wall",
             // WipeTower2.cpp: with enable_pre_heating and
             // filament_pre_cooling_temperature.
             "tower_precool_max_time",

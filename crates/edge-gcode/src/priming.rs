@@ -74,11 +74,11 @@ impl Writer<'_> {
     /// Primes them all at the height of the first layer, `layer`, the
     /// first of them in use already.
     ///
-    /// Not as the reference with a nozzle to each filament: there the next
-    /// tool lays its lines at whatever temperature the start G-code left
-    /// it at, unless idle tools are not kept cooler or the change waits
-    /// (`tool_change_temperature_wait`), so it is pushed through a cold
-    /// nozzle. Here it is always waited for where its lines start.
+    /// With a nozzle to each filament the next tool is always waited for
+    /// where its lines start, whatever `tool_change_temperature_wait` says
+    /// (GCode.cpp `OozePrevention::post_toolchange`, which waits at the
+    /// change, since aceRage/EdgeSlicer#1759; before it the reference could
+    /// push filament through a nozzle still cold).
     pub(crate) fn prime_filaments(&mut self, layer: &Layer<'_>) -> Result<(), GcodeError> {
         let Some(priming) = self.settings.priming.clone() else {
             return Ok(());

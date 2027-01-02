@@ -170,6 +170,11 @@ pub(super) fn said_of(found: &Clearances) -> (String, String) {
                 named("%1% is too tall, and collisions will be caused.", name)
             }
             InTheWay::Setting(why) => tr(why),
+            InTheWay::Skirt(tall, fits) => tr(
+                "Printing by object, the head would hit the skirt or draft shield around the plate: it is %1% mm tall when the next object starts, and only %2% mm fit under the head. Set Skirt type to Per object, lower the skirt or turn off the draft shield, or print by layer.",
+            )
+            .replace("%1%", &format!("{tall:.2}"))
+            .replace("%2%", &format!("{fits:.2}")),
         })
         .collect();
     let mut refused = refused.join("\n");

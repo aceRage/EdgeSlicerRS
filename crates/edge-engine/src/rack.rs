@@ -146,8 +146,7 @@ pub(crate) fn counts(settings: &Settings) -> Vec<i32> {
 /// Refuses, on a printer whose rack hotends count as extruders
 /// (`Settings::hotends_as_extruders`: the H3C and P3C), for the plate's
 /// filaments by number: one of 2.85 mm where the rack has no nozzle for it
-/// (a TPU285 one; the reference looks only on a printer that comes with one,
-/// so a P3C prints it from a 1.75 mm nozzle there), and several filaments on
+/// (a TPU285 one), and several filaments on
 /// a nozzle they are not grouped for, whose hotends would be unknown.
 pub(crate) fn hotends_followed(settings: &Settings, used: &[usize]) -> Result<(), Failure> {
     if !settings.hotends_as_extruders()? {
@@ -390,23 +389,47 @@ pub fn has_thick_places(settings: &Settings) -> bool {
     })
 }
 
+/// Whether the printer can have a nozzle for 2.85 mm filament
+/// (`printer_has_tpu285_path`): the P3C's presets have settings for it,
+/// though its rack comes without one.
+fn takes_thick(settings: &Settings, mut kinds: impl Iterator<Item = VolumeType>) -> bool {
+    let listed = ["extruder_variant_list", "printer_extruder_variant"];
+    has_thick_places(settings)
+        || kinds.any(|kind| kind == VolumeType::TPU_285)
+        || (listed
+            .iter()
+            .filter_map(|key| settings.texts(key))
+            .flatten())
+        .any(|kinds| kinds.contains(VolumeType::TPU_285.name()))
+}
+
+/// Whether `filament` (from 0) fits a nozzle of `kind`, by its thickness
+/// (`nozzle_type_fits_filament`).
+fn fits(settings: &Settings, result: &GroupResult, kind: VolumeType, filament: usize) -> bool {
+    let diameter = (numbers(settings, "filament_diameter")
+        .get(filament)
+        .copied())
+    .unwrap_or(0.0);
+    diameter <= 0.0
+        || (diameter > 2.5) == (kind == VolumeType::TPU_285)
+        || !takes_thick(
+            settings,
+            result.nozzles.iter().map(|nozzle| nozzle.volume_type),
+        )
+}
+
 /// Refuses a filament that came to print on a nozzle it does not fit, on a
 /// printer with a nozzle for 2.85 mm filament: that takes no other, and no
-/// other takes that (ToolSlots.cpp `validate_tpu285_nozzles`, which looks
-/// only whether the rack has one that fits, so a filament of 1.75 mm set to
-/// the thick one's slot goes through there).
+/// other takes that (ToolSlots.cpp `check_rack_nozzle_diameters`,
+/// aceRage/EdgeSlicer#1754).
 pub(crate) fn check_thick(settings: &Settings, result: &GroupResult) -> Result<(), Failure> {
-    let thick_place = |nozzle: &NozzleInfo| nozzle.volume_type == VolumeType::TPU_285;
-    if !result.nozzles.iter().any(thick_place) && !has_thick_places(settings) {
-        return Ok(());
-    }
     let diameters = numbers(settings, "filament_diameter");
     for filament in &result.used {
         let diameter = diameters.get(*filament as usize).copied().unwrap_or(0.0);
         let Some(nozzle) = result.nozzle_for(i64::from(*filament)) else {
             continue;
         };
-        if diameter > 0.0 && (diameter > 2.5) != thick_place(nozzle) {
+        if !fits(settings, result, nozzle.volume_type, *filament as usize) {
             return Err(format!(
                 "The {} nozzle can not print filament {} ({} mm). (filament_rack_nozzle_slot); \
                  no G-code was written",
@@ -538,13 +561,37 @@ fn extruder_of(settings: &Settings, filament: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// The slot `filament` (from 0) is pinned to, from 1; 0 for none
-/// (`filament_rack_slot_pin`).
+/// Whether the printer has a nozzle rack (`printer_has_nozzle_rack`): one
+/// that does not say how many nozzles it holds has one where it lists them.
+fn has_rack(settings: &Settings) -> bool {
+    if settings.texts("extruder_max_nozzle_count").is_some() {
+        return counts(settings).iter().any(|holds| *holds > 1);
+    }
+    let extruders = numbers(settings, "nozzle_diameter").len();
+    (0..extruders).any(|extruder| !text_of(settings, extruder).0.trim().is_empty())
+}
+
+/// The rack size each filament is set to, 0 for none; nothing on a printer
+/// without a rack, which a size kept from another printer does nothing on
+/// (`filament_rack_size_in_effect`, aceRage/EdgeSlicer#1789).
+fn sizes_set(settings: &Settings) -> Vec<f64> {
+    let listed = (settings.texts("extruder_rack_nozzle_diameter"))
+        .is_some_and(|racks| racks.iter().any(|text| !text.trim().is_empty()));
+    match listed || has_rack(settings) {
+        true => numbers(settings, "filament_rack_nozzle_diameter"),
+        false => Vec::new(),
+    }
+}
+
+/// The slot `filament` (from 0) is pinned to, from 1; 0 for none, and on a
+/// printer without a rack (`filament_rack_slot_in_effect`).
 pub(crate) fn slot_pin(settings: &Settings, filament: usize) -> usize {
-    (settings.texts("filament_rack_nozzle_slot"))
-        .and_then(|pins| pins.get(filament))
-        .and_then(|pin| pin.trim().parse::<i64>().ok())
-        .map_or(0, |pin| pin.max(0) as usize)
+    (settings
+        .texts("filament_rack_nozzle_slot")
+        .filter(|_| has_rack(settings)))
+    .and_then(|pins| pins.get(filament))
+    .and_then(|pin| pin.trim().parse::<i64>().ok())
+    .map_or(0, |pin| pin.max(0) as usize)
 }
 
 /// Whether some filament is pinned to a slot (`has_filament_rack_slot_pins`).
@@ -566,24 +613,24 @@ pub(crate) fn size_pin(settings: &Settings, racks: &[Vec<RackNozzle>], filament:
     {
         return nozzle.diameter;
     }
-    numbers(settings, "filament_rack_nozzle_diameter")
+    sizes_set(settings)
         .get(filament)
         .copied()
         .filter(|pin| *pin > 0.0)
         .unwrap_or(0.0)
 }
 
-/// Whether some filament is pinned to a size or a slot at all.
-pub(crate) fn any_pins(settings: &Settings) -> bool {
-    has_slot_pins(settings)
-        || numbers(settings, "filament_rack_nozzle_diameter")
-            .iter()
-            .any(|pin| *pin > 0.0)
+/// Whether some filament is pinned to a size or a slot, on a printer without
+/// a rack too, where the pin is kept and does nothing.
+pub(crate) fn any_pins_kept(settings: &Settings) -> bool {
+    ["filament_rack_nozzle_slot", "filament_rack_nozzle_diameter"]
+        .iter()
+        .any(|key| numbers(settings, key).iter().any(|pin| *pin > 0.0))
 }
 
 /// Whether one of the filaments `used` (from 0) is pinned.
 pub(crate) fn any_pins_of(settings: &Settings, used: &[u32]) -> bool {
-    let sizes = numbers(settings, "filament_rack_nozzle_diameter");
+    let sizes = sizes_set(settings);
     (used.iter().map(|filament| *filament as usize)).any(|filament| {
         slot_pin(settings, filament) > 0 || sizes.get(filament).is_some_and(|pin| *pin > 0.0)
     })
@@ -865,7 +912,7 @@ pub(crate) fn pin_extruders(
         let owner = (0..nozzles.len()).find(|e| has_slot(settings, racks, *e, slot));
         return Some(owner.into_iter().collect());
     }
-    let size = numbers(settings, "filament_rack_nozzle_diameter")
+    let size = sizes_set(settings)
         .get(filament)
         .copied()
         .filter(|pin| *pin > 0.0)?;
@@ -1108,22 +1155,6 @@ pub(crate) fn pin_bars(
     Ok(bars)
 }
 
-/// A filament pinned to a rack size or slot on an automatic filament map,
-/// on a printer without a nozzle rack, is refused as before: there is no
-/// rack nozzle to pin it to.
-pub(crate) fn check_pins(settings: &Settings, manual: bool) -> Result<(), Failure> {
-    let rackless = racks(settings).iter().all(Vec::is_empty);
-    if !manual && rackless && any_pins(settings) {
-        return Err(
-            "a filament is pinned to a rack nozzle size or slot (filament_rack_nozzle_diameter, \
-             filament_rack_nozzle_slot), but no extruder of this printer has a nozzle rack; \
-             clear the pin; no G-code was written"
-                .into(),
-        );
-    }
-    Ok(())
-}
-
 /// The place in `nozzles` of `extruder`'s rack slot `slot` (from 1)
 /// (`rack_slot_nozzle_index`). The list is by physical slot
 /// ([`crate::grouping`] numbers it so), so it is that extruder's `slot`-th
@@ -1153,10 +1184,7 @@ fn size_on(
     let pin = if slot > 0 {
         rack.get(slot - 1).map_or(0.0, |nozzle| nozzle.diameter)
     } else {
-        numbers(settings, "filament_rack_nozzle_diameter")
-            .get(filament)
-            .copied()
-            .unwrap_or(0.0)
+        sizes_set(settings).get(filament).copied().unwrap_or(0.0)
     };
     if pin <= 0.0 {
         return own;
@@ -1186,10 +1214,10 @@ fn size_on(
 /// mixed sizes, a filament already on its size stays (but one pinned to a
 /// size, on the nozzle a lower size-pinned filament stayed on, waits for
 /// pass B: RULE.md step 3b), one not pinned to a size goes to the first
-/// nozzle of its size (of its current nozzle's kind where there is one),
-/// as the reference; one pinned to a size waits for pass B. Pass B, those
+/// nozzle of its size (one its thickness fits, and of its current nozzle's
+/// kind, where there is one), as the reference; one pinned to a size waits for pass B. Pass B, those
 /// in order: of the nozzles of its extruder of its size, the one with the
-/// least (other kind, in use, not its current one, number), "in use" being
+/// least (not fit for its thickness, other kind, in use, not its current one, number), "in use" being
 /// given to a used filament other than the ones of pass B not placed yet.
 /// So a free nozzle of the size first, the lowest slot; when every one is
 /// in use, the one it is on (3b) or else the lowest (shared).
@@ -1258,9 +1286,10 @@ pub(crate) fn pin(settings: &Settings, result: &mut GroupResult) -> usize {
             continue;
         }
         let candidates = of_size(result, f, now.extruder_id, want);
-        let target = (candidates.iter())
-            .find(|n| result.nozzles[**n].volume_type == now.volume_type)
-            .or(candidates.first());
+        let target = candidates.iter().min_by_key(|n| {
+            let kind = result.nozzles[**n].volume_type;
+            (!fits(settings, result, kind, f), kind != now.volume_type)
+        });
         if let Some(target) = target {
             result.map[f] = *target as i32;
             moved += 1;
@@ -1281,8 +1310,10 @@ pub(crate) fn pin(settings: &Settings, result: &mut GroupResult) -> usize {
         let target = of_size(result, f, now.extruder_id, want)
             .into_iter()
             .min_by_key(|n| {
+                let kind = result.nozzles[*n].volume_type;
                 (
-                    result.nozzles[*n].volume_type != now.volume_type,
+                    !fits(settings, result, kind, f),
+                    kind != now.volume_type,
                     in_use(*n),
                     *n as i32 != current,
                     *n,
@@ -1592,17 +1623,13 @@ mod tests {
         settings.insert("filament_rack_nozzle_slot", many(&["0", "0", "2"]));
         let said = validate(&settings, &[2]).unwrap_err().to_string();
         assert!(said.contains("Left slot 2, but that rack has 0"), "{said}");
-        // A pin on an automatic map is honoured where there is a rack
-        // (rule P); refused only on a printer with none.
-        check_pins(&settings, false).unwrap();
+        // Without a rack a pin does nothing.
+        assert!(any_pins_of(&settings, &[2]));
         settings.insert("extruder_max_nozzle_count", many(&["1", "1"]));
         settings.insert("extruder_rack_nozzle_override", many(&["", ""]));
-        let said = check_pins(&settings, false).unwrap_err().to_string();
-        assert!(
-            said.contains("no extruder of this printer has a nozzle rack"),
-            "{said}"
-        );
-        check_pins(&settings, true).unwrap();
+        settings.insert("filament_rack_nozzle_diameter", many(&["0.8"]));
+        assert!(!any_pins_of(&settings, &[0, 2]) && any_pins_kept(&settings));
+        validate(&settings, &[0, 2]).unwrap();
     }
 
     /// Rule P (work/cppfix/pin/RULE.md): which extruders can take a pin,

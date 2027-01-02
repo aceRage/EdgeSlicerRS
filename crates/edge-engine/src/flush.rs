@@ -248,22 +248,71 @@ pub fn out_of_place(matrix: &[f64], nozzles: usize) -> bool {
     (0..blocks).any(|block| (0..n).any(|i| matrix[block * n * n + i * n + i].abs() > 0.5))
 }
 
-/// A project's one matrix made the size of `count` filaments where it is
-/// for fewer, or is no square at all ([`resized`]): a project saved before
-/// filaments were added to it. A pair it says nothing of would be flushed
-/// with nothing, one colour running into the next.
+/// A project's matrix made the size of `count` filaments where it is for
+/// fewer, each nozzle's square of it, or is no square at all: a project
+/// saved before filaments were added to it. What it says is kept. A pair it
+/// says nothing of has the volume `by_colour` gives, and where that gives
+/// none what the vector has for the two (PrintConfig.cpp
+/// `complete_flush_volumes`, aceRage/EdgeSlicer#1743).
 pub fn filled_out(
     matrix: &[f64],
     vector: &[f64],
     nozzles: usize,
     count: usize,
+    by_colour: impl Fn(usize, usize) -> Option<f64>,
 ) -> Option<Vec<f64>> {
-    let short = match layout(matrix.len(), nozzles) {
-        Some((n, 1)) => n < count,
-        Some(_) => false,
-        None => true,
+    let (held, blocks) = layout(matrix.len(), nozzles).unwrap_or((0, 1));
+    if held >= count || count < 2 || matrix.is_empty() {
+        return None;
+    }
+    let own = |filament: usize, which: usize| {
+        let of_first = if vector.len() > 1 {
+            vector[which]
+        } else {
+            140.0
+        };
+        vector
+            .get(2 * filament + which)
+            .copied()
+            .unwrap_or(of_first)
     };
-    (short && count > 1 && !matrix.is_empty()).then(|| resized(matrix, vector, count).0)
+    let mut out = Vec::with_capacity(blocks * count * count);
+    for block in 0..blocks {
+        for from in 0..count {
+            for to in 0..count {
+                out.push(if from < held && to < held {
+                    matrix[(block * held + from) * held + to]
+                } else if from == to {
+                    0.0
+                } else {
+                    by_colour(from, to).unwrap_or_else(|| own(from, 0) + own(to, 1))
+                });
+            }
+        }
+    }
+    Some(out)
+}
+
+/// What a change between two of the project's filaments flushes by their
+/// colours, as "Re-calculate" has it; `None` for a filament whose colour
+/// the project does not name (FlushVolCalc.cpp `flush_volumes_by_colour`).
+pub fn by_colour(settings: &Settings) -> impl Fn(usize, usize) -> Option<f64> {
+    let colours = settings.texts("filament_colour").unwrap_or_default();
+    let known: Vec<bool> = (colours.iter())
+        .map(|colour| {
+            let digits = colour.trim().strip_prefix('#').unwrap_or_default();
+            matches!(digits.len(), 6 | 8) && digits.chars().all(|digit| digit.is_ascii_hexdigit())
+        })
+        .collect();
+    let support: Vec<bool> = (settings.texts("filament_is_support").unwrap_or_default())
+        .iter()
+        .map(|on| on.trim() == "1")
+        .collect();
+    let matrix = calculated(colours, &min_flush_volumes(settings), &support);
+    move |from, to| {
+        let both = known.get(from) == Some(&true) && known.get(to) == Some(&true);
+        both.then(|| matrix[from * known.len() + to])
+    }
 }
 
 /// The flushing volumes made the size of `count` filaments as the
@@ -443,24 +492,42 @@ mod tests {
 
     #[test]
     fn a_matrix_for_fewer_filaments_is_filled_out() {
+        let none = |_: usize, _: usize| None;
         let two = [0.0, 100.0, 200.0, 0.0];
         let vector = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
         // What it says is kept; the rest is what is flushed out of the one
         // and into the other.
         assert_eq!(
-            filled_out(&two, &vector, 1, 3).unwrap(),
+            filled_out(&two, &vector, 1, 3, none).unwrap(),
             [0.0, 100.0, 70.0, 200.0, 0.0, 90.0, 70.0, 90.0, 0.0]
         );
         // Not even a square: nothing of it can be told apart.
         assert_eq!(
-            filled_out(&two[..3], &[], 1, 2).unwrap(),
+            filled_out(&two[..3], &[], 1, 2, none).unwrap(),
             [0.0, 280.0, 280.0, 0.0]
         );
         // One for as many or more, one to each nozzle, and none.
-        assert_eq!(filled_out(&two, &vector, 1, 2), None);
-        assert_eq!(filled_out(&[0.0; 16], &vector, 1, 3), None);
-        assert_eq!(filled_out(&[0.0; 8], &vector, 2, 3), None);
-        assert_eq!(filled_out(&[], &vector, 1, 3), None);
+        assert_eq!(filled_out(&two, &vector, 1, 2, none), None);
+        assert_eq!(filled_out(&[0.0; 16], &vector, 1, 3, none), None);
+        // One for each nozzle is completed for each.
+        assert_eq!(
+            filled_out(&[two, two].concat(), &vector, 2, 3, none).unwrap(),
+            [[0.0, 100.0, 70.0, 200.0, 0.0, 90.0, 70.0, 90.0, 0.0]; 2].concat()
+        );
+        // By colour where the colours are known, here the first two and a
+        // third that is not one.
+        let project = Settings::from_json(
+            r##"{"filament_colour": ["#000000", "#FFFFFF", "none"], "nozzle_volume": "0"}"##,
+        )
+        .unwrap();
+        let of_colour = by_colour(&project);
+        let dark_to_light = calc_flush_vol("#000000", "#FFFFFF", 0, MAX_FLUSH);
+        assert_eq!(of_colour(0, 1), Some(f64::from(dark_to_light)));
+        assert_eq!(of_colour(0, 2), None);
+        let filled = filled_out(&[0.0], &vector, 1, 3, of_colour).unwrap();
+        assert_eq!(filled[1], f64::from(dark_to_light));
+        assert_eq!(filled[2], 70.0);
+        assert_eq!(filled_out(&[], &vector, 1, 3, none), None);
     }
 
     #[test]

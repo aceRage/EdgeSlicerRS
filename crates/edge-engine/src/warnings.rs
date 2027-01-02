@@ -134,6 +134,17 @@ pub enum Warning {
     },
     /// The plate has no prime tower for each object, for what it is set to.
     NoOwnTowers(&'static str),
+    /// Why tools are not primed in the infill, which the plate asks for
+    /// (PrimeIntoModel.cpp `prime_into_model_refusal_text`).
+    NotPrimed(&'static str),
+    /// Of `changes` changes of tool without a tower `missed` start without
+    /// enough priming, `excluded` of them for `exclude_object` (GCode.cpp
+    /// `prime_into_model_notice`).
+    ShortPrimes {
+        changes: usize,
+        missed: usize,
+        excluded: usize,
+    },
     /// The brims of the objects `names` end where `nozzles`, from 0, reach.
     BrimCut {
         names: Vec<String>,
@@ -461,7 +472,34 @@ impl Warning {
                 )
             }
             Self::OwnTower { name, why } => why.said_in(name, tr),
-            Self::NoOwnTowers(why) => tr(why),
+            Self::NoOwnTowers(why) | Self::NotPrimed(why) => tr(why),
+            Self::ShortPrimes {
+                changes,
+                missed,
+                excluded,
+            } => {
+                let [changes, missed, excluded] =
+                    [changes, missed, excluded].map(ToString::to_string);
+                match excluded.as_str() {
+                    "0" => fill(
+                        &tr(
+                            "%1% of %2% tool changes start without enough priming, because their \
+                             layers have too little infill or support for it. To prime every \
+                             change, turn on the prime tower.",
+                        ),
+                        &[&missed, &changes],
+                    ),
+                    _ => fill(
+                        &tr(
+                            "%1% of %2% tool changes start without enough priming, %3% of them \
+                             because \"Exclude objects\" is on: a tool then primes only in the \
+                             object that it prints next. Turn it off to prime more of them, or \
+                             turn on the prime tower to prime all.",
+                        ),
+                        &[&missed, &changes, &excluded],
+                    ),
+                }
+            }
             // GCode.cpp `warn_cut_to_reach`: at most three names.
             Self::BrimCut { names, nozzles } => {
                 let mut all = names[..names.len().min(3)].join(", ");

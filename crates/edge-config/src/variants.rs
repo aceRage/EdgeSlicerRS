@@ -651,7 +651,7 @@ pub fn for_extruders(settings: &mut Settings) -> Vec<String> {
 /// PrintConfig.cpp `per_nozzle_process_options`: `process_flow_variant_options`
 /// but the four read once for the whole print
 /// ([`PRINT_WIDE_PROCESS_KEYS`]).
-pub const PER_NOZZLE_PROCESS_KEYS: [&str; 54] = [
+pub const PER_NOZZLE_PROCESS_KEYS: [&str; 55] = [
     "outer_wall_speed",
     "inner_wall_speed",
     "sparse_infill_speed",
@@ -676,6 +676,7 @@ pub const PER_NOZZLE_PROCESS_KEYS: [&str; 54] = [
     "overhang_2_4_speed",
     "overhang_3_4_speed",
     "overhang_4_4_speed",
+    "overhang_totally_speed",
     "enable_overhang_speed",
     "enable_height_slowdown",
     "slowdown_start_height",

@@ -539,16 +539,39 @@ fn a_side_painted_for_stabilizers_has_a_strut_for_every_ring_of_its_height() {
 }
 
 #[test]
-fn stabilizers_are_refused_on_a_raft_and_that_is_said() {
+fn struts_stand_on_a_raft_and_ribs_are_refused_there_and_that_is_said() {
     let model = posts(1, 30.0);
-    let raft = r#""enable_support": "1", "raft_layers": "2""#;
-    let bare = laid(&model, 1, raft);
-    for (shape, ribs) in [("round", false), ("rib", true)] {
-        let more = format!(
-            r#"{raft}, "stabilizer_supports": "auto", "stabilizer_column_shape": "{shape}""#
+    for style in [
+        "",
+        r#", "support_type": "tree(auto)", "support_style": "tree_slim""#,
+    ] {
+        let raft = format!(r#""enable_support": "1", "raft_layers": "2"{style}"#);
+        let bare = laid(&model, 1, &raft);
+        let with = |shape: &str| {
+            let more = format!(
+                r#"{raft}, "stabilizer_supports": "auto", "stabilizer_column_shape": "{shape}""#
+            );
+            laid(&model, 1, &more)
+        };
+        let ribs = with("rib");
+        assert_eq!(ribs.said, [BesideNotice::RibsOnRaft]);
+        assert_eq!(ribs.filament(), bare.filament());
+        // The raft is laid under the pillars too.
+        let struts = with("round");
+        assert_eq!(struts.said, []);
+        let layers = |own: &Laid| {
+            own.layers
+                .iter()
+                .map(|(pushed, _)| *pushed)
+                .collect::<Vec<_>>()
+        };
+        let (on, off) = (layers(&struts), layers(&bare));
+        assert!(
+            on[0] > off[0] * 1.05 && on[1] > off[1] * 1.05,
+            "{style} {:?} {:?}",
+            &on[..4],
+            &off[..4]
         );
-        let on = laid(&model, 1, &more);
-        assert_eq!(on.said, [BesideNotice::StabilizersOnRaft { ribs }]);
-        assert_eq!(on.filament(), bare.filament());
+        assert!(on.iter().filter(|pushed| **pushed > 0.0).count() > 50);
     }
 }

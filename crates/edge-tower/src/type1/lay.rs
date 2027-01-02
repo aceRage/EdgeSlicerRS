@@ -294,6 +294,15 @@ impl Layer<'_> {
             return (self.settings.first_layer_speed * 60.0).min(max);
         }
         let e = self.max_e_speed.get(tool).copied().unwrap_or(f32::MAX);
+        // Without a flow limit only the tower's own speed is left; what the
+        // machine's axes can do is none to purge at (WipeTower.cpp,
+        // aceRage/EdgeSlicer#1800).
+        if e == f32::MAX {
+            return match self.settings.hotend_as_extruder {
+                true => max.min(self.settings.machine_max_speed),
+                false => max,
+            };
+        }
         if self.settings.hotend_as_extruder {
             return (60.0 * e / flow * self.settings.feedrate_factor(tool))
                 .min(self.settings.machine_max_speed);
@@ -1426,11 +1435,19 @@ impl Layer<'_> {
             } else {
                 own.ramming_speed.1
             };
-            let mut speed = 60.0 * max_e_ramming / nz_flow;
+            // A filament without a flow limit rams at the tower's speed.
+            let limited = max_e_ramming > 0.0;
+            let mut speed = match limited {
+                true => 60.0 * max_e_ramming / nz_flow,
+                false => self.settings.max_speed,
+            };
             if solid {
                 speed = speed.min(40.0 * 60.0);
             }
-            let mut bridge_speed = (60.0 * max_e_ramming / flow_for(0.2)).min(speed);
+            let mut bridge_speed = match limited {
+                true => (60.0 * max_e_ramming / flow_for(0.2)).min(speed),
+                false => speed,
+            };
             let (xl, xr) = (cleaning.left, cleaning.right);
             if solid {
                 dy = nc_width;
@@ -1674,7 +1691,9 @@ impl Layer<'_> {
         writer.append("; tower interface\n");
         if let Some((to, usual)) = self.interface_heat(planned.new) {
             self.set_heat(writer, planned.new, to, true, "tower interface temperature");
-            if own.cooldown {
+            // Only from a hotter one: heating up is waited for after the purge
+            // (aceRage/EdgeSlicer#1806).
+            if own.cooldown && to > usual {
                 let why = "tower interface cool down during tower";
                 self.set_heat(writer, planned.new, usual, false, why);
             }
@@ -2552,7 +2571,7 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         .filaments
         .iter()
         .map(|f| {
-            if f.max_volumetric_speed != 0.0 {
+            if f.max_volumetric_speed > 0.0 {
                 f.max_volumetric_speed / area0
             } else {
                 f32::MAX

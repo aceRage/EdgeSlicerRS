@@ -429,9 +429,14 @@ impl Model {
         if let Some(why) = sequential::smooth_timelapse(settings) {
             found.refused = vec![InTheWay::Setting(why)];
         } else if found.refused.is_empty()
-            && let Some(why) = sequential::shield_in_the_way(settings, copies.len())?
+            && let Some(why) = sequential::skirt_in_the_way(
+                settings,
+                &(judged.order.iter())
+                    .map(|&at| judged.infos[at].height)
+                    .collect::<Vec<_>>(),
+            )?
         {
-            found.refused.push(InTheWay::Setting(why));
+            found.refused.push(why);
         }
         for (at, one) in standing.iter().enumerate() {
             let info = &judged.infos[at];

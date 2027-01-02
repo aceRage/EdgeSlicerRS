@@ -134,7 +134,7 @@ fn names() -> BTreeMap<&'static str, String> {
         for name in names.values() {
             *seen.entry(name.clone()).or_default() += 1;
         }
-        // "(10%, 25%)" says nothing by itself either.
+        // "25%" says nothing by itself either.
         let vague = |name: &String| step < 2 && !name.starts_with(char::is_alphabetic);
         for (key, name) in (names.iter_mut()).filter(|(_, name)| seen[*name] > 1 || vague(name)) {
             let none = Default::default();

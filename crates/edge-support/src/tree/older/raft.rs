@@ -24,7 +24,7 @@ pub(crate) fn lay(
     nozzles: Option<&Nozzles>,
 ) -> Result<Vec<Vec<ExtrusionPath>>, SupportError> {
     let bodies = reaching.bodies.first().map_or(&[][..], Vec::as_slice);
-    let whole: Polys = [stands, &reaching.contacts, bodies].concat();
+    let whole: Polys = [stands, &reaching.contacts, bodies, &reaching.feet].concat();
     let whole = offset(
         &union(&whole)?,
         scaled(settings.first_layer_expansion.max(0.0)),

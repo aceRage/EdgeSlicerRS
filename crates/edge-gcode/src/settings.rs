@@ -170,6 +170,9 @@ pub struct PrintSettings {
     /// The speed of a wall with nothing under it at all, where the
     /// filament gives one of its own (`filament_overhang_totally_speed`).
     pub unsupported_speed: Option<f64>,
+    /// The speed of a wall with nothing under it that is no straight line
+    /// (`overhang_totally_speed`), where the process slows its overhangs.
+    pub curve_speed: Option<FloatOrPercent>,
     /// Outer walls kept out of the printer's resonance band
     /// (`resonance_avoidance`): a wall speed from `min_resonance_avoidance_speed`
     /// up to below `max_resonance_avoidance_speed` is moved to the nearer
@@ -947,6 +950,7 @@ impl Default for PrintSettings {
             enable_overhang_speed: true,
             overhang_speeds: [FloatOrPercent::Value(0.0); 4],
             unsupported_speed: None,
+            curve_speed: None,
             resonance_avoidance: None,
             fine_detail: None,
             slowdown_for_curled_perimeters: false,
@@ -1860,6 +1864,17 @@ impl PrintSettings {
             unsupported_speed: (overhangs.as_ref())
                 .map(|own| own.unsupported)
                 .filter(|speed| *speed >= 0.5),
+            // "with the filament's overhang override on, the process
+            // slowdown has to be on as well for the process's speed".
+            curve_speed: {
+                let slows = flag("enable_overhang_speed", defaults.enable_overhang_speed)?
+                    && overhangs.as_ref().is_none_or(|own| own.enabled);
+                Some(listed_share(
+                    "overhang_totally_speed",
+                    FloatOrPercent::Value(0.0),
+                )?)
+                .filter(|speed| slows && speed.resolve(1.0) > 0.0)
+            },
             fine_detail: Self::fine_detail_of(settings, None)?,
             resonance_avoidance: if flag("resonance_avoidance", false)? {
                 Some((
@@ -4413,6 +4428,17 @@ mod tests {
         assert_eq!(plain.bridge_speed, 50.0);
         assert_eq!(plain.overhang_speeds[0], FloatOrPercent::Percent(80.0));
         assert_eq!(plain.unsupported_speed, None);
+        assert_eq!(plain.curve_speed, None);
+        // The process's own for curves over air, where it slows overhangs,
+        // and the filament does too where it says so itself.
+        let curved =
+            |more: &str| read(&format!(r#", "overhang_totally_speed": "40%"{more}"#)).curve_speed;
+        assert_eq!(curved(""), Some(FloatOrPercent::Percent(40.0)));
+        assert_eq!(curved(r#", "enable_overhang_speed": "0""#), None);
+        let over = r#", "override_process_overhang_speed": ["1"]"#;
+        assert!(curved(over).is_some());
+        let off = format!(r#"{over}, "filament_enable_overhang_speed": ["0"]"#);
+        assert_eq!(curved(&off), None);
         // All of them at once, the ones left out at their defaults.
         let own = read(
             r#", "override_process_overhang_speed": ["1"], "filament_overhang_1_4_speed": ["60"],

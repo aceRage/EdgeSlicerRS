@@ -162,7 +162,7 @@ fn widget_list(mcp: &Arc<Mcp>, args: &Value, _: &Job) -> Result<Reply, Fail> {
         "target": if target == "main" { "all" } else { target },
         "query": args["query"],
         "menus": args["menus"] != false,
-        "max_nodes": index(args, "max_nodes").unwrap_or(400).clamp(1, 2000),
+        "max_nodes": index(args, "max_nodes").unwrap_or(600).clamp(1, 2000),
     });
     Ok(mcp.on_page("widgets", &asked, ACT)?.into())
 }
