@@ -486,9 +486,11 @@ impl Device for Klipper {
             // the U1's.
             Command::Extrude(mm) => self.script(&format!("M83\nG1 E{mm} F300")),
             Command::Filament { index, filament } => self.script(&filament.script(*index)),
-            Command::Update { .. } | Command::Spool(_) | Command::Bambu(_) => {
-                Err(tr(super::NOT_HERE))
-            }
+            Command::Update { .. }
+            | Command::Spool(_)
+            | Command::Clear
+            | Command::Material(_)
+            | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
         }
     }
 

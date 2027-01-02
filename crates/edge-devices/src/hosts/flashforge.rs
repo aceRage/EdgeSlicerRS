@@ -35,8 +35,8 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    Address, Connection, Failure, Form, Host, Http, Progress, Status, Timeouts, Toolhead, Upload,
-    base64, snapmaker::FileFilament,
+    Address, Connection, Failure, Form, Host, Http, Options, PICTURE_LIMIT, Progress, StartCheck,
+    Status, Stored, Timeouts, Toolhead, Upload, base64, from_base64, snapmaker::FileFilament,
 };
 use crate::{
     ultranet::nearby::Place,
@@ -53,6 +53,8 @@ const SEARCH_LISTEN: u16 = 18007;
 pub const SLOTS: usize = 4;
 /// The most an answer may be: `/detail` is a few kilobytes.
 const ANSWER_LIMIT: usize = 1 << 20;
+/// The list of files, where it has each one's details.
+const LIST_LIMIT: usize = 4 << 20;
 
 /// Said where there is no serial number or no check code.
 pub const NEEDS_BOTH: &str = "A Flashforge printer is reached with its serial number and its check code, which are on its screen. Older ones that have no check code (Adventurer 3 and 4, Guider) cannot be sent to from this app.";
@@ -260,6 +262,32 @@ impl Local {
         }
     }
 
+    /// One command. That it is answered "Success" says nothing of what the
+    /// printer did.
+    pub fn control(&self, cmd: &str, args: &Value) -> Result<(), String> {
+        let told = json!({ "payload": { "cmd": cmd, "args": args } });
+        self.ask("control", &told, ANSWER_LIMIT).map(|_| ())
+    }
+
+    /// The picture in a file on the printer.
+    pub fn picture(&self, name: &str) -> Result<Vec<u8>, String> {
+        // As base64, a third longer.
+        let limit = PICTURE_LIMIT / 3 * 4 + ANSWER_LIMIT;
+        let answer = self.ask("gcodeThumb", &json!({ "fileName": name }), limit)?;
+        let picture = (field(&answer, "imageData").and_then(Value::as_str)).unwrap_or_default();
+        let picture = from_base64(picture.trim())?;
+        if picture.is_empty() || picture.len() > PICTURE_LIMIT {
+            return Err("The printer's preview is not a picture.".into());
+        }
+        Ok(picture)
+    }
+
+    /// The files it lists (its latest ten; some models more, with what each
+    /// prints with).
+    fn files(&self) -> Result<Vec<(Stored, Vec<FileFilament>)>, String> {
+        (self.ask("gcodeList", &Value::Null, LIST_LIMIT)).map(|answer| files_in(&answer))
+    }
+
     /// Asks until the printer says it is at work on what it was just sent.
     fn started(&self, progress: &Progress) -> Result<(), Failure> {
         progress.set_stage(&tr("Starting the print"));
@@ -287,6 +315,62 @@ impl Local {
             std::thread::sleep(pause);
         }
     }
+}
+
+/// The files of an answer to `/gcodeList`, and what each prints with.
+pub fn files_in(answer: &Value) -> Vec<(Stored, Vec<FileFilament>)> {
+    let list = |key: &str| {
+        (field(answer, key).and_then(Value::as_array))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let details = list("gcodeListDetail");
+    let all = if details.is_empty() {
+        list("gcodeList")
+    } else {
+        details
+    };
+    (all.iter().take(500)).filter_map(listed).collect()
+}
+
+/// One file of the list: its name alone, or with its details.
+fn listed(one: &Value) -> Option<(Stored, Vec<FileFilament>)> {
+    let name = (one.as_str()).or_else(|| field(one, "gcodeFileName")?.as_str())?;
+    if name.is_empty() || name.len() > 400 || name.chars().any(char::is_control) {
+        return None;
+    }
+    let at = |key: &str| (field(one, key).and_then(number)).filter(|n| *n > 0.0);
+    let tools = (field(one, "gcodeToolDatas").and_then(Value::as_array))
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut file: Vec<FileFilament> = Vec::new();
+    for tool in tools.iter().take(SLOTS) {
+        let id = (field(tool, "toolId").and_then(number)).filter(|id| *id >= 0.0);
+        let Some(index) = id.map(|id| id as usize).filter(|index| *index < SLOTS) else {
+            continue;
+        };
+        if file.iter().all(|one| one.index != index) {
+            file.push(FileFilament {
+                index,
+                number: index + 1,
+                color: colour(&text(tool, "materialColor")),
+                filament_type: text(tool, "materialName"),
+                used: true,
+                ..FileFilament::default()
+            });
+        }
+    }
+    let types: Vec<&str> = file.iter().map(|one| one.filament_type.as_str()).collect();
+    let stored = Stored {
+        name: name.to_owned(),
+        printable: true,
+        print_time: at("printingTime").map(|time| time as u32),
+        filament_g: at("totalFilamentWeight"),
+        filament_type: types.join(";"),
+        thumbnail: Some(name.to_owned()),
+        ..Stored::default()
+    };
+    Some((stored, file))
 }
 
 // ---- the slots ----
@@ -352,7 +436,7 @@ fn fits(filament: &FileFilament, slot: &Toolhead) -> bool {
 
 /// How far two colours are apart (`color_distance_sq`); one that is not
 /// given is white, as the reference takes it.
-fn apart(one: &str, other: &str) -> i64 {
+pub fn apart(one: &str, other: &str) -> i64 {
     let parts = |text: &str| -> [i64; 3] {
         let text = colour(text);
         let at = |i: usize| {
@@ -595,6 +679,76 @@ impl Flashforge {
     }
 }
 
+impl Flashforge {
+    /// How a file on the printer would be started: the slot of each tool,
+    /// and the lines that say so. A printer that tells what the file prints
+    /// with gets each filament's own slot; of any other file each tool
+    /// prints from the slot of its number.
+    fn plan(
+        &self,
+        name: &str,
+        options: &Options,
+        detail: &Value,
+    ) -> Result<(Vec<Matched>, String), String> {
+        let chosen = [
+            (options.leveling, "Leveling before print"),
+            (options.timelapse, "Time-lapse"),
+            (options.flow_calibrate, "Flow dynamic control"),
+            (options.first_layer_inspection, "First layer inspection"),
+        ];
+        let chosen = (chosen.iter().filter(|(on, _)| *on)).map(|(_, label)| tr(label));
+        let mut lines: Vec<String> = chosen.collect();
+        let slots = slots(detail).filter(|_| name.to_lowercase().ends_with(".3mf"));
+        let Some(slots) = slots else {
+            return Ok((Vec::new(), lines.join("\n")));
+        };
+        let listed = self.local.files()?;
+        let listed = listed.into_iter().find(|(file, _)| file.name == name);
+        let (_, file) = listed.ok_or_else(|| tr(NO_FILE))?;
+        let told = if file.is_empty() {
+            lines.push(tr(
+                "The printer does not say which filaments this file prints with: each tool prints from the slot of its number.",
+            ));
+            (slots.iter().filter(|slot| slot.loaded))
+                .map(|slot| Matched {
+                    tool: slot.index,
+                    slot: slot.index,
+                    material: slot.filament_type.clone(),
+                    tool_color: slot.color.clone(),
+                    slot_color: slot.color.clone(),
+                })
+                .collect()
+        } else {
+            let most = file.iter().map(|one| one.index + 1).max().unwrap_or(0);
+            let all: Vec<FileFilament> = (0..most)
+                .map(|index| {
+                    let used = file.iter().find(|one| one.index == index).cloned();
+                    used.unwrap_or(FileFilament {
+                        index,
+                        number: index + 1,
+                        ..FileFilament::default()
+                    })
+                })
+                .collect();
+            let mapping = first_offer(&all, &slots, false);
+            if let Some(problem) = mapping_problem(&all, &mapping, Some(&slots)) {
+                return Err(problem);
+            }
+            lines.extend(mapping_warnings(&all, &mapping));
+            matched(&all, &mapping, &slots)
+        };
+        for one in &told {
+            lines.push(format!(
+                "T{} → {}: {}",
+                one.tool + 1,
+                one.slot + 1,
+                one.material
+            ));
+        }
+        Ok((told, lines.join("\n")))
+    }
+}
+
 impl Host for Flashforge {
     fn test(&self) -> Result<(), String> {
         self.local.detail().map(|_| ())
@@ -681,6 +835,68 @@ impl Host for Flashforge {
             local.started(progress)?;
         }
         Ok(())
+    }
+
+    fn files(&self) -> Option<Result<Vec<Stored>, String>> {
+        let files = self.local.files();
+        Some(files.map(|all| all.into_iter().map(|(file, _)| file).collect()))
+    }
+
+    fn thumbnail(&self, path: &str) -> Option<Result<Vec<u8>, String>> {
+        Some(self.local.picture(path))
+    }
+
+    fn start_check(&self, name: &str, options: &Options) -> Result<StartCheck, String> {
+        let detail = self.local.detail()?;
+        let state = state_of(&text(&detail, "status"));
+        let busy = !matches!(state, "idle" | "finished" | "cancelled" | "error");
+        Ok(StartCheck {
+            busy,
+            state: match state {
+                "preparing" => "printing",
+                other => other,
+            }
+            .into(),
+            current: text(&detail, "printFileName"),
+            // What it would do is said of a printer that is free.
+            advice: if busy {
+                String::new()
+            } else {
+                self.plan(name, options, &detail)?.1
+            },
+        })
+    }
+
+    fn print_confirmed(&self, name: &str, options: &Options, shown: &str) -> Result<(), String> {
+        let check = self.start_check(name, options)?;
+        if check.busy {
+            return Err(tr(BUSY));
+        }
+        let (told, advice) = self.plan(name, options, &self.local.detail()?)?;
+        if advice != shown {
+            return Err(tr(
+                "What the slots hold changed since it was shown. Look at it again.",
+            ));
+        }
+        self.local.ask(
+            "printGcode",
+            &json!({
+                "fileName": name,
+                "levelingBeforePrint": options.leveling,
+                "flowCalibration": options.flow_calibrate,
+                "firstLayerInspection": options.first_layer_inspection,
+                "timeLapseVideo": options.timelapse,
+                "useMatlStation": !told.is_empty(),
+                "gcodeToolCnt": told.len(),
+                "materialMappings": matched_json(&told),
+            }),
+            ANSWER_LIMIT,
+        )?;
+        match self.local.started(&Progress::default()) {
+            Ok(()) => Ok(()),
+            Err(Failure::Error(why)) => Err(why),
+            Err(Failure::Cancelled) => Err(tr(NOT_STARTED)),
+        }
     }
 
     fn toolheads(&self) -> Option<Result<Vec<Toolhead>, String>> {

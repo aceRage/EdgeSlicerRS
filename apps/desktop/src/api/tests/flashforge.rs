@@ -280,3 +280,63 @@ fn a_file_alone_is_put_on_a_creator_5_and_a_busy_one_takes_none() {
     // A test's own session searches no network.
     assert!(shop.call("print_host_search", json!({})).is_err());
 }
+
+#[test]
+fn a_creator_5_has_its_page_among_the_others() {
+    let shop = Shop::new();
+    shop.connected();
+    let host = shop.ask("print_host", json!({}));
+    assert_eq!(host["native"], true);
+    assert_eq!(host["storage"], true);
+    assert_eq!(
+        (&host["page"], &host["storage_delete"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(shop.ask("device_info", json!({}))["family"], "flashforge");
+    assert_eq!(shop.ask("device_online", json!({}))["online"], true);
+    let now = shop.ask("device_read", json!({}));
+    assert_eq!(now["caps"]["slots"], "ifs");
+    assert_eq!(now["reading"]["state"], "idle");
+    // Asked first, then sent, then looked at.
+    let heat = json!({ "action": "temperature", "heater": "nozzle1", "target": 215 });
+    let asked = shop.ask("device_command", heat.clone());
+    assert!(
+        asked["confirm"]["lines"][0]
+            .as_str()
+            .unwrap()
+            .contains("T2")
+    );
+    assert!(shop.state.lock().unwrap().told.is_empty());
+    let mut sure = heat;
+    sure["confirmed"] = json!(true);
+    assert_eq!(shop.ask("device_command", sure)["sent"], "temperature");
+    assert_eq!(
+        shop.ask("device_read", json!({}))["reading"]["heaters"][1]["target"],
+        215.0
+    );
+    // A slot, by the dialog of its own.
+    let slot = shop.ask("device_slot", json!({ "unit": 0, "slot": 1 }));
+    assert_eq!(
+        (&slot["own"], &slot["color"]),
+        (&json!(true), &json!("#2E54DD"))
+    );
+    let holds = json!({ "action": "holds", "unit": 0, "slot": 1, "filament": "ABS", "color": "#1B1B1B", "confirmed": true });
+    shop.ask("device_command", holds);
+    let now = shop.ask("device_read", json!({}));
+    assert_eq!(now["reading"]["slots"][0]["slots"][1]["type"], "ABS");
+    // Its files, and one printed again.
+    let files = shop.ask("printer_files", json!({}));
+    assert_eq!(files["files"][0]["name"], "Gear.gcode.3mf");
+    let file = json!({ "name": "Gear.gcode.3mf", "options": { "leveling": true } });
+    assert!(shop.call("printer_file_print", file.clone()).is_err());
+    let check = shop.ask("printer_file_check", file.clone());
+    assert!(check["advice"].as_str().unwrap().contains("T2 → 2: ABS"));
+    assert_eq!(shop.ask("printer_file_print", file)["started"], true);
+    assert_eq!(
+        shop.ask("device_read", json!({}))["reading"]["state"],
+        "preparing"
+    );
+    for said in shop.answers.lock().unwrap().iter() {
+        assert!(!said.contains(CODE), "{said}");
+    }
+}

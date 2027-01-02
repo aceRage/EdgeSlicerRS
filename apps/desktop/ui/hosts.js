@@ -939,7 +939,7 @@ function showPrinterPage() {
   const cloud = !bambu && accountPrinter();
   const url = !bambu && !cloud && info && info.printer ? info.device_url : null;
   const native = bambu || Boolean(cloud) || Boolean(url && info.native);
-  const has = { status: native, storage: Boolean(url) || Boolean(cloud) || bambu, hms: bambu, page: Boolean(url) };
+  const has = { status: native, storage: Boolean(url) || Boolean(cloud) || bambu, hms: bambu, page: Boolean(url) && info.page !== false };
   const shown = bambu || Boolean(cloud) || Boolean(url);
   hostsState.native = native;
   $('device-bar').hidden = !shown;
@@ -957,7 +957,7 @@ function showPrinterPage() {
   const several = drawDevicePick() || listed;
   $('device-address').textContent = several ? '' : cloud ? cloud.name : url || '';
   $('device-address').title = url ? (info.from === 'kept' ? info.target : 'As the printer preset gives it') : '';
-  $('device-reload').hidden = !url;
+  $('device-reload').hidden = !has.page;
   $('device-connect').hidden = !url || listed;
   $('device-status').hidden = !native;
   if (!native) $('device-again').hidden = true;
@@ -1254,6 +1254,7 @@ function renderStorageDetails() {
   line(t('Sliced with'), file.slicer);
   if (!file.printable) lines.push(t('This file type cannot be started from here.'));
   $('storage-print').hidden = Boolean(file.bambu);
+  $('storage-delete').hidden = !file.bambu && !storageDeletes();
   $('storage-detail-text').textContent = lines.join('\n');
   const picture = file.thumbnail ? storagePictures.get(file.thumbnail) : null;
   // No picture to come (a printer whose list has none): no empty square.
@@ -1264,6 +1265,9 @@ function renderStorageDetails() {
   $('storage-print').disabled = storageBusy || !file.printable;
   $('storage-delete').disabled = storageBusy;
 }
+
+// A Flashforge printer has no command that deletes a file.
+const storageDeletes = () => !(hostsState.info && hostsState.info.storage_delete === false);
 
 const storageCall = () => ({ project: storageOn.project, device: storageOn.device });
 
@@ -1339,7 +1343,7 @@ document.addEventListener('keydown', (event) => {
 // PrinterStoragePanel.cpp `on_delete`: the selected file.
 async function storageDelete() {
   const file = storageFiles.find((one) => one.name === storageSelected);
-  if (storageBusy || !file) return;
+  if (storageBusy || !file || (!file.bambu && !storageDeletes())) return;
   if (file.bambu) {
     await bambuStorageDelete(file);
     return;
@@ -1393,6 +1397,10 @@ async function bambuStorageDelete(file) {
 // The Centauri Carbon's choices of the last send, for a start from Storage
 // (the reference's `start_options`); other printers ignore them.
 function storageStartOptions() {
+  if (hostsState.info && hostsState.info.offers.flashforge) {
+    const [leveling, timelapse, flow, inspect] = FLASHFORGE_TICKS.map(([, key, first]) => (remembered.get(key) ?? first) === '1');
+    return { leveling, timelapse, flow_calibrate: flow, first_layer_inspection: inspect };
+  }
   return {
     timelapse: remembered.get('elegoolink_timelapse') === '1',
     leveling: remembered.get('elegoolink_heated_bed_leveling') === '1',

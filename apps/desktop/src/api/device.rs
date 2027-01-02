@@ -242,6 +242,7 @@ impl Session {
             "octoprint" => "octo_klipper",
             "elegoolink" => "elegoo",
             "prusalink" | "prusaconnect" => "prusalink",
+            "flashforge" => "flashforge",
             _ => {
                 return Ok(
                     json!({ "native": false, "family": connection.host_type, "printer": chosen.name }),
@@ -258,8 +259,13 @@ impl Session {
     /// a Centauri Carbon has.
     fn device_online(&self, args: &Value) -> Result<Value, String> {
         let chosen = self.target(args)?.1;
+        let mut print_host = hosts::kept::split_login(&chosen.connection.print_host).0;
+        // Its interface is on a port of its own, and it has no page.
+        if chosen.connection.host_type == "flashforge" {
+            print_host = hosts::flashforge::address(&print_host).map_or(print_host, |at| at.base);
+        }
         let connection = Connection {
-            print_host: hosts::kept::split_login(&chosen.connection.print_host).0,
+            print_host,
             apikey: None,
             ..chosen.connection
         };

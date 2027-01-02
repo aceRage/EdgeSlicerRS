@@ -68,7 +68,7 @@ fn a_printers_key_is_in_the_secrets_file_alone() {
     let above = tempfile::tempdir().unwrap();
     let folder = &above.path().join("made").join("edge-hub");
     let address = "http://me:word@127.0.0.1:1";
-    let id = put(folder, "Shed", address, "octoprint", "", Some("s3cret")).unwrap();
+    let id = put(folder, "Shed", address, "octoprint", "", Some("s3cret"), "").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -101,6 +101,7 @@ fn a_printer_added_while_it_runs_is_shown_to_the_phones() {
         "octoprint",
         "",
         Some("k3y"),
+        "",
     )
     .unwrap();
     let mut rows = Value::Null;

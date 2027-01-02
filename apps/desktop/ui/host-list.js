@@ -14,7 +14,7 @@
 
 const hostList = {
   // The families shown with it, by `print_host`'s route.
-  routes: ['elegoolink'],
+  routes: ['elegoolink', 'flashforge'],
   every: 300000,
   // Whether each answered, by its id and address: { at, online }.
   heard: new Map(),
