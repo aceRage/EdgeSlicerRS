@@ -54,3 +54,35 @@ fn a_class_is_laid_out_in_one_style_sheet() {
     sheets.retain(|_, files| files.len() > 1);
     assert!(sheets.is_empty(), "laid out twice: {sheets:?}");
 }
+
+/// The 3D views' scripts the page loads (`i18n.js`, `SCRIPTS`) are those it
+/// is served, and every program they draw with is among the shaders.
+#[test]
+fn the_3d_views_have_their_scripts_and_their_shaders() {
+    let (_, loader) = super::WORDS[0];
+    let mut loaded: Vec<&str> = loader
+        .split('\'')
+        .filter_map(|text| text.strip_prefix("gl/"))
+        .filter(|name| name.ends_with(".js"))
+        .collect();
+    let mut served: Vec<&str> = (super::GL.iter().map(|(name, _)| *name))
+        .filter(|name| name.ends_with(".js"))
+        .collect();
+    loaded.sort_unstable();
+    served.sort_unstable();
+    assert_eq!(loaded, served);
+
+    let text = |file: &str| super::GL.iter().find(|(name, _)| *name == file).unwrap().1;
+    let shaders = text("shaders.js");
+    for (file, script) in super::GL {
+        for call in script.split(".use(").skip(1) {
+            let call = call.split(')').next().unwrap();
+            for name in call.split('\'').skip(1).step_by(2) {
+                assert!(
+                    shaders.contains(&format!("\n  S.{name} = ")),
+                    "{file}: {name}"
+                );
+            }
+        }
+    }
+}

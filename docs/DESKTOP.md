@@ -111,7 +111,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   speed, temperature or pressure advance, and by the speed and flow it
   really gets to between speeding up and slowing down, with the legend
   to hide and show features, travels, wipes, retractions, seams and
-  filament changes and to say what time and filament each takes, and to
+  filament changes and to say what time and filament each takes, drawn
+  finely once the view stands still, without the rings that lines two or
+  three pixels wide make of a curved surface; and to
   mark what hangs over, held up by supports or not; the
   layers under the one looked at darkened, if asked for; a slider with two thumbs for the layers shown and one along
   the bottom for how far the print has got, with the nozzle and where

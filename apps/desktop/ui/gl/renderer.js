@@ -405,6 +405,44 @@
       return texture;
     }
 
+    // A plain picture of the view's size, to copy what is drawn into.
+    pictureOf(width, height) {
+      const gl = this.gl;
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB8, width, height);
+      for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, name, value);
+      return texture;
+    }
+
+    // A picture of the view's size over all of what is bound, `times` as
+    // bright, `part` of it `under` instead (still.js). `add`: added to
+    // what is there.
+    overlay(picture, under, times, part, add) {
+      const gl = this.gl;
+      const u = this.use('average');
+      [picture, under || picture].forEach((texture, unit) => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+      });
+      gl.uniform1i(u.u_picture, 0);
+      gl.uniform1i(u.u_under, 1);
+      gl.uniform1f(u.u_times, times);
+      gl.uniform1f(u.u_part, part);
+      gl.viewport(0, 0, this.size[0], this.size[1]);
+      gl.disable(gl.DEPTH_TEST);
+      this.blend(add, false);
+      if (add) gl.blendFunc(gl.ONE, gl.ONE);
+      gl.bindVertexArray(this.screen);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (add) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      this.blend(false);
+      gl.enable(gl.DEPTH_TEST);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+
     // The frame begun with `read` put on the view, darkened in its creases
     // (GLCanvas3D.cpp `_render_ssao_pass`); what follows is drawn over it.
     creases(frame) {

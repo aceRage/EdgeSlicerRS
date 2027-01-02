@@ -58,6 +58,7 @@
       }
       this.canvas = host.canvas;
       this.scene = new GL.Scene(this.renderer);
+      this.still = new GL.Still(this.renderer, (frame) => this.paint(frame), () => this.fine());
       this.camera = new GL.Camera();
       this.marker = this.renderer.meshFromPoints(T.arrow());
       this.model = null;
@@ -1453,11 +1454,38 @@
         cancelAnimationFrame(this.pending);
         this.pending = 0;
       }
+      this.still.drop();
       const r = this.renderer;
       const model = this.model;
       r.resize();
       if (!model || !model.project || offPlater(model) || r.css[0] < 2 || r.css[1] < 2) return;
       const frame = this.matrices();
+      this.paint(frame);
+      this.navigator.update(this.camera);
+      this.showLabels(frame);
+      this.masses.show(frame);
+      this.mine().camera = this.camera.save();
+      this.drawn = (this.drawn || 0) + 1;
+      if (this.fine()) this.still.later(frame);
+    },
+
+    // Whether the view is drawn finely once it stands still: a print.
+    fine() {
+      return Boolean(this.active && this.model && this.model.project && this.model.tab === 'preview' && this.path() && this.range());
+    },
+
+    // The view drawn at once as it looks when it has stood still for a
+    // while, for a picture of the page. Answers how many pictures it is the
+    // average of, 0 when it is as it looks while it moves.
+    drawFine() {
+      this.draw();
+      return this.fine() && this.renderer.css[0] >= 2 ? this.still.now(this.matrices()) : 0;
+    },
+
+    // What is in the view, on the graphics card, from a camera's matrices.
+    paint(frame) {
+      const r = this.renderer;
+      const model = this.model;
       const mine = this.mine();
       const plate = this.plateId();
       // From under the bed, the bed is seen through (3DBed.cpp, `bottom`).
@@ -1521,11 +1549,6 @@
         }
       }
       r.creases(frame);
-      this.navigator.update(this.camera);
-      this.showLabels(frame);
-      this.masses.show(frame);
-      mine.camera = this.camera.save();
-      this.drawn = (this.drawn || 0) + 1;
     },
 
     // A sliced file's pictures of each plate in `plates` (Plater.cpp

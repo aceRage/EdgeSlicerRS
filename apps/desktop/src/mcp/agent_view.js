@@ -641,7 +641,8 @@
       if (!drawn()) throw refuse('not_shown', 'The 3D view is not on screen');
       subject = stage3d.canvas;
     } else if (ref) subject = agent.nodeOf(ref);
-    if (drawn()) stage3d.draw();
+    // A print as it looks when the view has stood still, not as it moves.
+    const averaged = drawn() ? stage3d.drawFine() : null;
 
     const [wide, high] = [window.innerWidth, window.innerHeight];
     const root = document.documentElement;
@@ -756,6 +757,6 @@
     draw.drawImage(image, left, top, width, height, 0, 0, canvas.width, canvas.height);
     let png;
     try { png = canvas.toDataURL('image/png'); } catch { throw refuse('no_picture', 'The web view does not hand out a picture of the page'); }
-    return { width: Math.round(width), height: Math.round(height), image_width: canvas.width, image_height: canvas.height, source: 'page', png: png.slice(png.indexOf(',') + 1) };
+    return { width: Math.round(width), height: Math.round(height), image_width: canvas.width, image_height: canvas.height, source: 'page', ...(averaged === null || state.tab !== 'preview' ? {} : { view_averaged_of: averaged }), png: png.slice(png.indexOf(',') + 1) };
   }
 })();

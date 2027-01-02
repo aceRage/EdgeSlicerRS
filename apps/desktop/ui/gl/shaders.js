@@ -435,8 +435,13 @@ vec3 ranged(float value) {
   // What each move's colour is, the reference works out on the processor
   // and uploads again when the view changes; here the shader works it
   // out, so changing the view or hiding a feature uploads nothing.
-  S.segments = {
-    vertex: `${head}
+  //
+  // Where the colour changes along a move (`changing`: the actual speed and
+  // flow) more is handed from the vertices to the pixels, which is most of
+  // what a print of millions of moves costs; so those views have a program
+  // of their own.
+  const segments = (changing) => ({
+    vertex: `${head}${changing ? '#define CHANGING\n' : ''}
 #define POINTY_CAPS
 #define FIX_TWISTING
 layout(location = 0) in float a_corner;
@@ -472,19 +477,28 @@ uniform float u_dim;
 // filaments that is hidden.
 uniform int u_features;
 uniform int u_hidden_filaments;
+// Half the height of the view in pixels; and how far a line too thin to show
+// its shape is lit evenly, 1 for all the way.
+uniform float u_pixels;
+uniform float u_even;
 uniform bool u_travels;
 uniform bool u_wipes;
 uniform vec3 u_travel_color;
 uniform vec3 u_wipe_color;
-// The colour, and the light that falls on it. Where the colour changes along
-// the move (w is 1), what it goes by: how far along, the speeds, the parts,
-// and what a speed is times to be the value.
-flat out vec4 v_base;
-out float v_light;
+// The colour, and the light that falls on it: taken where a pixel is covered,
+// as a side of a line is often narrower than one, and its light would be read
+// from beyond its edge.
+flat out vec3 v_base;
+centroid out float v_light;
+#ifdef CHANGING
+// What the colour goes by: whether it changes, how far along, the speeds, the
+// parts, and what a speed is times to be the value.
+flat out float v_changes;
 out float v_along;
 flat out vec3 v_speeds;
 flat out vec2 v_parts;
 flat out vec2 v_scale;
+#endif
 ${ranged}
 const vec3 light_top_dir = vec3(-0.4574957, 0.4574957, 0.7624929);
 const float light_top_diffuse = 0.6 * 0.8;
@@ -607,6 +621,31 @@ void main() {
   if (kind == 3) eye_position.z += 0.05;
   vec3 eye_normal = (u_view * vec4(normalize(pos - endpoint_pos), 0.0)).xyz;
 
+  float light = direct_lighting(eye_position, eye_normal);
+  // A line less than four pixels wide shows its light side in one pixel and
+  // its dark one in the next, as it happens, which makes rings and blotches
+  // of a curved surface. There the light differs less across each side, from
+  // four pixels down to two (the C++ slicer does the like in its showcase
+  // look: libvgcode Shaders.hpp, smooth_normal): the edge in the middle and
+  // those beside it each get nearer to the light between them.
+  if (u_even > 0.0 && vertex_id != 2 && vertex_id != 7) {
+    vec3 eye_right = (u_view * vec4(line_right_dir * view_right_sign, 0.0)).xyz;
+    vec3 eye_up = (u_view * vec4(line_up_dir * view_top_sign, 0.0)).xyz;
+    vec3 middle = is_vertical_view ? eye_up : eye_right;
+    vec3 beside = is_vertical_view ? eye_right : eye_up;
+    vec2 halves = is_vertical_view ? vec2(half_height, half_width) : vec2(half_width, half_height);
+    // How wide the wider side is on the screen, across the line as it is seen.
+    bool perspective = u_projection[2][3] < 0.0;
+    vec3 over = cross((u_view * vec4(line_dir, 0.0)).xyz, perspective ? normalize(eye_position) : vec3(0.0, 0.0, -1.0));
+    float wide = dot(halves, abs(vec2(dot(middle, over), dot(beside, over)))) / max(length(over), 1e-4);
+    wide *= u_pixels * u_projection[1][1] / (perspective ? max(-eye_position.z, 1e-3) : 1.0);
+    float even = clamp(2.0 - wide, 0.0, 1.0) * u_even;
+    if (even > 0.0) {
+      float other = vertex_id == 0 || vertex_id == 5 ? 0.5 * (direct_lighting(eye_position, beside) + direct_lighting(eye_position, -beside)) : direct_lighting(eye_position, middle);
+      light = mix(light, 0.5 * (light + other), even);
+    }
+  }
+
   // What colour the move is (ViewerImpl.cpp get_vertex_color).
   vec3 rgb;
   float changes = 0.0;
@@ -647,26 +686,33 @@ void main() {
   int layer = int(a_layer + 0.5);
   float dim = u_dim < 0.0 || layer == u_lit_layers.x || layer == u_lit_layers.y ? 1.0 : u_dim;
   if (dim < 1.0) rgb = floor(rgb * dim);
-  v_base = vec4(rgb / 255.0, changes);
-  v_light = ambient + emission + direct_lighting(eye_position, eye_normal);
+  v_base = rgb / 255.0;
+  v_light = ambient + emission + light;
+#ifdef CHANGING
+  v_changes = changes;
   v_along = vertex_id < 4 ? 0.0 : 1.0;
   v_speeds = a_speeds * 0.1;
   v_parts = a_parts;
   v_scale = vec2(u_view_type == 13 ? section : 1.0, dim);
+#endif
   gl_Position = u_projection * vec4(eye_position, 1.0);
 }`,
-    fragment: `${head}
-flat in vec4 v_base;
-in float v_light;
+    fragment: `${head}${changing ? '#define CHANGING\n' : ''}
+flat in vec3 v_base;
+centroid in float v_light;
+out vec4 out_color;
+#ifdef CHANGING
+flat in float v_changes;
 in float v_along;
 flat in vec3 v_speeds;
 flat in vec2 v_parts;
 flat in vec2 v_scale;
-out vec4 out_color;
 ${ranged}
+#endif
 void main() {
-  vec3 base = v_base.rgb;
-  if (v_base.a > 0.5) {
+  vec3 base = v_base;
+#ifdef CHANGING
+  if (v_changes > 0.5) {
     // The square of the speed goes evenly along the way.
     vec3 squares = v_speeds * v_speeds;
     float along = clamp(v_along, 0.0, 1.0);
@@ -675,9 +721,12 @@ void main() {
     else if (along > v_parts.y) square = mix(squares.y, squares.z, (along - v_parts.y) / max(1.0 - v_parts.y, 1e-5));
     base = ranged(sqrt(max(square, 0.0)) * v_scale.x) / 255.0 * v_scale.y;
   }
+#endif
   out_color = vec4(clamp(base * v_light, 0.0, 1.0), 1.0);
 }`,
-  };
+  });
+  S.segments = segments(false);
+  S.changing = segments(true);
 
   // The marks of a print (retractions, seams, tool changes): libvgcode's
   // options shader (src/libvgcode/src/Shaders.hpp), a two-ended cone for
@@ -786,6 +835,25 @@ void main() {
   vec3 compositeColor = vec3(fillGray) * fillCoverage + u_outline_color * line;
   // The colour comes multiplied by its alpha already.
   out_color = vec4(compositeColor, compositeAlpha);
+}`,
+  };
+
+  // The pictures of a view that stands still added up, and their average
+  // shown (still.js).
+  S.average = {
+    vertex: `${head}
+layout(location = 0) in vec2 a_position;
+void main() { gl_Position = vec4(a_position, 0.0, 1.0); }`,
+    fragment: `${head}
+uniform sampler2D u_picture;
+uniform sampler2D u_under;
+uniform float u_times;
+uniform float u_part;
+out vec4 out_color;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  vec3 color = texelFetch(u_picture, at, 0).rgb * u_times;
+  out_color = vec4(mix(color, texelFetch(u_under, at, 0).rgb, u_part), 1.0);
 }`,
   };
 

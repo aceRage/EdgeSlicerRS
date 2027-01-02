@@ -224,6 +224,7 @@ def check(args):
             held("its G-code is read", lambda: call("get_gcode_text", {"max_lines": 5}))
             held("the preview shows five layers", lambda: call("view_set", {"tab": "preview", "layer_range": [1, 5]})["layers"][:2] == [1, 5])
             held("the window is pictured", lambda: png({}, "preview"))
+            held("a print is pictured standing still", lambda: copy.client.picture({"target": "canvas"})[0]["view_averaged_of"] >= 4)
             held("a dialog is opened, read and closed", a_dialog)
             held("a menu's entry is found", lambda: "menu_item" in call("widget_list", {"query": "New Project"})["tree"])
             held("a pretend printer reports", lambda: call("pretend_printer_load", {"sample": "x1c"})["printer"]["ams"])
