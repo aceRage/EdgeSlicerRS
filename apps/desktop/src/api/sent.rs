@@ -710,22 +710,30 @@ pub(super) const BYTES: [&str; 1] = ["sent_cover"];
 const MOMENT: Duration = Duration::from_millis(250);
 
 impl Session {
-    /// `sent_list`: `{ entries: [{ id, time, offset, project, plates,
+    /// `sent_list { last }`: the whole list, or the `last` so many of it, the
+    /// latest first: `{ entries: [{ id, time, offset, project, plates,
     /// plate_name, printer, model, way, action, said, file, seconds, grams,
     /// filaments: [{ colour, type }], copy, source }], copies, unread,
-    /// problem, waiting }`, in the order they were written. `time` in seconds
+    /// problem, waiting }`. `time` in seconds
     /// since 1970, `offset` the clock's from UTC then in minutes; `copy`
     /// whether its G-code is there, `source` whether its project had a file;
     /// `copies` whether copies are being kept, `unread` how many lines this
     /// build cannot read, `problem` what could not be written; `waiting` while
     /// something is still being written or a folder has not answered. No path
-    /// is told.
-    fn sent_list(&self) -> Result<Value, String> {
+    /// is told. The whole list is in the order it was written.
+    fn sent_list(&self, args: &Value) -> Result<Value, String> {
         let written = self.sent_list.listed(MOMENT);
-        let found = match self.sent_shelf() {
+        let mut found = match self.sent_shelf() {
             Some(shelf) => shelf.read()?,
             None => Found::default(),
         };
+        if let Some(last) = args["last"].as_u64() {
+            found.entries.reverse();
+            found
+                .entries
+                .sort_by_key(|entry| std::cmp::Reverse(entry.time));
+            found.entries.truncate(last as usize);
+        }
         let kept: Vec<&Kept> = (found.entries.iter())
             .filter_map(|entry| entry.kept.as_ref())
             .collect();
@@ -787,14 +795,14 @@ impl Session {
                 .map_err(|error| format!("{}: {error}", kept.path().display()))?;
         }
         shelf.remove(&entry.id)?;
-        self.sent_list()
+        self.sent_list(&json!({}))
     }
 
     /// `sent_open` and `sent_project` answer `{ path }`, what is to be opened:
     /// the copy of the G-code, or the project it came from.
     pub(super) fn sent_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "sent_list" => self.sent_list(),
+            "sent_list" => self.sent_list(args),
             "sent_delete" => self.sent_delete(args),
             "sent_open" => {
                 let path = self.sent_file(super::needed(args, "id")?)?;

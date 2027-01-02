@@ -30,6 +30,7 @@ fixed-width face for values.
 | `objsettings.js` | The Process section's "Global" / "Objects" and an item's pages (drawn by `settings.js`); its rules are in `settings.css` and `edit.css` |
 | `app.js`, "controls" | `listbox` (the page's own list for a `<select>`) and the tooltips |
 | `library.css` | Home's Library (`library.js`): the filters' column, the grid that draws only the cards near the screen, the details and "Folders"; the cards themselves are `home.css`'s |
+| `history.css` | Home's Print History (`history.js`): the printers' buttons, the table that makes only the rows near the screen, and "Last prints" on Recent |
 | `menu.css` | The menu bar in a browser (`#menubar`, its menus `.menubar-panel`), "Keyboard Shortcuts" (`#shortcuts`) and Preferences (`#prefs`) |
 
 The theme is Preferences' "Enable Dark mode" (prefs.js), else the
@@ -1137,6 +1138,11 @@ small capitals: "Last project", a card over the whole width (its cover, its fact
 `--text-1` and two lines in `--text-3`. An open project has a chip with a dot in `--ok`; a file that is missing has a
 dashed border, no cover, "File is missing" in `--warn`, and its two buttons where the cover would be. The card's three
 dots show under the pointer or with the keys in the card; the same menu is on the right click.
+
+"Print History" is a table without lines at its sides: a row is 42 px, a day's line 34 px in the small capitals, and the
+head stays at the top. `history.js` places the rows by those two heights, so they change together. "Sent and started" has
+a full dot in `--ok`, "Uploaded only" a ring in `--text-3`. A row's buttons show under the pointer or with the keys in
+it; what it lacks is said in `--text-3`. Under 1100 px the time and the weight go below the name.
 
 ### Scrollbars
 

@@ -2,7 +2,7 @@
 
 // The Home tab (GUI/HomePanel.cpp, resources/web/home/home.js): its sections
 // in a row, and "Recent", the projects last opened or saved; "Library" is
-// library.js. It is the window's, as Device is, and
+// library.js and "Print History" history.js. It is the window's, as Device is, and
 // belongs to no project: no tile of the strip is marked while it is shown.
 //
 // The session gives the list at once (`home_recent`). What the files say of
@@ -11,7 +11,7 @@
 // does not answer is asked about again now and then.
 
 /* global call, sendBytes, state, $, el, t, fmt, attempt, tauri, say, pick, remembered, listbox, showMenu,
-   openProject, newProject, selectProject, selectTab, Library */
+   openProject, newProject, selectProject, selectTab, Library, PrintLog */
 
 const Home = (() => {
   const SORTS = { opened: 'Last opened', oldest: 'Oldest first', name: 'Name' };
@@ -23,7 +23,9 @@ const Home = (() => {
   };
   // `files`: what is known of each, by path; `covers`: their pictures, by
   // path, plate and the file's date (a canvas, or null for none).
-  const SECTIONS = ['recent', 'library'];
+  const SECTIONS = ['recent', 'library', 'history'];
+  // The sections with a page of their own.
+  const pageOf = (section) => ({ library: Library, history: PrintLog })[section];
   const home = { section: 'recent', recent: null, files: new Map(), covers: new Map(), sort: 'opened', search: '', asked: new Set(), turn: 0, tries: 0, timer: 0 };
   const shown = () => state.tab === 'home' && home.section === 'recent' && !document.hidden;
 
@@ -386,8 +388,11 @@ const Home = (() => {
   }
 
   async function load() {
-    if (home.section === 'library') await Library.load();
-    else take(await call('home_recent'));
+    const page = pageOf(home.section);
+    if (page) { await page.load(); return; }
+    take(await call('home_recent'));
+    // Beside it, and never in its way.
+    PrintLog.renderLast().catch(() => {});
   }
 
   // ---- the sections ----
@@ -401,15 +406,15 @@ const Home = (() => {
       tab.tabIndex = one === section ? 0 : -1;
       for (const part of document.querySelectorAll(`[data-section="${one}"]`)) part.hidden = one !== section;
     }
-    if (was === 'library' && section !== was) Library.leave();
+    if (section !== was && pageOf(was)) pageOf(was).leave();
   }
   function goSection(section) {
     remembered.set('home.section', section);
     showSection(section);
-    attempt(load);
+    return attempt(load);
   }
   // Another tab is looked at.
-  function leave() { if (home.section === 'library') Library.leave(); }
+  function leave() { if (pageOf(home.section)) pageOf(home.section).leave(); }
 
   // ---- the keys ----
 
@@ -437,6 +442,7 @@ const Home = (() => {
       for (const entry of entries) if (entry.isIntersecting) ask(entry.target.dataset.path);
     }, { root: $('home-body'), rootMargin: '300px' });
     Library.init();
+    PrintLog.init();
     showSection(SECTIONS.includes(remembered.get('home.section')) ? remembered.get('home.section') : 'recent');
     for (const section of SECTIONS) $(`home-to-${section}`).addEventListener('click', () => goSection(section));
     $('home-sections').addEventListener('keydown', (event) => {
@@ -468,7 +474,8 @@ const Home = (() => {
       const typing = event.target.matches('input, select, textarea');
       if (!event.altKey && !event.shiftKey && ((command && event.key.toLowerCase() === 'f') || (!command && !typing && event.key === '/'))) {
         event.preventDefault();
-        const field = home.section === 'library' ? Library.search() : search;
+        const page = pageOf(home.section);
+        const field = page ? page.search() : search;
         field.focus();
         field.select();
       }
@@ -485,5 +492,5 @@ const Home = (() => {
     return false;
   }
 
-  return { init, load, leave, dropped, trimmed, when, size, cube: () => icon(ICON.cube), section: () => home.section };
+  return { init, load, leave, dropped, trimmed, when, size, cube: () => icon(ICON.cube), section: () => home.section, goSection };
 })();

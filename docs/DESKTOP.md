@@ -77,7 +77,11 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   show its plates, and it is opened or added to the current project. The
   folders are only read. What was found (`library/index.json`) and the
   pictures (`library/covers`, 256 MB at most) are in the app's own folder; a
-  folder that cannot be reached shows the files last seen there.
+  folder that cannot be reached shows the files last seen there. Its third
+  page is the **Print History**: everything sent to a printer, by day, with
+  a button for each printer, the sum of what is shown, search and sorting. A
+  print whose G-code was kept opens in Preview again. Recent shows the last
+  four of them beside the last project.
 - **Prepare**: the printer, picked as in the C++ application from the
   printers added (one row for each model, its nozzles under "Diameter"),
   or the project's own; a filament preset for each filament the file
