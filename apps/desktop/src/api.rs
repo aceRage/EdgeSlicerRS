@@ -5156,6 +5156,7 @@ mod tests {
         assert!(session.frame_origins().is_empty());
     }
 
+    mod creality;
     mod devices;
     mod flashforge;
 }

@@ -464,6 +464,7 @@ pub(super) fn connection_said(key: &str) -> String {
         "prusaconnect" => "Prusa Connect".into(),
         "elegoolink" => "Elegoo".into(),
         "flashforge" => "Flashforge".into(),
+        "crealityprint" => "CrealityPrint".into(),
         "multiace" => "multiACE".into(),
         other => {
             let words = other.replace('_', " ");
@@ -544,6 +545,7 @@ pub(super) fn way_to(host_type: &str, printer_model: &str) -> &'static str {
         "octoprint" => "octoprint",
         "elegoolink" => "elegoolink",
         "flashforge" => "flashforge",
+        "crealityprint" => "crealityprint",
         _ => "print_host",
     }
 }

@@ -1244,7 +1244,7 @@
       <div id="host-found" class="card-row host-found" role="status" hidden></div>
       <div class="card-row" id="host-serial-row" hidden><label for="host-serial" title="Flashforge local API requires the printer serial number.">Serial Number</label><span class="host-field"><input id="host-serial" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></span></div>
       <div class="card-row" id="host-webui-row"><label for="host-webui" title="Specify the URL of your device user interface if it's not same as print_host.">Device UI</label><span class="host-field"><input id="host-webui" type="text" autocomplete="off" spellcheck="false"></span></div>
-      <div class="card-row"><label for="host-key" id="host-key-label" title="EdgeSlicer can upload G-code files to a printer host. This field should contain the API Key or the password required for authentication.">API Key / Password</label><span class="host-field"><input id="host-key" type="password" autocomplete="off" spellcheck="false"><button type="button" id="host-key-clear" class="link">Clear</button></span></div>
+      <div class="card-row" id="host-key-row"><label for="host-key" id="host-key-label" title="EdgeSlicer can upload G-code files to a printer host. This field should contain the API Key or the password required for authentication.">API Key / Password</label><span class="host-field"><input id="host-key" type="password" autocomplete="off" spellcheck="false"><button type="button" id="host-key-clear" class="link">Clear</button></span></div>
       <div class="card-row" id="host-cafile-row"><label for="host-cafile" title="Custom CA certificate file can be specified for HTTPS OctoPrint connections, in crt/pem format. If left blank, the default OS CA certificate repository is used.">HTTPS CA File</label><span class="host-field"><input id="host-cafile" type="text" autocomplete="off" spellcheck="false"><button type="button" id="host-cafile-browse">Browse ...</button></span></div>
       <p class="card-row quiet host-hint" id="host-cafile-hint">HTTPS CA file is optional. It is only needed if you use HTTPS with a self-signed certificate.</p>
     </div>
@@ -1307,6 +1307,13 @@
       <label class="tick"><input type="checkbox" id="send-ff-station"> Enable IFS</label>
       <table class="send-map"><tbody id="send-ff-map"></tbody></table>
       <p id="send-ff-note" class="quiet"></p>
+    </div>
+    <!-- A Creality printer: PrintHostDialogs.cpp `rebuild_creality_options` and the slots of its CFS. -->
+    <div id="send-creality" class="send-options" hidden>
+      <label class="tick" id="send-cr-cfs-row" hidden title="Feed the filaments from the CFS slots picked above. Untick it to print from the external spool instead."><input type="checkbox" id="send-cr-cfs"> Use CFS</label>
+      <label class="tick" id="send-cr-calibrate-row" title="Run the printer's self-test (enableSelfTest) before this print."><input type="checkbox" id="send-cr-calibrate"> Calibrate before printing</label>
+      <table class="send-map"><tbody id="send-cr-map"></tbody></table>
+      <p id="send-cr-note" class="quiet"></p>
     </div>
     <!-- A Snapmaker U1: which toolhead prints each filament, and the device page's "Print Preferences" (its bundled page, resources/web/flutter_web). -->
     <div id="send-u1" class="send-options" hidden>
