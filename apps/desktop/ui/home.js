@@ -1,7 +1,8 @@
 'use strict';
 
-// The Home tab (GUI/HomePanel.cpp, resources/web/home/home.js): "Recent",
-// the projects last opened or saved. It is the window's, as Device is, and
+// The Home tab (GUI/HomePanel.cpp, resources/web/home/home.js): its sections
+// in a row, and "Recent", the projects last opened or saved; "Library" is
+// library.js. It is the window's, as Device is, and
 // belongs to no project: no tile of the strip is marked while it is shown.
 //
 // The session gives the list at once (`home_recent`). What the files say of
@@ -10,7 +11,7 @@
 // does not answer is asked about again now and then.
 
 /* global call, sendBytes, state, $, el, t, fmt, attempt, tauri, say, pick, remembered, listbox, showMenu,
-   openProject, newProject, selectProject, selectTab */
+   openProject, newProject, selectProject, selectTab, Library */
 
 const Home = (() => {
   const SORTS = { opened: 'Last opened', oldest: 'Oldest first', name: 'Name' };
@@ -22,8 +23,9 @@ const Home = (() => {
   };
   // `files`: what is known of each, by path; `covers`: their pictures, by
   // path, plate and the file's date (a canvas, or null for none).
-  const home = { recent: null, files: new Map(), covers: new Map(), sort: 'opened', search: '', asked: new Set(), turn: 0, tries: 0, timer: 0 };
-  const shown = () => state.tab === 'home' && !document.hidden;
+  const SECTIONS = ['recent', 'library'];
+  const home = { section: 'recent', recent: null, files: new Map(), covers: new Map(), sort: 'opened', search: '', asked: new Set(), turn: 0, tries: 0, timer: 0 };
+  const shown = () => state.tab === 'home' && home.section === 'recent' && !document.hidden;
 
   function icon(path, box = 35) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -48,6 +50,15 @@ const Home = (() => {
     const day = new Intl.RelativeTimeFormat(spoken(), { numeric: 'auto' }).format(-days, 'day');
     const clock = new Intl.DateTimeFormat(spoken(), { hour: 'numeric', minute: '2-digit' }).format(date);
     return `${day.charAt(0).toLocaleUpperCase(spoken())}${day.slice(1)} ${clock}`;
+  }
+
+  // "4.2 MB", in the language shown.
+  function size(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let at = 0;
+    let number = bytes;
+    while (number >= 1000 && at < units.length - 1) { number /= 1000; at += 1; }
+    return `${new Intl.NumberFormat(spoken(), { maximumFractionDigits: number < 10 && at ? 1 : 0 }).format(number)} ${units[at]}`;
   }
 
   // ---- what the files say ----
@@ -374,7 +385,31 @@ const Home = (() => {
     render();
   }
 
-  async function load() { take(await call('home_recent')); }
+  async function load() {
+    if (home.section === 'library') await Library.load();
+    else take(await call('home_recent'));
+  }
+
+  // ---- the sections ----
+
+  function showSection(section) {
+    const was = home.section;
+    home.section = section;
+    for (const one of SECTIONS) {
+      const tab = $(`home-to-${one}`);
+      tab.setAttribute('aria-selected', String(one === section));
+      tab.tabIndex = one === section ? 0 : -1;
+      for (const part of document.querySelectorAll(`[data-section="${one}"]`)) part.hidden = one !== section;
+    }
+    if (was === 'library' && section !== was) Library.leave();
+  }
+  function goSection(section) {
+    remembered.set('home.section', section);
+    showSection(section);
+    attempt(load);
+  }
+  // Another tab is looked at.
+  function leave() { if (home.section === 'library') Library.leave(); }
 
   // ---- the keys ----
 
@@ -401,6 +436,17 @@ const Home = (() => {
     watch = new IntersectionObserver((entries) => {
       for (const entry of entries) if (entry.isIntersecting) ask(entry.target.dataset.path);
     }, { root: $('home-body'), rootMargin: '300px' });
+    Library.init();
+    showSection(SECTIONS.includes(remembered.get('home.section')) ? remembered.get('home.section') : 'recent');
+    for (const section of SECTIONS) $(`home-to-${section}`).addEventListener('click', () => goSection(section));
+    $('home-sections').addEventListener('keydown', (event) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      const to = step && SECTIONS[SECTIONS.indexOf(home.section) + step];
+      if (!to) return;
+      event.preventDefault();
+      goSection(to);
+      $(`home-to-${to}`).focus();
+    });
     home.sort = SORTS[remembered.get('home.sort')] ? remembered.get('home.sort') : 'opened';
     const sort = $('home-sort');
     sort.replaceChildren(...Object.entries(SORTS).map(([value, label]) => el('option', { value, textContent: t(label) })));
@@ -422,11 +468,12 @@ const Home = (() => {
       const typing = event.target.matches('input, select, textarea');
       if (!event.altKey && !event.shiftKey && ((command && event.key.toLowerCase() === 'f') || (!command && !typing && event.key === '/'))) {
         event.preventDefault();
-        search.focus();
-        search.select();
+        const field = home.section === 'library' ? Library.search() : search;
+        field.focus();
+        field.select();
       }
     });
-    document.addEventListener('visibilitychange', () => { if (shown()) attempt(load); });
+    document.addEventListener('visibilitychange', () => { if (state.tab === 'home' && !document.hidden) attempt(load); });
   }
 
   // Files dropped while Home is shown: one project file is opened, anything
@@ -438,5 +485,5 @@ const Home = (() => {
     return false;
   }
 
-  return { init, load, dropped };
+  return { init, load, leave, dropped, trimmed, when, size, cube: () => icon(ICON.cube), section: () => home.section };
 })();

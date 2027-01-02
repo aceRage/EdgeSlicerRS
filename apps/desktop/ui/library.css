@@ -1,0 +1,92 @@
+/* The Library, a section of Home (library.js): the filters, the cards, and
+   the file picked. Each scrolls by itself. */
+
+#home-sections { display: flex; gap: var(--space-1); margin-left: calc(-1 * var(--space-2)); }
+#home-sections button { height: auto; padding: 5px var(--space-3); border: 0; border-radius: var(--radius-m); background: none; color: var(--text-2); font-size: var(--size-title); font-weight: 600; }
+#home-sections button:hover { color: var(--text-1); }
+#home-sections button[aria-selected="true"] { background: var(--fill-active); color: var(--text-1); }
+
+#library { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#lib-full { flex: 1; min-height: 0; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+#library.picked #lib-full { grid-template-columns: 224px minmax(0, 1fr) 300px; }
+#lib-filters { min-height: 0; padding: 0 var(--space-3) var(--space-5) var(--space-4); overflow-y: auto; }
+#lib-filters section { margin-bottom: var(--space-4); }
+#lib-filters h3.caps { margin: 0 0 var(--space-1); padding-left: var(--space-2); }
+.lib-filter { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: 26px; padding: 0 var(--space-2); border: 0; border-left: 2px solid transparent; border-radius: var(--radius-s); background: none; color: var(--text-2); text-align: left; }
+.lib-filter .home-name { flex: 1; min-width: 0; color: inherit; }
+.lib-filter:hover:not(:disabled) { background: var(--fill-hover); color: var(--text-1); }
+.lib-filter[aria-pressed="true"] { border-left-color: var(--accent); background: var(--fill-active); color: var(--text-1); }
+.lib-filter.off { color: var(--text-3); }
+.lib-count { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.lib-off { color: var(--warn); font-size: var(--size-small); }
+.lib-link { height: auto; padding: 2px var(--space-2); border: 0; background: none; color: var(--accent); }
+#lib-status .lib-link { padding: 0 2px; }
+#lib-filters > .lib-link { display: block; margin-bottom: var(--space-2); }
+
+#lib-scroll { position: relative; min-width: 0; min-height: 0; padding: 0 var(--space-5) var(--space-5) var(--space-3); overflow-y: auto; }
+#lib-head { display: flex; align-items: center; gap: var(--space-2); min-height: 28px; margin-bottom: var(--space-2); color: var(--text-2); }
+#lib-again { width: 24px; height: 24px; padding: 0; }
+#lib-again svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+#lib-notes { margin-bottom: var(--space-3); color: var(--warn); font-size: var(--size-small); }
+#lib-notes p { margin: 0 0 2px; }
+#lib-grid { position: relative; border-radius: var(--radius-l); outline: none; }
+.lib-card { position: absolute; top: 0; left: 0; contain: strict; cursor: default; }
+.lib-card .home-cover { flex: 1; aspect-ratio: auto; }
+.lib-card .home-words { flex: none; box-sizing: border-box; height: 52px; }
+.lib-card.stale .home-cover > canvas { opacity: .5; }
+.lib-card[aria-selected="true"] { border-color: var(--accent); }
+/* Over the cover, which would hide a shadow inside the card. */
+.lib-card[aria-selected="true"]::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--accent); border-radius: inherit; pointer-events: none; }
+#lib-grid:focus-visible .lib-card[aria-selected="true"] { outline: 2px solid var(--focus); outline-offset: -3px; }
+.lib-tags { position: absolute; bottom: 7px; left: 7px; display: flex; gap: var(--space-1); }
+.lib-tags > span { padding: 1px 6px; border: 1px solid var(--line-2); border-radius: var(--radius-s); background: var(--surface-float); color: var(--text-2); font-size: var(--size-small); }
+#lib-empty { margin: var(--space-5) 0; color: var(--text-2); text-align: center; }
+
+#lib-details { position: relative; align-self: start; display: flex; flex-direction: column; max-height: calc(100% - var(--space-5)); margin-right: var(--space-5); overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-raised); }
+#lib-details > .home-cover { flex: none; height: 200px; border-bottom: 1px solid var(--line-1); }
+#lib-details > .home-row { flex: none; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--line-1); }
+.lib-close { position: absolute; top: 6px; right: 6px; z-index: 1; width: 24px; height: 24px; padding: 0; }
+.lib-what { min-height: 0; padding: var(--space-3) var(--space-4); overflow-y: auto; }
+.lib-what h3 { display: block; margin: 0; overflow-wrap: anywhere; color: var(--text-1); font-size: var(--size-title); font-weight: 600; letter-spacing: 0; text-transform: none; }
+.lib-what p { margin: 2px 0 0; }
+.lib-what p.warn { white-space: normal; }
+.lib-what dl { display: grid; gap: 5px; margin: var(--space-3) 0 0; }
+.lib-what dl > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); }
+.lib-what dt { color: var(--text-3); }
+.lib-what dd { margin: 0; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; white-space: nowrap; }
+.lib-what h4.caps { margin: var(--space-4) 0 6px; }
+.lib-plates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.lib-plates li { min-width: 0; text-align: center; }
+.lib-plates li > .home-sub { display: block; }
+.lib-plates .home-cover { aspect-ratio: 1; border: 1px solid var(--line-1); border-radius: var(--radius-m); }
+
+#lib-none { flex: 1; display: grid; place-content: center; justify-items: center; gap: var(--space-3); padding-bottom: 60px; text-align: center; }
+#lib-none p { max-width: 420px; margin: 0; color: var(--text-2); }
+#lib-filter { display: none; }
+#lib-filter.on { border-color: var(--accent); }
+
+#lib-details button { white-space: nowrap; }
+
+#lib-folders { width: min(760px, calc(100vw - 48px)); }
+#lib-folder-list { display: grid; gap: var(--space-3); max-height: 52vh; margin: var(--space-3) 0; padding: 0; overflow-y: auto; list-style: none; }
+#lib-folder-list > li { padding: var(--space-3); border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-raised); }
+.lib-folder-head { display: flex; align-items: center; gap: var(--space-3); }
+.lib-folder-path { flex: 1; min-width: 0; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; white-space: nowrap; }
+.lib-folder-tags { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2) var(--space-3); margin-top: var(--space-2); }
+.lib-folder-tags > label:not(.check) { display: grid; gap: 2px; color: var(--text-3); font-size: var(--size-small); }
+.lib-folder-tags input[type="text"] { width: 100%; }
+.lib-folder-tags > .check { grid-column: 1 / -1; display: flex; flex-direction: row; align-items: center; gap: var(--space-2); }
+
+@media (max-width: 1100px) {
+  #lib-filter { display: inline-flex; }
+  #lib-full, #library.picked #lib-full { grid-template-columns: minmax(0, 1fr); }
+  #library.picked #lib-full { grid-template-columns: minmax(0, 1fr) 270px; }
+  #lib-filters { display: none; }
+  #library.filters #lib-full { grid-template-columns: 200px minmax(0, 1fr); }
+  #library.filters.picked #lib-full { grid-template-columns: 200px minmax(0, 1fr) 270px; }
+  #library.filters #lib-filters { display: block; }
+  #lib-scroll { padding-left: var(--space-4); padding-right: var(--space-4); }
+  #lib-details { margin-right: var(--space-4); }
+  #lib-details > .home-cover { height: 150px; }
+  #lib-search { flex-basis: 150px; }
+}

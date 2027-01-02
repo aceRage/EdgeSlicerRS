@@ -1374,6 +1374,7 @@ async function selectTab(tab) {
   const { editor } = window.EdgeGL;
   if (editor.tool) editor.setTool(null);
   if (editor.arrangeOpen) editor.closeArrangeMenu();
+  if (state.tab === 'home' && tab !== 'home') Home.leave();
   state.tab = tab;
   showTabs();
   if (tab === 'device') {

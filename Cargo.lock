@@ -998,6 +998,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-library"
+version = "0.0.0"
+dependencies = [
+ "edge-3mf",
+ "edge-config",
+ "edge-mesh",
+ "edge-outline",
+ "edge-step",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "edge-measure"
 version = "0.0.0"
 dependencies = [

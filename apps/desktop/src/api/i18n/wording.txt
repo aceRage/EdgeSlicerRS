@@ -704,3 +704,16 @@ Nothing opened yet
 Projects you open or save will show up here. You can also drop a model or a project anywhere on this window.
 Find...
 Find the project
+Filters
+Folders...
+Search the Library
+Scan again
+Changed
+Add to project
+All folders
+Incomplete
+%1% places in it could not be read; the files last seen there are shown
+Too many files: the Library shows the first 100,000
+Search %1% files
+%1% folders too deep
+%1% links not followed
