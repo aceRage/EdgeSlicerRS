@@ -120,9 +120,12 @@ function showPrinterBlock() {
   const sync = $('filament-sync');
   const heads = Boolean(onModel && onModel.model === 'Snapmaker U1');
   const multiace = Boolean(onModel && state.settled.printer && state.settled.printer.virtual_tools);
-  sync.hidden = !(ams || heads || multiace);
+  // A Creality K series with a connection to one: its CFS.
+  const cfs = Boolean(onModel && onModel.vendor === 'Creality' && /^Creality (K[123]|SPARKX)/.test(onModel.model));
+  sync.hidden = !(ams || heads || multiace || cfs);
   sync.dataset.from = ams ? 'ams' : (multiace ? 'multiace' : 'heads');
   if (ams) sync.title = t('Synchronize filament list from AMS');
+  else if (cfs) sync.title = t('Sync filaments from CFS');
   else sync.title = multiace ? t('Read from multiACE') : t('Sync Filament Information');
   sync.setAttribute('aria-label', sync.title);
   // "Synchronize nozzle information": the same printers' (Plater.cpp

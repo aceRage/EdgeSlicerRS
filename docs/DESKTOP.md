@@ -169,11 +169,16 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   LAN-only mode ("Flashforge": Creator 5 and 5 Pro, and by the same
   interface the Adventurer 5M, 5M Pro and AD5X; the sliced file with its
   options and the slot of each filament; the check code is kept as the
-  other keys are; not tried on a real one yet);
+  other keys are; not tried on a real one yet), and a Creality K3, K2 or
+  K1 ("CrealityPrint": no key; a K3 starts a file only once its own list
+  names it; each filament's slot of the CFS, checked against the nozzles
+  a K3 says it has; not tried on a real one yet);
   `crates/edge-devices/src/hosts/`, with a
   mock of each printer in the tests. Nothing is asked of a printer
   unless the person asks, and the network is searched only by "Search" in
-  a Flashforge printer's connection. "Upload and Print" to a U1 reads what its four
+  a Flashforge or Creality printer's connection. "Sync filaments from CFS"
+  fills the project's filaments from a Creality printer's CFS.
+  "Upload and Print" to a U1 reads what its four
   toolheads hold, offers each filament the slice prints in (a support's,
   raft's or brim's too) the toolhead nearest its colour (to be changed by
   hand), refuses an empty toolhead unless told to go

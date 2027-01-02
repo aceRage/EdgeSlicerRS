@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use super::filaments::FilamentChoices;
 use super::i18n::tr;
 use super::{Choices, Session, lock, needed};
-use crate::hosts::Toolhead;
+use crate::hosts::{Toolhead, creality::may_have_cfs};
 
 /// Said of a project that isn't on presets.
 pub(super) const OWN_SETTINGS: &str =
@@ -87,6 +87,52 @@ fn preset_for(candidates: &[Candidate], head: &Toolhead) -> Option<String> {
         &head.vendor,
         &head.color,
     )
+}
+
+/// The words of a name before its "@", in small letters (`name_words`).
+fn words_of(name: &str) -> Vec<String> {
+    (base_name(name).split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// The preset for a slot of a Creality CFS, which gives the filament's whole
+/// name ("Hyper PLA") beside its vendor (CrealityPrintModel.hpp
+/// `match_filament_preset_ref`): its own type's first, else the type it is a
+/// kind of. The reference takes PCTG for PC at once, though it has presets
+/// for PCTG.
+fn cfs_preset_for(candidates: &[Candidate], head: &Toolhead) -> Option<String> {
+    const BASES: [&str; 10] = [
+        "PETG", "PET", "PLA", "ABS", "ASA", "TPU", "PC", "PA", "PVA", "HIPS",
+    ];
+    let kind = head.filament_type.as_str();
+    let base = (BASES.into_iter()).find(|base| kind.starts_with(base));
+    let (brand, vendor) = (head.sub_type.to_lowercase(), head.vendor.to_lowercase());
+    let of_kind = |kind: &str| {
+        let mut spool = vec!["generic".to_owned()];
+        for text in [&head.sub_type, &head.vendor, kind] {
+            spool.extend(words_of(text));
+        }
+        let score = |one: &Candidate| {
+            let name = one.name.to_lowercase();
+            let mut score = 0;
+            if !brand.is_empty() && name.contains(&brand) {
+                score += 20;
+            }
+            if !vendor.is_empty() && (same(&one.vendor, &vendor) || name.contains(&vendor)) {
+                score += 10;
+            }
+            let more = words_of(&one.name);
+            let more = more.iter().filter(|word| !spool.contains(word)).count();
+            (score > 0).then(|| score - 5 * more as i32)
+        };
+        (candidates.iter().filter(|one| same(&one.kind, kind)))
+            .filter_map(|one| Some((-score(one)?, !one.system, &one.name)))
+            .min()
+            .map(|(_, _, name)| name.clone())
+    };
+    of_kind(kind).or_else(|| of_kind(base.filter(|base| *base != kind)?))
 }
 
 /// The preset of a spool's name, else its vendor's of that type nearest in
@@ -455,17 +501,34 @@ impl Session {
         // The device picked in Device, or the one named.
         let (_, chosen) = self.target(args)?;
         if chosen.connection.print_host.trim().is_empty() {
+            if may_have_cfs(&chosen.connection.printer_model) {
+                return problem(
+                    "This printer has no address yet. Add one in its connection settings, then sync again.",
+                );
+            }
             return problem(
                 "No printer is connected. Please connect your U1 from the Device page before syncing.",
             );
         }
         let host = self.host(args)?;
+        let creality = chosen.connection.host_type == "crealityprint";
         let Some(heads) = host.toolheads() else {
             return problem(
                 "The connected printer is not U1. Unable to sync filament information. Please switch to U1 and try again.",
             );
         };
         let heads = heads?;
+        // Plater.cpp `show_cfs_sync_dialog`.
+        if creality && heads.is_empty() {
+            return problem(
+                "The printer reports no CFS attached. Load the filaments, then sync again.",
+            );
+        }
+        if creality && heads.iter().all(empty) {
+            return problem(
+                "The CFS reports no loaded slots. Load the filaments, then sync again.",
+            );
+        }
         if heads.iter().all(empty) {
             return problem(
                 "No filaments detected on the printer. Please preload the filaments before syncing.",
@@ -489,13 +552,21 @@ impl Session {
         let toolheads: Vec<Value> = (heads.iter())
             .map(|head| {
                 let empty = empty(head);
+                let name = match creality && !head.sub_type.is_empty() {
+                    true => head.sub_type.clone(),
+                    false => name_of(head),
+                };
+                let preset = match creality {
+                    true => cfs_preset_for(&candidates, head),
+                    false => preset_for(&candidates, head),
+                };
                 json!({
                     "index": head.index,
-                    "name": if empty { String::new() } else { name_of(head) },
+                    "name": if empty { String::new() } else { name },
                     "type": head.filament_type,
                     "colour": rgb(&head.color).map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_else(|| "#FFFFFF".into()),
                     "empty": empty,
-                    "preset": (!empty).then(|| preset_for(&candidates, head)).flatten(),
+                    "preset": preset.filter(|_| !empty),
                 })
             })
             .collect();

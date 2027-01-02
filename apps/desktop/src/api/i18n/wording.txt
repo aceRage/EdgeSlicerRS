@@ -25,6 +25,10 @@ Drag to widen or narrow the column; double-click for its usual width
 There is no room for it beside the 3D view in this window.
 Makes the text of EdgeSlicer smaller or larger. Rows and buttons that hold text follow, icons keep their size.
 How the sidebar shows the pages of the process, object and plate settings (Quality, Strength, Speed...).\nText tabs: tabs with names above the settings.\nIcons beside the sidebar: small icons that stick out of the sidebar into the 3D view, which leaves more room for the settings. Point at an icon to see its name.
+Filament %1% is %2%, and its slot holds %3%.
+The external spool feeds the whole print or nothing of it: give each filament a slot of the CFS.
+Ask the local network once which Creality printers are on it
+No Creality printers were discovered on the local network.
 It answers so while a head is set to manual.
 Not understood in multiACE's answer, and left out: %s
 %1%: the unit is not connected.

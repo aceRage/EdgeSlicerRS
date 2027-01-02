@@ -17,6 +17,8 @@
 //!   (`ElegooLink.cpp`), see [`elegoo`].
 //! - `flashforge` ("Flashforge"): the HTTP interface of the Creator 5 and
 //!   the Adventurer 5M family (`Flashforge.cpp`), see [`flashforge`].
+//! - `crealityprint` ("CrealityPrint"): the K series' own interface
+//!   (`CrealityPrint.cpp`), see [`creality`].
 //!
 //! Every other type is "not yet" (`HOST_TYPES` says which exist).
 //!
@@ -38,6 +40,12 @@ use serde_json::Value;
 
 use crate::words::tr;
 
+pub mod creality;
+#[cfg(any(test, feature = "mock"))]
+pub mod creality_mock;
+pub mod creality_search;
+#[cfg(test)]
+mod creality_tests;
 pub mod elegoo;
 pub mod flashforge;
 #[cfg(any(test, feature = "mock"))]
@@ -72,7 +80,7 @@ pub const HOST_TYPES: [(&str, &str, bool); 14] = [
     ("repetier", "Repetier", false),
     ("mks", "MKS", false),
     ("esp3d", "ESP3D", false),
-    ("crealityprint", "CrealityPrint", false),
+    ("crealityprint", "CrealityPrint", true),
     ("obico", "Obico", false),
     ("flashforge", "Flashforge", true),
     ("simplyprint", "SimplyPrint", false),
@@ -174,6 +182,8 @@ pub struct Options {
     pub first_layer_inspection: bool,
     pub station: bool,
     pub slots: Vec<flashforge::Matched>,
+    /// A Creality printer.
+    pub creality: creality::Start,
 }
 
 /// One of a printer's toolheads and what is loaded in it (SnapmakerLan.hpp
@@ -388,6 +398,10 @@ pub trait Host: Send + Sync {
     fn toolheads(&self) -> Option<Result<Vec<Toolhead>, String>> {
         None
     }
+    /// What feeds a Creality printer.
+    fn feed(&self) -> Option<Result<creality::Feed, String>> {
+        None
+    }
     /// The nozzle of each toolhead, when this host says: its size in mm (0
     /// where that is not given or cannot be read) and its flow (`standard`,
     /// `high_flow`, or empty).
@@ -415,6 +429,7 @@ pub fn make(connection: &Connection, timeouts: Timeouts) -> Result<Box<dyn Host>
         "octoprint" => Ok(Box::new(octoprint::OctoPrint::new(connection, timeouts)?)),
         "elegoolink" => Ok(Box::new(elegoo::ElegooLink::new(connection, timeouts)?)),
         "flashforge" => Ok(Box::new(flashforge::Flashforge::new(connection, timeouts)?)),
+        "crealityprint" => Ok(Box::new(creality::Creality::new(connection, timeouts)?)),
         other => Err(format!(
             "This app cannot send to a {} host yet.",
             label_of(other)

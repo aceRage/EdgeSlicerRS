@@ -25,11 +25,13 @@ use super::sent::Carried;
 use super::{Session, device::cloud, lock, needed, snapmaker_account::CLOUD};
 use crate::api::i18n::tr;
 use crate::hosts::{
-    self, Connection, HOST_TYPES, Options, Toolhead, Upload, elegoo, flashforge,
+    self, Connection, HOST_TYPES, Options, Toolhead, Upload, creality, creality_search, elegoo,
+    flashforge,
     kept::{self, Device, Held},
     sdcp_files,
     snapmaker::{self, FileFilament},
 };
+use edge_devices::words::fill;
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 17] = [
@@ -234,7 +236,7 @@ impl Session {
             "print_host_set" => self.print_host_set(args),
             "print_host_pick" => self.print_host_pick(args),
             "print_host_test" => self.print_host_test(args),
-            "print_host_search" => self.print_host_search(),
+            "print_host_search" => self.print_host_search(args),
             "print_send_name" => self.print_send_name(args),
             "print_send" => self.print_send(args),
             "print_queue" => Ok(self.hosts.queue.listing()),
@@ -537,7 +539,10 @@ impl Session {
                 || matches!(route, "elegoolink" | "prusalink" | "prusaconnect" | "flashforge"),
             "device_url": hosts::device_url(connection),
             "route": route,
-            "offers": { "elegoo": elegoo, "unload": unload, "flashforge": route == "flashforge" },
+            "offers": {
+                "elegoo": elegoo, "unload": unload,
+                "flashforge": route == "flashforge", "creality": route == "crealityprint",
+            },
             "problem": problem,
             "bambu": bambu,
         }))
@@ -741,10 +746,23 @@ impl Session {
         })
     }
 
-    /// "Browse ..." for a Flashforge printer (PhysicalPrinterDialog.cpp):
-    /// the network is asked once, now: `{ printers: [{ name, address,
-    /// serial, model }] }`.
-    fn print_host_search(&self) -> Result<Value, String> {
+    /// "Browse ..." for a Flashforge printer, or with `host_type` a
+    /// Creality one (PhysicalPrinterDialog.cpp): the network is asked once,
+    /// now: `{ printers: [{ name, address, serial, model, cfs }] }`.
+    fn print_host_search(&self, args: &Value) -> Result<Value, String> {
+        if args["host_type"] == "crealityprint" {
+            let found = creality_search::search(
+                creality_search::place(),
+                creality_search::SEARCH_TIME,
+                self.hosts.timeouts,
+            )?;
+            return Ok(json!({
+                "printers": found.iter().map(|one| json!({
+                    "name": one.name, "address": one.address, "model": one.model, "cfs": one.cfs,
+                })).collect::<Vec<_>>(),
+                "nobody": tr("No Creality printers were discovered on the local network."),
+            }));
+        }
         let found = flashforge::search(flashforge::place(), flashforge::SEARCH_EVERY)?;
         Ok(json!({
             "printers": found.iter().map(|one| json!({
@@ -964,6 +982,32 @@ impl Session {
         } else {
             Vec::new()
         };
+        // A Creality printer: each filament's slot of the CFS, checked
+        // against what it says of them and of its nozzles now.
+        let to_creality = inbox.is_none() && connection.host_type == "crealityprint";
+        let creality = if to_creality && start {
+            let feed = host.feed().ok_or(FEEDLESS)??;
+            let file = nozzled_filaments(&done.sliced);
+            let station = feed.k3 || flag("station");
+            let mapping = mapping_of(args).unwrap_or_else(|| creality::first_offer(&file, &feed));
+            let found = creality::findings(&file, &mapping, &feed, station);
+            if !found.problems.is_empty() {
+                return Err(found.problems.join("\n"));
+            }
+            if !found.questions.is_empty() && !flag("force") {
+                return Err(found.questions.join("\n"));
+            }
+            creality::Start {
+                self_test: flag("self_test"),
+                slots: if station {
+                    creality::matched(&file, &mapping, &feed)
+                } else {
+                    Vec::new()
+                },
+            }
+        } else {
+            creality::Start::default()
+        };
         let (text, carried, notes) = if to_flashforge {
             let file = self.sliced_for_sending(args, &done, &name)?;
             (Arc::new(file.data), file.carried, file.notes)
@@ -988,6 +1032,7 @@ impl Session {
                 first_layer_inspection: flag("first_layer_inspection"),
                 station,
                 slots,
+                creality,
             },
         };
         let way = Way {
@@ -1044,6 +1089,9 @@ impl Session {
         let host = self.host_of(&chosen)?;
         if chosen.connection.host_type == "flashforge" {
             return self.printer_slots(args, &done, &chosen, host.as_ref());
+        }
+        if chosen.connection.host_type == "crealityprint" {
+            return printer_feed(args, &done, &chosen, host.as_ref());
         }
         let mut heads = host
             .toolheads()
@@ -1238,6 +1286,86 @@ struct SlicedFile {
     data: Vec<u8>,
     carried: Option<Carried>,
     notes: Vec<String>,
+}
+
+const FEEDLESS: &str = "This printer does not say what its slots hold.";
+
+/// The file's filaments, each with the nozzle it was sliced for.
+fn nozzled_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
+    let mut file = file_filaments(sliced);
+    apply_sliced_nozzles(&mut file, &mut [], &sliced.settings);
+    file
+}
+
+/// `printer_toolheads` for a Creality printer: the slots of its CFS, or a
+/// K3's spool holders, which are shown only; `creality` says which, and
+/// `question` what is asked before a start.
+fn printer_feed(
+    args: &Value,
+    done: &super::Done,
+    chosen: &Chosen,
+    host: &dyn hosts::Host,
+) -> Result<Value, String> {
+    let feed = host.feed().ok_or(FEEDLESS)??;
+    let file = nozzled_filaments(&done.sliced);
+    let mapping = mapping_in(args).unwrap_or_else(|| creality::first_offer(&file, &feed));
+    let station = feed.k3 || args.get("station").and_then(Value::as_bool) != Some(false);
+    let mut found = creality::findings(&file, &mapping, &feed, station);
+    let preset = creality::model_name(&chosen.connection.printer_model);
+    let own = creality::model_name(&feed.model);
+    if !preset.is_empty() && !own.is_empty() && preset != own {
+        found.warnings.insert(
+            0,
+            fill(
+                &tr("This printer reports itself as a %1%, but the printer preset is for a %2%. Select a %1% printer preset before sending to it."),
+                &[&own, &preset],
+            ),
+        );
+    }
+    // PrintHostDialogs.cpp `apply_device_status`.
+    let note = if feed.loaded() {
+        let text = if feed.k3 {
+            "%1%: each filament is fed from the slot picked below."
+        } else {
+            "%1%: each filament is fed from the slot picked below. Untick \"Use CFS\" to print from the external spool."
+        };
+        fill(&tr(text), &[&feed.variant])
+    } else if feed.cfs {
+        tr(
+            "The CFS reports no loaded slots, so there is nothing to map. The plate is sent exactly as it was sliced.",
+        )
+    } else if feed.holders {
+        tr(
+            "K3 holders are shown as the printer reports them. Mapping is set when slicing: T0-T3 go to nozzles 1-4. The send does not remap those holders.",
+        )
+    } else {
+        tr(
+            "This Creality printer did not report CFS slots, so there is nothing to map. The plate is sent exactly as it was sliced.",
+        )
+    };
+    let notes = [note, creality::nozzle_note(&feed)];
+    let notes: Vec<&str> = (notes.iter().map(String::as_str))
+        .filter(|note| !note.is_empty())
+        .collect();
+    let slots = feed.slots.iter().map(|slot| {
+        let mut one = toolhead_json(&slot.head);
+        one["name"] = json!(slot.name);
+        one
+    });
+    let said = |lines: &[String]| (!lines.is_empty()).then(|| lines.join("\n"));
+    Ok(json!({
+        "printer": chosen.name,
+        "state": feed.state,
+        "creality": { "k3": feed.k3, "cfs": feed.cfs, "holders": feed.holders, "note": notes.join("\n") },
+        "toolheads": slots.collect::<Vec<_>>(),
+        "filaments": filaments_json(&file),
+        "warnings": found.warnings,
+        "problem": said(&found.problems),
+        "question": said(&found.questions),
+        "mapping": mapping,
+        "own_tools": done.sliced.tools.is_some(),
+        "unloads": true,
+    }))
 }
 
 /// A mapping as the page sends one: a toolhead or slot (from 0) for each of

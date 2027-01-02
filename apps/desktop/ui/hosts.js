@@ -251,6 +251,7 @@ function hostNote() {
     notes.push('A Snapmaker U1 is sent to over its Moonraker on the local network, as the reference sends to one there; it asks for no key.');
   }
   if (type === 'flashforge') notes.push('On the printer\'s screen, turn on LAN-only mode: the check code is shown there, and the serial number in the settings. Older Flashforge printers without a check code cannot be sent to from here.');
+  if (type === 'crealityprint') notes.push('For the K1, K2 and K3 series. The file goes to the printer\'s own web address; it is started, and its CFS is read, on port 9999 of the same address. No key is needed.');
   if (type === 'elegoolink') notes.push('The Centauri Carbon is started over its websocket, on port 3030 of the same address.');
   notes.push('Kept for this printer model in this app\'s data folder, never in a project.');
   $('host-note').textContent = notes.join(' ');
@@ -261,7 +262,11 @@ function hostNote() {
 // printer's access code is.
 function hostFields() {
   const flashforge = $('host-type').value === 'flashforge';
-  for (const id of ['host-serial-row', 'host-search']) $(id).hidden = !flashforge;
+  const creality = $('host-type').value === 'crealityprint';
+  $('host-serial-row').hidden = !flashforge;
+  $('host-search').hidden = !flashforge && !creality;
+  $('host-search').title = creality ? t('Ask the local network once which Creality printers are on it') : t('Ask the local network once which Flashforge printers are on it');
+  $('host-key-row').hidden = creality;
   for (const id of ['host-webui-row', 'host-cafile-row', 'host-cafile-hint']) $(id).hidden = flashforge;
   $('host-found').hidden = true;
   $('host-key').type = flashforge ? 'text' : 'password';
@@ -274,6 +279,7 @@ function hostFields() {
 let hostSearch = 0;
 async function searchHosts() {
   const turn = ++hostSearch;
+  const type = $('host-type').value;
   const box = $('host-found');
   const button = $('host-search');
   const show = (...lines) => { box.hidden = false; box.replaceChildren(...lines); };
@@ -282,21 +288,21 @@ async function searchHosts() {
   let answer;
   let problem = '';
   try {
-    answer = await call('print_host_search');
+    answer = await call('print_host_search', { host_type: type });
   } catch (error) {
     problem = error.message;
   }
   button.disabled = false;
-  if (turn !== hostSearch || !$('host-dialog').open || $('host-type').value !== 'flashforge') return;
+  if (turn !== hostSearch || !$('host-dialog').open || $('host-type').value !== type) return;
   if (problem || !answer.printers.length) {
     show(el('span', { className: problem ? 'error' : 'quiet', textContent: problem || answer.nobody }));
     return;
   }
   show(...answer.printers.map((printer) => {
-    const row = el('button', { type: 'button' }, el('strong', { textContent: printer.name || printer.model }), ` ${printer.address} · ${printer.serial}`);
+    const row = el('button', { type: 'button' }, el('strong', { textContent: printer.name || printer.model }), ` ${[printer.address, printer.serial || printer.cfs].filter(Boolean).join(' · ')}`);
     row.addEventListener('click', () => {
       $('host-address').value = printer.address;
-      $('host-serial').value = printer.serial;
+      $('host-serial').value = printer.serial || '';
       if (!$('host-name').value.trim()) $('host-name').value = printer.name;
       const { model } = hostsState.info;
       if (printer.model && model && printer.model !== model) {
@@ -304,7 +310,7 @@ async function searchHosts() {
       } else {
         box.hidden = true;
       }
-      $('host-key').focus();
+      $(type === 'flashforge' ? 'host-key' : 'host-address').focus();
     });
     return row;
   }));
@@ -526,6 +532,12 @@ const FLASHFORGE_TICKS = [
   ['send-ff-inspect', 'flashforge_first_layer_inspection', '0'],
 ];
 
+// The same of a Creality send (`rebuild_creality_options`).
+const CREALITY_TICKS = [
+  ['send-cr-cfs', 'creality_send_use_cfs', '1'],
+  ['send-cr-calibrate', 'creality_send_calibrate', '0'],
+];
+
 // A Flashforge printer takes the sliced file, by its double ending.
 const sendEnding = (info) => (info && info.offers.flashforge ? '.gcode.3mf' : '.gcode');
 
@@ -556,6 +568,13 @@ function showSend(info, project) {
     for (const [id, key, first] of FLASHFORGE_TICKS) $(id).checked = (remembered.get(key) ?? first) === '1';
     $('send-ff-station').checked = true;
     $('send-ff-station').disabled = true;
+  }
+  // A Creality printer's; "Use CFS" is shown once it says it has one.
+  const creality = Boolean(info.offers.creality);
+  $('send-creality').hidden = !creality || !info.can_start || !info.can_send;
+  if (creality) {
+    for (const [id, key, first] of CREALITY_TICKS) $(id).checked = (remembered.get(key) ?? first) === '1';
+    $('send-cr-cfs-row').hidden = true;
   }
   const ending = sendEnding(info);
   const other = ending === '.gcode' ? '.gcode.3mf' : '.gcode';
@@ -591,7 +610,7 @@ function showSend(info, project) {
     $('send-print').disabled = !info.can_send;
     $('send-u1').hidden = ace || !u1;
     $('send-unload-row').hidden = ace || !unload;
-    if (!ace && (u1 || (flashforge && info.can_send))) loadToolheads(project.id, project.plate ?? undefined);
+    if (!ace && (u1 || (flashforge && info.can_send) || !$('send-creality').hidden)) loadToolheads(project.id, project.plate ?? undefined);
   };
   $('send-ace-address').title = t('The printer\'s IP address or host name, as in http://<printer>/multiace/. EdgeSlicer sends no password or key: multiACE\'s inbox is open on the local network.');
   $('send-ace-address').value = multiaceAddress(info);
@@ -632,18 +651,26 @@ let toolheadTurn = 0;
 
 const swatch = (color) => el('span', { className: 'swatch', style: color ? `background:${color}` : '' });
 
-// Where the mapping is drawn: a U1's toolheads or a Flashforge's slots.
-const mapParts = () => (hostsState.send && hostsState.send.offers.flashforge ? [$('send-ff-map'), $('send-ff-note')] : [$('send-map'), $('send-map-note')]);
+// Where the mapping is drawn: a U1's toolheads, or the slots of a
+// Flashforge or a Creality.
+const sendOffers = (kind) => Boolean(hostsState.send && hostsState.send.offers[kind]);
+function mapParts() {
+  if (sendOffers('flashforge')) return [$('send-ff-map'), $('send-ff-note')];
+  if (sendOffers('creality')) return [$('send-cr-map'), $('send-cr-note')];
+  return [$('send-map'), $('send-map-note')];
+}
 
 async function loadToolheads(project, plate, mapping) {
   const turn = ++toolheadTurn;
-  const flashforge = Boolean(hostsState.send && hostsState.send.offers.flashforge);
-  const station = flashforge ? $('send-ff-station').checked : undefined;
+  const creality = sendOffers('creality');
+  const slots = sendOffers('flashforge') || creality;
+  let station;
+  if (slots) station = $(creality ? 'send-cr-cfs' : 'send-ff-station').checked;
   const [map, note] = mapParts();
   const device = (hostsState.send && hostsState.send.device) || undefined;
   if (!mapping) {
     note.className = 'quiet';
-    note.textContent = flashforge ? 'Reading what the slots hold…' : 'Reading what the toolheads hold…';
+    note.textContent = slots ? 'Reading what the slots hold…' : 'Reading what the toolheads hold…';
     map.replaceChildren();
   }
   let answer;
@@ -653,7 +680,7 @@ async function loadToolheads(project, plate, mapping) {
     if (turn !== toolheadTurn) return;
     hostsState.toolheads = null;
     note.className = 'error';
-    note.textContent = flashforge ? error.message : `What the toolheads hold could not be read: ${error.message}`;
+    note.textContent = slots ? error.message : `What the toolheads hold could not be read: ${error.message}`;
     return;
   }
   if (turn !== toolheadTurn) return;
@@ -677,17 +704,30 @@ function showToolheads() {
     $('send-ff-station').disabled = !answer.station;
     if (!answer.station) $('send-ff-station').checked = false;
   }
-  const mapped = !flashforge || $('send-ff-station').checked;
+  const { creality } = answer;
+  let mapped = !flashforge || $('send-ff-station').checked;
+  if (creality) {
+    // A K3 with a CFS always prints from it.
+    $('send-cr-cfs-row').hidden = !creality.cfs || creality.k3;
+    mapped = heads.length > 0 && (creality.k3 || $('send-cr-cfs').checked);
+  }
   // The nozzles are named where they are not all alike.
   const nozzle = (head) => (head.nozzle ? ` · ${head.nozzle} mm${head.flow === 'high_flow' ? ` ${t('High Flow')}` : ''}` : '');
   const unlike = new Set(heads.map(nozzle)).size > 1;
-  const label = (head) => `${head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}${unlike ? nozzle(head) : ''}`;
+  // A CFS gives the filament's whole name ("Hyper PLA") beside its maker.
+  const holds = ({ vendor, type, sub_type: sub }) => {
+    const parts = !creality || !sub ? [vendor, type, sub]
+      : [sub.startsWith(vendor) ? '' : vendor, sub, sub.includes(type) ? '' : type];
+    return parts.filter(Boolean).join(' ');
+  };
+  const label = (head) => `${head.name || head.index + 1}: ${head.loaded ? holds(head) || '?' : t('Empty')}${unlike ? nozzle(head) : ''}`;
   map.replaceChildren(...answer.filaments.filter((filament) => filament.used && mapped).map((filament) => {
-    const select = el('select', { ariaLabel: `${flashforge ? 'Slot' : 'Toolhead'} for filament ${filament.number}` });
+    const select = el('select', { ariaLabel: `${flashforge || creality ? 'Slot' : 'Toolhead'} for filament ${filament.number}` });
     const offered = heads.map((head) => [String(head.index), label(head)]);
     // None that fits yet: said, not the first one shown as if it were chosen.
-    if (flashforge && !heads.some((head) => head.index === hostsState.mapping[filament.index])) offered.unshift(['-1', t('None')]);
+    if ((flashforge || creality) && !heads.some((head) => head.index === hostsState.mapping[filament.index])) offered.unshift(['-1', t('None')]);
     fill(select, offered.map(([value]) => value), String(hostsState.mapping[filament.index]), offered.map(([, words]) => words));
+    select.disabled = Boolean(creality && creality.holders);
     select.addEventListener('change', () => {
       hostsState.mapping = hostsState.mapping.slice();
       hostsState.mapping[filament.index] = Number(select.value);
@@ -702,9 +742,16 @@ function showToolheads() {
   }));
   const lines = [...answer.warnings];
   if (!answer.unloads) lines.push('The filaments stay loaded after the print: this printer cannot be told through the account to unload them.');
+  if (answer.question) lines.unshift(answer.question);
   if (answer.problem) lines.unshift(answer.problem);
   if (answer.state === 'printing' || answer.state === 'paused') lines.unshift(`${answer.printer} is ${answer.state === 'paused' ? 'paused mid-print' : 'printing'}.`);
-  note.className = answer.problem ? 'warn' : 'quiet';
+  note.className = answer.problem || answer.question ? 'warn' : 'quiet';
+  if (creality) {
+    if (lines.length) note.className = 'warn';
+    lines.push(creality.note);
+    note.textContent = lines.join('\n');
+    return;
+  }
   if (flashforge) {
     if (!lines.length) lines.push(answer.station ? fmt(t('Detected %d IFS slots on printer.'), heads.length) : t('This printer does not report a material station.'));
     note.textContent = lines.join('\n');
@@ -716,6 +763,11 @@ function showToolheads() {
 }
 
 $('send-ff-station').addEventListener('change', () => {
+  const { project } = state;
+  if (project) attempt(() => loadToolheads(project.id, project.plate ?? undefined, hostsState.mapping.length ? hostsState.mapping : undefined));
+});
+
+$('send-cr-cfs').addEventListener('change', () => {
   const { project } = state;
   if (project) attempt(() => loadToolheads(project.id, project.plate ?? undefined, hostsState.mapping.length ? hostsState.mapping : undefined));
 });
@@ -789,6 +841,24 @@ $('send-form').addEventListener('submit', (event) => {
         if (hostsState.toolheads && hostsState.toolheads.problem) {
           say(hostsState.toolheads.problem, true);
           return;
+        }
+        options.mapping = hostsState.mapping.length ? hostsState.mapping : undefined;
+      }
+    }
+    if (!$('send-creality').hidden) {
+      const answer = hostsState.toolheads;
+      for (const [id, key] of CREALITY_TICKS) if (!$(`${id}-row`).hidden) remembered.set(key, $(id).checked ? '1' : '0');
+      options.station = $('send-cr-cfs').checked;
+      options.self_test = $('send-cr-calibrate').checked;
+      if (start) {
+        // PrintHostDialogs.cpp `confirm_k3_start`.
+        if (answer && answer.problem) {
+          await inform(t('The print was not started:'), `${answer.problem}\n\n${t('Correct this and try again, or press Upload to send the file without starting it.')}`, t('OK'));
+          return;
+        }
+        if (answer && answer.question) {
+          if (!(await confirmBox(t('Upload and Print'), `${answer.question}\n\n${t('Start the print anyway?')}`, t('Print anyway'), t('Go back')))) return;
+          options.force = true;
         }
         options.mapping = hostsState.mapping.length ? hostsState.mapping : undefined;
       }
