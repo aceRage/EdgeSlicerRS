@@ -19,6 +19,8 @@ const deviceState = {
   // The last answer of `device_read`: what the printer has and shows.
   caps: null,
   reading: null,
+  // `{ on, words, at }`: why the last command did nothing (`refusedHere`).
+  refused: null,
   timer: null,
   // Which project's printer (`onDevice`), and whether its caps were asked
   // afresh.
@@ -317,6 +319,15 @@ async function drawPlate(r) {
   }
 }
 
+// Why the last command did nothing, on the page of the printer it was for:
+// the status line is Prepare's, and is not seen from here. It goes with the
+// next command, or by itself.
+const REFUSED_MS = 20000;
+const refusedHere = () => {
+  const one = deviceState.refused;
+  return one && Date.now() - one.at < REFUSED_MS && one.on === JSON.stringify(onDevice()) ? one.words : '';
+};
+
 function drawProgress(caps, r, answer) {
   drawPlate(r);
   $('dv-file').textContent = (r && r.file) || t('N/A');
@@ -335,10 +346,11 @@ function drawProgress(caps, r, answer) {
   const running = r && ['printing', 'preparing', 'paused'].includes(r.state) && r.left;
   $('dv-end').textContent = running
     ? t('Estimated finish time: ') + Prefs.clock(new Date(Date.now() + r.left * 1000)) : '';
-  const message = r ? (r.message === r.said ? '' : r.message) : (answer.error === answer.said ? '' : answer.error);
+  const refused = refusedHere();
+  const message = refused || (r ? (r.message === r.said ? '' : r.message) : (answer.error === answer.said ? '' : answer.error));
   $('dv-message').hidden = !message;
   $('dv-message').textContent = message || '';
-  $('dv-message').className = r ? 'quiet' : 'error';
+  $('dv-message').className = r && !refused ? 'quiet' : 'error';
   const state = r ? r.state : 'offline';
   const pause = $('dv-pause');
   pause.hidden = !(caps && (caps.pause || caps.resume));
@@ -348,6 +360,8 @@ function drawProgress(caps, r, answer) {
   pause.disabled = deviceState.busy || !(state === 'paused' ? caps && caps.resume : caps && caps.pause && state === 'printing');
   $('dv-stop').hidden = !(caps && caps.stop);
   $('dv-stop').disabled = deviceState.busy || !['printing', 'paused', 'preparing'].includes(state);
+  $('dv-clear').hidden = !(caps && caps.clear && ['finished', 'cancelled'].includes(state));
+  $('dv-clear').disabled = deviceState.busy;
 }
 
 // A heater's reading, and where its target can be set the field for it.
@@ -614,7 +628,7 @@ function drawSlots(caps, r) {
   drawWithdraw(r);
   drawPanels(r);
   if (!shown) return;
-  $('dv-slots-title').textContent = { ams: t('AMS'), canvas: t('CANVAS'), toolheads: t('Toolheads') }[caps.slots];
+  $('dv-slots-title').textContent = { ams: t('AMS'), canvas: t('CANVAS'), ifs: t('IFS'), toolheads: t('Toolheads') }[caps.slots];
   const groups = r ? r.slots : [];
   // The one spool of a Carbon 2 without a CANVAS (`elegoo_filament`).
   if (caps.slots === 'canvas' && groups[0].slots.some((slot) => slot.can && slot.can.unit < 0)) $('dv-slots-title').textContent = groups[0].name;
@@ -1023,19 +1037,31 @@ async function editSlot(slot) {
   }));
   select.value = held.filaments.some((one) => one.id === held.filament) ? held.filament : '';
   // A CANVAS's (`elegoo_filament`): the printer's own list, and no "Reset".
-  $('slot-title').textContent = held.canvas ? t('Edit Filament') : t('AMS Materials Setting');
-  $('slot-reset').hidden = Boolean(held.canvas);
+  $('slot-title').textContent = held.canvas || held.own ? t('Edit Filament') : t('AMS Materials Setting');
+  $('slot-reset').hidden = Boolean(held.canvas || held.own);
   $('slot-name').textContent = [held.name, held.type].filter(Boolean).join(' · ');
   $('slot-color').value = held.color || '#ffffff';
-  $('slot-colors').replaceChildren(...held.colors.map((color) => {
-    const swatch = el('button', { type: 'button', className: 'swatch', style: `background:${color}`, title: color });
-    swatch.addEventListener('click', () => { $('slot-color').value = color; });
+  // A Flashforge printer knows its own colours alone: one of those is picked,
+  // by its name, and a slot of another colour starts at the nearest.
+  const palette = held.palette || held.colors.map((color) => ({ name: color, color }));
+  const named = (first) => {
+    if (!held.palette) return;
+    const one = held.palette.find((each) => each.color.toLowerCase() === $('slot-color').value);
+    const words = one ? one.name : '';
+    $('slot-color-name').textContent = first && !held.exact ? fmt(t('%s, the nearest of the printer\'s colors'), words) : words;
+    for (const swatch of $('slot-colors').children) swatch.setAttribute('aria-pressed', String(swatch.title === words));
+  };
+  $('slot-colors').replaceChildren(...palette.map(({ name, color }) => {
+    const swatch = el('button', { type: 'button', className: 'swatch', style: `background:${color}`, title: name });
+    swatch.addEventListener('click', () => { $('slot-color').value = color; named(false); });
     return swatch;
   }));
+  $('slot-color-name').textContent = '';
+  named(true);
   // A Bambu spool with a tag: what it is stands, only its profile is chosen.
   if (held.tagged && !select.value) select.replaceChildren(new Option(held.type, held.filament));
   select.disabled = Boolean(held.tagged);
-  $('slot-color').disabled = Boolean(held.tagged);
+  $('slot-color').disabled = Boolean(held.tagged || held.palette);
   $('slot-colors').hidden = Boolean(held.tagged);
   if (held.tagged) $('slot-reset').hidden = true;
   // "PA Profile": the printer's own results for the filament chosen, once it
@@ -1067,7 +1093,7 @@ async function editSlot(slot) {
   note.textContent = t('Asking the printer for its profiles...');
   const range = () => {
     const one = held.filaments.find((filament) => filament.id === select.value);
-    $('slot-range').textContent = one ? `${t('Nozzle')}: ${one.low} - ${one.high} °C` : '';
+    $('slot-range').textContent = one && one.high ? `${t('Nozzle')}: ${one.low} - ${one.high} °C` : '';
     $('slot-ok').disabled = held.tagged ? !results : !one;
     profiles();
   };
@@ -1157,14 +1183,22 @@ function drawHms(r) {
 // for the printer `on`; the session still refuses what cannot be done.
 async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) {
   // The printer shown when the button was pressed, to the end.
+  deviceState.refused = null;
+  const refused = (error) => {
+    deviceState.refused = { on: JSON.stringify(on), words: error.message, at: Date.now() };
+    throw error;
+  };
   if (!confirmed) {
-    const asked = await call('device_command', { ...on, ...args });
+    const asked = await call('device_command', { ...on, ...args }).catch((error) => {
+      watchDevice(false);
+      return refused(error);
+    });
     if (!asked.confirm) return false;
     if (!await confirmBox(asked.confirm.title, asked.confirm.lines.join('\n\n'), asked.confirm.ok, t('Cancel'))) return false;
   }
   deviceState.busy = true;
   try {
-    await call('device_command', { ...on, ...args, confirmed: true });
+    await call('device_command', { ...on, ...args, confirmed: true }).catch(refused);
     say(t('Sent to the printer.'));
   } finally {
     deviceState.busy = false;
@@ -1174,5 +1208,6 @@ async function deviceCommand(args, { confirmed = false, on = onDevice() } = {}) 
 }
 
 $('dv-pause').addEventListener('click', () => attempt(() => deviceCommand({ action: deviceState.reading && deviceState.reading.state === 'paused' ? 'resume' : 'pause' })));
+$('dv-clear').addEventListener('click', () => attempt(() => deviceCommand({ action: 'clear' })));
 $('dv-stop').addEventListener('click', () => attempt(() => deviceCommand({ action: 'stop' })));
 $('dv-light').addEventListener('click', () => attempt(() => deviceCommand({ action: 'light', on: !(deviceState.reading && deviceState.reading.light) }, { confirmed: true })));

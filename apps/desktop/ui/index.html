@@ -547,7 +547,7 @@
                   <button type="button" class="u1-round" id="dv-pause" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid play" d="M7,4.5l8.5,5.5L7,15.5z"/><path class="pause" d="M7.4,5v10M12.6,5v10"/></svg></button>
                   <button type="button" class="u1-round" id="dv-stop" title="Stop" aria-label="Stop" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><rect class="solid" x="5.5" y="5.5" width="9" height="9" rx="1"/></svg></button>
                 </div>
-                <p class="dv-stage"><span id="dv-said"></span><span id="dv-end"></span></p>
+                <p class="dv-stage"><span id="dv-said"></span><span id="dv-end"></span><button type="button" id="dv-clear" title="Tell the printer that its plate is empty, so that it takes its next print" hidden>Plate cleared</button></p>
               </div>
               <p id="dv-message" class="quiet" hidden></p>
             </section>
@@ -887,7 +887,7 @@
     <h2 id="slot-title">AMS Materials Setting</h2>
     <p id="slot-name" class="quiet"></p>
     <label class="fill-row"><span>Filament</span><select id="slot-filament"></select></label>
-    <label class="fill-row"><span>Color</span><input type="color" id="slot-color"></label>
+    <label class="fill-row"><span>Color</span><span id="slot-color-name" class="quiet"></span><input type="color" id="slot-color"></label>
     <div id="slot-colors" class="dv-swatches"></div>
     <p id="slot-range" class="quiet"></p>
     <label class="fill-row" id="slot-profile-row" hidden><span>PA Profile</span><select id="slot-profile"></select></label>

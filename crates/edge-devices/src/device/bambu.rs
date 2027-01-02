@@ -471,6 +471,7 @@ impl Device for Bambu {
             pause: true,
             resume: true,
             stop: true,
+            clear: false,
             heaters,
             fans,
             speed: Some(SpeedCap::Levels(vec![
@@ -840,7 +841,11 @@ impl Device for Bambu {
             // the reference's `command_upgrade_confirm` (DeviceManager.cpp
             // l.2095) only to a printer that offers that version and is
             // not printing. Never through `send_message_to_printer`.
-            Command::Tool { .. } | Command::Filament { .. } | Command::Spool(_) => {
+            Command::Tool { .. }
+            | Command::Filament { .. }
+            | Command::Spool(_)
+            | Command::Clear
+            | Command::Material(_) => {
                 Err(tr(super::NOT_HERE))
             }
             Command::Update { version } => {

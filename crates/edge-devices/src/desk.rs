@@ -23,9 +23,10 @@ pub struct Desk {
     kinds: Mutex<HashMap<String, &'static str>>,
     /// The cameras of U1s running (`u1_camera`).
     pub monitors: Arc<device::u1_camera::Monitors>,
-    /// The pictures of the files Klipper printers are on.
+    /// The pictures of the files Klipper and Flashforge printers are on.
     pub pictures: Arc<device::klipper_picture::Pictures>,
-    /// The cameras of Centauri Carbons being read (`elegoo_camera`).
+    /// The cameras of Centauri Carbons and Flashforge printers being read
+    /// (`elegoo_camera`).
     pub relays: Arc<device::elegoo_camera::Relays>,
     /// What the CANVASes of Centauri Carbons last said (`elegoo_canvas`).
     pub canvases: Arc<device::elegoo_canvas::Canvases>,
@@ -129,6 +130,11 @@ impl Desk {
                 link: hosts::elegoo::ElegooLink::new(&connection, timeouts)?,
                 relays: self.relays.clone(),
                 canvases: self.canvases.clone(),
+            }),
+            "flashforge" => Box::new(device::flashforge::Flashforge {
+                local: hosts::flashforge::Local::new(&connection, timeouts)?,
+                relays: self.relays.clone(),
+                pictures: self.pictures.clone(),
             }),
             "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
                 http: Http::new(&connection, timeouts)?,

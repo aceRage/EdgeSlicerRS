@@ -31,6 +31,9 @@ pub mod cc2_mock;
 pub mod elegoo_camera;
 pub mod elegoo_canvas;
 pub mod elegoo_filament;
+pub mod flashforge;
+#[cfg(test)]
+mod flashforge_tests;
 pub mod klipper;
 pub mod klipper_picture;
 pub mod octo;
@@ -88,11 +91,14 @@ pub struct JogCap {
 /// What a printer can show and do: what the page draws.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Caps {
-    /// "bambu", "u1", "klipper", "octoprint", "elegoo", "prusalink".
+    /// "bambu", "u1", "klipper", "octoprint", "elegoo", "prusalink",
+    /// "flashforge".
     pub family: &'static str,
     pub pause: bool,
     pub resume: bool,
     pub stop: bool,
+    /// After a print it waits to be told that the plate is empty.
+    pub clear: bool,
     pub heaters: Vec<HeaterCap>,
     pub fans: Vec<FanCap>,
     pub speed: Option<SpeedCap>,
@@ -106,7 +112,7 @@ pub struct Caps {
     pub tools: usize,
     /// The time-lapses it keeps, through `Device::files` ("timelapse").
     pub timelapse: bool,
-    /// "ams", "toolheads" or "canvas".
+    /// "ams", "toolheads", "canvas" or "ifs" (a Flashforge printer's).
     pub slots: Option<&'static str>,
     pub camera: bool,
     /// The camera is a page of the printer's own that plays it with scripts
@@ -252,6 +258,8 @@ pub enum Command {
     Pause,
     Resume,
     Stop,
+    /// The plate is empty: the printer may take its next print.
+    Clear,
     Temperature {
         heater: String,
         target: f64,
@@ -283,6 +291,8 @@ pub enum Command {
     },
     /// What a slot of a CANVAS, or the one spool without, is said to hold.
     Spool(elegoo_filament::Spool),
+    /// What a Flashforge printer's slot is said to hold.
+    Material(flashforge::Material),
     /// Millimetres of filament, negative to draw it back.
     Extrude(f64),
     /// "Update firmware" to the version the person was shown.
@@ -408,6 +418,7 @@ pub fn command_of(args: &Value) -> Result<Command, String> {
         "pause" => Command::Pause,
         "resume" => Command::Resume,
         "stop" => Command::Stop,
+        "clear" => Command::Clear,
         "temperature" => Command::Temperature {
             heater: text("heater")?,
             target: number("target")?,
@@ -548,6 +559,24 @@ pub fn gate(
             confirm(
                 tr("Cancel print"),
                 tr("Are you sure you want to cancel this print?"),
+                false,
+            )
+        }
+        Command::Clear => {
+            if !caps.clear {
+                return refuse(&tr(NOT_HERE));
+            }
+            if !matches!(state, "finished" | "cancelled") {
+                return refuse(&tr(
+                    "The printer is not waiting for its plate to be cleared.",
+                ));
+            }
+            confirm(
+                tr("Plate cleared"),
+                fill(
+                    &tr("Is the plate of %s empty? It takes its next print after this."),
+                    &[&printer],
+                ),
                 false,
             )
         }
@@ -751,6 +780,27 @@ pub fn gate(
                 false,
             )
         }
+        Command::Material(material) => {
+            let name = (material.slot + 1).to_string();
+            let slots = reading.slots.iter().flat_map(|(_, slots)| slots);
+            let Some(can) = slots
+                .filter(|slot| slot.name == name)
+                .find_map(|slot| slot.can.as_ref())
+            else {
+                return refuse(&tr("The printer does not report this slot."));
+            };
+            if let Some(why) = &can.edit {
+                return refuse(why);
+            }
+            confirm(
+                tr("Edit Filament"),
+                set(
+                    &name,
+                    format!("{}, {}", material.kind, tr(material.colour.0)),
+                ),
+                false,
+            )
+        }
         Command::Extrude(mm) => {
             if !caps.jog.as_ref().is_some_and(|jog| jog.extrude) {
                 return refuse(&tr(NOT_HERE));
@@ -877,6 +927,7 @@ pub fn caps_json(caps: &Caps) -> Value {
         "pause": caps.pause,
         "resume": caps.resume,
         "stop": caps.stop,
+        "clear": caps.clear,
         "heaters": caps.heaters.iter().map(|h| json!({ "id": h.id, "label": h.label, "max": h.max, "settable": h.settable })).collect::<Vec<_>>(),
         "fans": caps.fans.iter().map(|f| json!({ "id": f.id, "label": f.label, "settable": f.settable })).collect::<Vec<_>>(),
         "speed": match &caps.speed {

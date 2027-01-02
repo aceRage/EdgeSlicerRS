@@ -745,3 +745,10 @@ The network could not be searched (%s).	hosts/flashforge.rs
 Check Code	a Flashforge printer's, as its screen names it
 Searching…	hosts.js
 Ask the local network once which Flashforge printers are on it	index.html
+The printer is not waiting for its plate to be cleared.	device/mod.rs
+Plate cleared	device/mod.rs, a Flashforge printer's
+Is the plate of %s empty? It takes its next print after this.	device/mod.rs
+The printer does not say which filaments this file prints with: each tool prints from the slot of its number.	hosts/flashforge.rs
+What the slots hold changed since it was shown. Look at it again.	hosts/flashforge.rs
+%s, the nearest of the printer's colors	device.js
+Tell the printer that its plate is empty, so that it takes its next print	index.html

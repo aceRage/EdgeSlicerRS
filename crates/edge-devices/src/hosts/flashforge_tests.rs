@@ -504,3 +504,80 @@ fn a_search_asks_only_where_it_is_told() {
         assert!(search(Place::Network, Duration::ZERO).is_err());
     });
 }
+
+#[test]
+fn a_file_on_the_printer_is_listed_shown_and_printed_again() {
+    let (printer, state) = flashforge(creator_5_pro());
+    let host = host(&printer);
+    let files = host.files().unwrap().unwrap();
+    let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["Gear.gcode.3mf", "Old bracket.gcode"]);
+    assert!(
+        files
+            .iter()
+            .all(|file| file.printable && file.print_time.is_none())
+    );
+    let picture = host.thumbnail("Gear.gcode.3mf").unwrap().unwrap();
+    assert_eq!(picture, super::mock::PNG);
+    assert!(host.thumbnail("None.gcode").unwrap().is_err());
+    // Nothing on the printer is deleted.
+    assert!(host.delete("Gear.gcode.3mf").is_err());
+
+    let options = Options {
+        leveling: true,
+        ..Options::default()
+    };
+    let check = host.start_check("Gear.gcode.3mf", &options).unwrap();
+    assert!(!check.busy);
+    assert!(check.advice.starts_with("Leveling before print\n"));
+    assert!(
+        check
+            .advice
+            .ends_with("T1 → 1: PLA\nT2 → 2: PLA\nT3 → 3: PETG")
+    );
+    // The slots are others than the person read.
+    let slots = |state: &mut State, kind: &str| {
+        state.detail["matlStationInfo"]["slotInfos"][0]["materialName"] = json!(kind);
+    };
+    slots(&mut state.lock().unwrap(), "ABS");
+    let changed = host.print_confirmed("Gear.gcode.3mf", &options, &check.advice);
+    assert!(changed.unwrap_err().contains("changed since"));
+    slots(&mut state.lock().unwrap(), "PLA");
+    assert!(printer.got().iter().all(|got| got.url != "/printGcode"));
+    host.print_confirmed("Gear.gcode.3mf", &options, &check.advice)
+        .unwrap();
+    let got = printer.got();
+    let sent = got.iter().find(|got| got.url == "/printGcode").unwrap();
+    let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(
+        (&sent["fileName"], &sent["levelingBeforePrint"]),
+        (&json!("Gear.gcode.3mf"), &json!(true))
+    );
+    assert_eq!(sent["materialMappings"][2]["slotId"], 3);
+    assert_eq!(sent["materialMappings"].as_array().unwrap().len(), 3);
+    // Now it prints: nothing goes over it.
+    let check = host.start_check("Old bracket.gcode", &options).unwrap();
+    assert!(check.busy && check.advice.is_empty());
+    assert!(
+        host.print_confirmed("Old bracket.gcode", &options, "")
+            .is_err()
+    );
+}
+
+#[test]
+fn a_file_s_own_filaments_are_read_where_the_printer_tells_them() {
+    let detail = |tools: Value| {
+        json!({ "code": 0, "gcodeListDetail": [
+            { "gcodeFileName": "Vase.3mf", "printingTime": 3600, "totalFilamentWeight": 12.5, "gcodeToolDatas": tools },
+            { "gcodeFileName": "bad\u{7}name.3mf" }, 7, { "gcodeFileName": "" },
+        ] })
+    };
+    let all = files_in(&detail(json!([
+        { "toolId": 2, "materialName": "PLA", "materialColor": "#2E54DD" },
+        { "toolId": 2, "materialName": "PLA" }, { "toolId": 9e18 }, { "toolId": -1 },
+    ])));
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0.print_time, Some(3600));
+    assert_eq!(all[0].0.filament_type, "PLA");
+    assert_eq!((all[0].1.len(), all[0].1[0].index), (1, 2));
+}

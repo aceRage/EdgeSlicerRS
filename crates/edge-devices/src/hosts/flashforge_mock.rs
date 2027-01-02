@@ -208,6 +208,14 @@ fn control(detail: &mut Value, cmd: &str, args: &Value) {
                 _ => return,
             });
         }
+        "msConfig_cmd" => {
+            let Some(at) = args["slot"].as_u64().filter(|slot| (1..=4).contains(slot)) else {
+                return;
+            };
+            let slot = &mut detail["matlStationInfo"]["slotInfos"][at as usize - 1];
+            slot["materialName"] = args["mt"].clone();
+            slot["materialColor"] = args["rgb"].clone();
+        }
         "stateCtrl_cmd" if args["action"] == "setClearPlatform" => {
             detail["status"] = json!("ready");
         }

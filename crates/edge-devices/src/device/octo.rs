@@ -260,8 +260,12 @@ impl Device for Octo {
                 json!({ "command": "extrude", "amount": mm }),
             ),
             Command::Tool { .. }
- | Command::Filament { .. }
- | Command::Update { .. } | Command::Spool(_) | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
+            | Command::Filament { .. }
+            | Command::Update { .. }
+            | Command::Spool(_)
+            | Command::Clear
+            | Command::Material(_)
+            | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
         }
     }
 }

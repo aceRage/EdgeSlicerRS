@@ -35,8 +35,10 @@ The EdgeSlicer Mobile Hub: phones on your network see and control your printers.
       Whether your phone reaches the hub from anywhere, through your own
       Tailscale on this computer and the phone. Off until turned on.
   edge-hub add --name NAME --address ADDRESS [--type TYPE] [--model MODEL] [--key]
+                 [--serial NUMBER]
       Adds a printer. TYPE: octoprint (also Klipper; the default),
-      elegoolink, prusalink. --key: its key or password, asked for.
+      elegoolink, prusalink, flashforge. --key: its key, password or check
+      code, asked for. --serial: a Flashforge printer's serial number.
   edge-hub list            The printers
   edge-hub remove ID       Forgets a printer
 
@@ -436,10 +438,14 @@ fn decide(folder: &Path, code: Option<&str>) -> Result<(), String> {
 fn add(folder: &Path, options: &Options) -> Result<(), String> {
     let address = options.value("--address")?.ok_or("--address is needed")?;
     let host_type = options.value("--type")?.unwrap_or("octoprint");
-    if !["octoprint", "elegoolink", "prusalink"].contains(&host_type) {
+    if !["octoprint", "elegoolink", "prusalink", "flashforge"].contains(&host_type) {
         return Err(format!(
             "{host_type} is not a type this hub can ask (edge-hub help)"
         ));
+    }
+    let serial = options.value("--serial")?.unwrap_or_default();
+    if host_type == "flashforge" && (serial.is_empty() || !options.has("--key")) {
+        return Err("A Flashforge printer needs --serial and --key (its check code)".into());
     }
     let key = if options.has("--key") {
         eprint!("Key or password: ");
@@ -459,6 +465,7 @@ fn add(folder: &Path, options: &Options) -> Result<(), String> {
         host_type,
         options.value("--model")?.unwrap_or_default(),
         key.as_deref(),
+        serial,
     )?;
     println!("{id}");
     Ok(())
@@ -471,6 +478,7 @@ pub fn put(
     host_type: &str,
     model: &str,
     key: Option<&str>,
+    serial: &str,
 ) -> Result<String, String> {
     make(folder)?;
     let mut list = Kept::open(Some(folder.to_owned()));
@@ -491,6 +499,7 @@ pub fn put(
         host_type: host_type.into(),
         print_host: address,
         printer_model: model.into(),
+        serial: serial.into(),
         has_key: key.is_some(),
         has_login: login.is_some(),
         ..Device::default()
