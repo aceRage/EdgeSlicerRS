@@ -126,7 +126,7 @@
   background: var(--surface-overlay);
   color: var(--text-2);
   font-size: var(--size-caps);
-  line-height: 14px;
+  line-height: calc(14px * var(--text));
   white-space: nowrap;
   pointer-events: auto;
   cursor: pointer;
@@ -200,15 +200,15 @@
   width: calc(63ch + var(--space-2) + var(--space-3));
   max-width: 46%;
   padding: var(--space-1) 0;
-  font: var(--size-small)/17px var(--font-mono);
+  font: var(--size-small)/calc(17px * var(--text)) var(--font-mono);
   overflow: hidden;
 }
 .gl-gcode-lines { flex: 1; min-height: 0; overflow: hidden; }
 .gl-gcode-line {
-  height: 17px;
+  height: calc(17px * var(--text));
   padding: 0 var(--space-3) 0 var(--space-2);
   border-left: 2px solid transparent;
-  font: var(--size-small)/17px var(--font-mono);
+  font: var(--size-small)/calc(17px * var(--text)) var(--font-mono);
   white-space: pre;
   overflow: hidden;
   text-overflow: clip;

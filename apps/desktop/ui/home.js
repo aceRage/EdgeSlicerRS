@@ -50,8 +50,7 @@ const Home = (() => {
     const days = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86400000);
     if (days !== 0 && days !== 1) return new Intl.DateTimeFormat(spoken(), { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
     const day = new Intl.RelativeTimeFormat(spoken(), { numeric: 'auto' }).format(-days, 'day');
-    const clock = new Intl.DateTimeFormat(spoken(), { hour: 'numeric', minute: '2-digit' }).format(date);
-    return `${day.charAt(0).toLocaleUpperCase(spoken())}${day.slice(1)} ${clock}`;
+    return `${day.charAt(0).toLocaleUpperCase(spoken())}${day.slice(1)} ${Prefs.clock(date)}`;
   }
 
   // "4.2 MB", in the language shown.

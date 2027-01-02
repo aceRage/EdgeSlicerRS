@@ -93,7 +93,7 @@ body.has-menubar #strip, body.has-menubar #frame { min-height: 0; }
 /* Preferences (prefs.js): the search, a tab for each page, its sections as
    cards that fold, the page scrolling within a window of one size; a setting
    that goes with the one above it ("every") set in by a step. */
-#prefs { width: min(740px, calc(100vw - 32px)); }
+#prefs { width: min(740px * var(--room), calc(100vw - 32px)); }
 .prefs-tools { display: flex; align-items: center; gap: var(--space-2); }
 .prefs-tools > input { flex: 0 1 260px; min-width: 0; margin-right: auto; }
 #prefs-tabs { flex-wrap: wrap; }

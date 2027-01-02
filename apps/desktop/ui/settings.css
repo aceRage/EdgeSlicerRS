@@ -8,7 +8,7 @@
    has it to give: 300 px in a narrow window, up to 380 px in a wide one.
    Under 761 px the page is one column (style.css), which this leaves be. */
 @media (min-width: 761px) {
-  #plater { --side-track: clamp(300px, min(24vw, 100% - var(--stage-min) - var(--columns)), 380px); }
+  #plater { --side-track: clamp(var(--side-min), min(24vw * var(--room), 100% - var(--stage-min) - var(--columns)), 380px * var(--room)); }
   /* A width dragged (app.js, kept by the session): the person's, never
      less than --side-min, and never leaving the stage less than
      --stage-min. */
@@ -519,7 +519,7 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .gb-editor:focus-within { border-color: var(--accent); }
 .gb-gutter { flex: none; min-width: 44px; overflow: hidden; border-right: 1px solid var(--line-1); }
 .gb-page { position: relative; flex: 1; min-width: 0; overflow: hidden; }
-.gb-drawn, .gb-numbers, textarea.gb-text { margin: 0; padding: var(--space-2); font: 12px/18px var(--font-mono); letter-spacing: 0; tab-size: 4; white-space: pre; }
+.gb-drawn, .gb-numbers, textarea.gb-text { margin: 0; padding: var(--space-2); font: max(9px, 12px * var(--text))/calc(18px * var(--text)) var(--font-mono); letter-spacing: 0; tab-size: 4; white-space: pre; }
 .gb-drawn { position: absolute; top: 0; left: 0; color: var(--text-1); pointer-events: none; }
 .gb-numbers { color: var(--text-3); text-align: right; }
 .gb-line-error { color: var(--danger); font-weight: 700; }

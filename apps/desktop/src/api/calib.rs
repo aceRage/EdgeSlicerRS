@@ -695,7 +695,7 @@ impl Session {
             let state = lock(&self.state);
             let shown = &state.projects[state.active_index()];
             let blank = shown.blank();
-            if !blank && state.projects.len() >= super::MAX_OPEN {
+            if !blank && state.projects.len() >= state.max_open() {
                 return Ok(state.listing_with(serde_json::json!({ "full": true })));
             }
             let mut choices = shown.choices.clone();
@@ -792,7 +792,7 @@ impl Session {
         let at = if state.projects[shown].blank() {
             shown
         } else {
-            if state.projects.len() >= super::MAX_OPEN {
+            if state.projects.len() >= state.max_open() {
                 return Ok(state.listing_with(serde_json::json!({ "full": true })));
             }
             let name = state.untitled();

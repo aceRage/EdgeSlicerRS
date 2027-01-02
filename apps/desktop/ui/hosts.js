@@ -960,7 +960,7 @@ function storageModified(seconds) {
   if (!seconds || seconds <= 0) return '';
   const d = new Date(seconds * 1000);
   const two = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${Prefs.clock(d)}`;
 }
 
 function storageNote(text, kind = 'quiet') {

@@ -1092,6 +1092,7 @@ async function showSidebar() {
   const count = project.filament_count;
   const lists = fromPresets && choices.machine ? await presetsOf(choices.vendor, choices.machine, settled.nozzles && settled.nozzles.plate) : null;
   const offered = lists ? lists.filaments : [];
+  const shadowed = lists ? lists.shadowed_filaments || [] : [];
   Filaments.closePicker();
   Filaments.head(project);
   Mixes.show(project);
@@ -1102,11 +1103,13 @@ async function showSidebar() {
       list.dataset.filament = index + 1;
       // A filament past the last chosen prints with the last, as the engine has it;
       // the person's own presets first, "* " before one with something set over it.
+      // the library's own left out where the printer has its own of it, but for the one it is on.
+      const on = choices.filaments[Math.min(index, choices.filaments.length - 1)];
       Presets.fillList(list, {
         inside: lists ? lists.inside_filaments || [] : [],
         user: lists ? lists.user_filaments : [],
-        system: offered,
-        value: choices.filaments[Math.min(index, choices.filaments.length - 1)],
+        system: offered.filter((one) => one === on || !shadowed.includes(one)),
+        value: on,
         modified: Presets.on('filament', index + 1).modified,
         favorites: lists ? lists.favorite_filaments || [] : [],
       });
@@ -1669,7 +1672,7 @@ const measuring = document.createElement('canvas').getContext('2d');
 function nameLines(name, width) {
   // In the tile's own face and size (style.css: --size-small, --font-ui).
   const style = getComputedStyle(document.documentElement);
-  measuring.font = `${style.getPropertyValue('--size-small').trim()} ${style.getPropertyValue('--font-ui').trim()}`;
+  measuring.font = `${Prefs.textPx('--size-small')}px ${style.getPropertyValue('--font-ui').trim()}`;
   const fits = (text) => measuring.measureText(text).width <= width;
   if (fits(name)) return [name];
   const tokens = name.split(/(?<=[ _\-.])/);

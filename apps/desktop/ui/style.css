@@ -89,20 +89,25 @@
 
   --font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
-  --size-caps: 10.5px;         /* group labels, in capitals */
-  --size-small: 11.5px;        /* hints, units, a table's head */
-  --size-label: 12px;          /* labels */
-  --size-body: 13px;           /* everything else */
-  --size-title: 15px;          /* a dialog's title */
-  --size-page: 18px;           /* a page's title */
+  /* "Text size" (Preferences > General, prefs.js): 0.8 to 1.2. What holds
+     text follows it, icons and drawings do not; no text goes under 9px
+     (TextSize.hpp `font_points`). */
+  --text: 1;
+  --room: max(1, var(--text)); /* for what has to stay as wide as at 1 (`room`) */
+  --size-caps: max(9px, 10.5px * var(--text));         /* group labels, in capitals */
+  --size-small: max(9px, 11.5px * var(--text));        /* hints, units, a table's head */
+  --size-label: max(9px, 12px * var(--text));          /* labels */
+  --size-body: max(9px, 13px * var(--text));           /* everything else */
+  --size-title: max(9px, 15px * var(--text));          /* a dialog's title */
+  --size-page: max(9px, 18px * var(--text));           /* a page's title */
   --caps-spacing: 0.08em;
 
-  --control-s: 22px;
-  --control-m: 28px;
-  --control-l: 32px;
+  --control-s: calc(22px * var(--room));
+  --control-m: calc(28px * var(--room));
+  --control-l: calc(32px * var(--room));
   --bar-height: 40px;          /* the tab bar, and the strip's head beside it */
   --menubar-height: 28px;      /* the menu bar, in a browser only (menu.css) */
-  --side-min: 300px;           /* the sidebar dragged narrowest (src/api/layout.rs SIDEBAR_MIN) */
+  --side-min: calc(300px * var(--room));           /* the sidebar dragged narrowest (src/api/layout.rs SIDEBAR_MIN) */
   --stage-min: 420px;          /* the stage left beside a sidebar dragged wide (STAGE_MIN) */
   --grip: 8px;                 /* what is dragged at an edge: the sidebar's */
 
@@ -271,7 +276,7 @@ button {
   background: transparent;
   color: var(--text-1);
   font: inherit;
-  line-height: 16px;
+  line-height: calc(16px * var(--text));
   cursor: pointer;
   transition: background-color var(--time-fast) var(--ease), border-color var(--time-fast) var(--ease), color var(--time-fast) var(--ease);
 }
@@ -979,7 +984,7 @@ dialog .row button { min-width: 84px; }
   border-radius: var(--radius-s);
   background: var(--surface-float);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: max(9px, 12px * var(--text));
   line-height: 1;
 }
 .tile:hover .close, .tile .close:focus-visible { display: grid; }
@@ -1206,14 +1211,14 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 #mixes-head { margin-top: 2px; }
 .mix-name { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; padding: 0 var(--space-2); border: 0; background: none; color: var(--text-1); text-align: left; }
 .mix-name:disabled { color: var(--text-2); }
-.mix-how { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font: 11px var(--font-mono); }
+.mix-how { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font: max(9px, 11px * var(--text)) var(--font-mono); }
 .mix-dialog form { display: grid; gap: var(--space-3); width: min(420px, 80vw); }
 .mix-dialog [hidden] { display: none; }
 #mix-ways button { flex: 1; }
 .mix-colour { height: 44px; border-radius: var(--radius-m); background: var(--surface-well); box-shadow: inset 0 0 0 1px var(--line-swatch); }
 .mix-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--space-2); }
 .mix-row { display: grid; grid-template-columns: 160px minmax(0, 1fr) 56px; align-items: center; gap: var(--space-2); }
-.mix-row output { color: var(--text-2); font: 12px var(--font-mono); text-align: right; }
+.mix-row output { color: var(--text-2); font: max(9px, 12px * var(--text)) var(--font-mono); text-align: right; }
 .mix-row input[type="range"] { accent-color: var(--accent); }
 .mix-row input[type="text"] { grid-column: 2 / 4; font-family: var(--font-mono); }
 .mix-row select { grid-column: 2 / 4; }
@@ -1252,7 +1257,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .match-rows { display: grid; gap: 2px; margin: 0; padding: 0; max-height: 34vh; overflow-y: auto; list-style: none; }
 .match-row { display: grid; grid-template-columns: auto 16px auto 90px minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); padding: 2px 0; }
 .match-row > svg { width: 14px; height: 14px; fill: none; stroke: var(--text-2); stroke-width: 1.4; }
-.match-made { font: 12px var(--font-mono); }
+.match-made { font: max(9px, 12px * var(--text)) var(--font-mono); }
 .match-grade { color: var(--text-2); font-size: var(--size-small); }
 .match-grade.far { color: var(--warn); }
 .match-note { color: var(--warn); font-size: var(--size-small); }
@@ -1333,7 +1338,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   --stage-inset: var(--space-3);
   --stage-left: 84px;
   --stage-right: 104px;
-  --legend-width: 280px;
+  --legend-width: calc(280px * var(--room));
   position: relative;
   min-width: 0;
   container-type: size;
@@ -1425,7 +1430,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   font-size: var(--size-label);
 }
 /* With a figure for each line type it takes a third more. */
-#stage:has(#legend:not([hidden]):not(.folded) td.figure) { --legend-width: 412px; }
+#stage:has(#legend:not([hidden]):not(.folded) td.figure) { --legend-width: calc(412px * var(--room)); }
 #legend-head { display: flex; align-items: center; gap: var(--space-1); }
 #legend-head select { height: var(--control-s); font-size: var(--size-label); }
 #legend-fold svg { transition: transform var(--time) var(--ease); }

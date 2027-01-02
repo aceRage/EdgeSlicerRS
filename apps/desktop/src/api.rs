@@ -101,9 +101,10 @@ use edge_gcode::role_name;
 use edge_geom::{Point2, unscaled};
 use serde_json::{Value, json};
 
-/// The most projects a window keeps open (ProjectSessions.hpp
-/// `default_max_open`): each one stays loaded, slices included.
-pub const MAX_OPEN: usize = 8;
+/// The most projects a window can be set to keep open (ProjectSessions.hpp
+/// `max_max_open`): each one stays loaded, slices included. What it is set
+/// to is [`State::max_open`].
+pub const MAX_OPEN: usize = 16;
 
 /// What a project that has no file yet goes by.
 const UNTITLED: &str = "Untitled";
@@ -1196,11 +1197,18 @@ impl State {
         from + 1
     }
 
+    /// How many projects stay open ("Maximum open projects").
+    fn max_open(&self) -> usize {
+        prefs::number(&self.store.data.prefs, prefs::OPEN_PROJECTS)
+            .map_or(MAX_OPEN, |most| most as usize)
+            .clamp(2, MAX_OPEN)
+    }
+
     /// The strip: every open project in order, and which is shown.
     fn listing(&self) -> Value {
         json!({
             "active": self.active,
-            "max_open": MAX_OPEN,
+            "max_open": self.max_open(),
             "projects": self.projects.iter().map(Project::tile).collect::<Vec<_>>(),
         })
     }
@@ -2072,7 +2080,7 @@ impl Session {
             let id = state.active;
             return state.listing_with(json!({ "id": id }));
         }
-        if state.projects.len() >= MAX_OPEN {
+        if state.projects.len() >= state.max_open() {
             return state.listing_with(json!({ "full": true }));
         }
         let name = state.untitled();
@@ -2096,7 +2104,7 @@ impl Session {
                 return Some(state.listing_with(json!({ "id": id, "already": true })));
             }
             let blank = state.projects[state.active_index()].blank();
-            (!blank && state.projects.len() >= MAX_OPEN)
+            (!blank && state.projects.len() >= state.max_open())
                 .then(|| state.listing_with(json!({ "full": true })))
         };
         if let Some(answer) = place(&mut lock(&self.state)) {
@@ -2423,6 +2431,11 @@ impl Session {
         }
         let detail = project.detail();
         printers::remember(&mut state, at, args);
+        let picked = (args.get("process").is_some()).then(|| state.projects[at].choices.clone());
+        drop(state);
+        if let Some(choices) = picked {
+            self.last_process(&choices);
+        }
         Ok(detail)
     }
 
@@ -2852,6 +2865,7 @@ impl Session {
             return Err(i18n::tr(edit::OVER_THE_EDGE));
         }
         self.last_used(&choices, file.settings.as_deref());
+        self.last_process(&choices);
         // The presets are found before anything starts, so a name that
         // is not there is said at once.
         // Nobody may have looked at the nozzles since one was changed.
@@ -3944,8 +3958,10 @@ mod tests {
 
     #[test]
     fn a_window_keeps_no_more_projects_than_it_may() {
+        // "Maximum open projects": eight until it is set.
+        const MOST: usize = 8;
         let session = Arc::new(Session::new(None));
-        for _ in 1..MAX_OPEN {
+        for _ in 1..MOST {
             ask(&session, "project_set", json!({ "wall_loops": 3 }));
             assert!(
                 ask(&session, "project_new", json!({}))
@@ -3954,18 +3970,18 @@ mod tests {
             );
         }
         let names = strip(&session);
-        assert_eq!(names.len(), MAX_OPEN);
-        assert_eq!(names[MAX_OPEN - 1], format!("Untitled {MAX_OPEN}*"));
+        assert_eq!(names.len(), MOST);
+        assert_eq!(names[MOST - 1], format!("Untitled {MOST}*"));
         // The last one is untouched, so a file may still take its place.
         let small = open(&session, SMALL);
-        assert_eq!(strip(&session)[MAX_OPEN - 1], "twopart_groups*");
+        assert_eq!(strip(&session)[MOST - 1], "twopart_groups*");
         // Now the window is full: nothing more is added, and it says so.
         let full = ask(&session, "project_new", json!({}));
         assert_eq!(full["full"], true);
-        assert_eq!(full["max_open"], MAX_OPEN);
+        assert_eq!(full["max_open"], MOST);
         let full = ask(&session, "project_open", json!({ "path": reference(BARE) }));
         assert_eq!(full["full"], true);
-        assert_eq!(strip(&session).len(), MAX_OPEN);
+        assert_eq!(strip(&session).len(), MOST);
         // A file open already is still shown.
         ask(&session, "project_select", json!({ "id": 1 }));
         let shown = ask(
@@ -3984,8 +4000,28 @@ mod tests {
         );
         ask(&session, "project_new", json!({}));
         let names = strip(&session);
-        assert_eq!(names.len(), MAX_OPEN);
-        assert_eq!(names[MAX_OPEN - 1], "Untitled 3*");
+        assert_eq!(names.len(), MOST);
+        assert_eq!(names[MOST - 1], "Untitled 3*");
+        // One more may be open, or only two: those open stay.
+        let most = |count: u32| {
+            let args = json!({ "key": "project_strip_max_open", "value": count.to_string() });
+            ask(&session, "preference_set", args);
+        };
+        most(9);
+        ask(&session, "project_set", json!({ "wall_loops": 3 }));
+        assert!(
+            ask(&session, "project_open", json!({ "path": reference(BARE) }))
+                .get("full")
+                .is_none()
+        );
+        assert_eq!(strip(&session).len(), 9);
+        most(1);
+        let full = ask(&session, "project_new", json!({}));
+        assert_eq!(
+            (&full["full"], &full["max_open"]),
+            (&json!(true), &json!(2))
+        );
+        assert_eq!(strip(&session).len(), 9);
     }
 
     #[test]

@@ -334,7 +334,7 @@ function drawProgress(caps, r, answer) {
   // `update_left_time`: when it will be done, by this computer's clock.
   const running = r && ['printing', 'preparing', 'paused'].includes(r.state) && r.left;
   $('dv-end').textContent = running
-    ? t('Estimated finish time: ') + new Date(Date.now() + r.left * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    ? t('Estimated finish time: ') + Prefs.clock(new Date(Date.now() + r.left * 1000)) : '';
   const message = r ? (r.message === r.said ? '' : r.message) : (answer.error === answer.said ? '' : answer.error);
   $('dv-message').hidden = !message;
   $('dv-message').textContent = message || '';

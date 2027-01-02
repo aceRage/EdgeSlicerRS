@@ -5594,20 +5594,22 @@ adding an STL to the project, after which "Export all" was off again
 
 ## 18. Preferences
 
-Read from `Preferences.cpp` (`create_general_page` l.1917, `create_ultra_page`
-l.2480; the "Develop" page is built only when `BBL_RELEASE_TO_PUBLIC` is 0,
-and it is 1) and the defaults of `AppConfig.cpp` (`set_defaults`).
+Read from `Preferences.cpp` (`create_page_general` l.2510 to
+`create_page_advanced` l.3183) and the defaults of `AppConfig.cpp`
+(`set_defaults`).
 
 ### How it is made
 
 The dialog is described by the session (`src/api/prefs.rs`, `preferences`):
-its two pages, "General" and "Extras", their groups, and each setting's
-key, label and tooltip (message ids, put in the language by the page),
-kind (on/off, a list, a number with its range and unit) and value.
-`ui/prefs.js` draws it (a tab for each page, a card for each group, the
-page's own lists) and keeps what OK changes through `preference_set`,
-which checks a value and puts a number within its range as the
-reference's fields do. Every value is kept in `settings.json`'s `app`
+its six pages ("General", "3D View", "Projects & Files", "Slicing &
+Presets", "Printers & Network", "Apps & Advanced"), their sections, and
+each setting's key, label and tooltip (message ids, put in the language by
+the page), kind (on/off, a list, a number with its range and unit, words, a
+folder) and value. `ui/prefs.js` draws it: a tab for each page, a card for
+each section, which folds and stays so (`preferences_sections`), a search
+through all of them, the page's own lists. It keeps what OK changes through
+`preference_set`, which checks a value and puts a number within its range as
+the reference's fields do. Every value is kept in `settings.json`'s `app`
 section, under the reference's own key, beside the language (section 8);
 a setting not set reads its reference default. A setting under another
 ("every") is off while that one is. Cancel keeps nothing.
@@ -5618,63 +5620,73 @@ a setting not set reads its reference default. A setting under another
 feature this app does not have (it is not drawn as a switch that does
 nothing).
 
-| Page / group | Setting (key) | Here |
+| Page / section | Setting (key) | Here |
 | --- | --- | --- |
-| General / General Settings | "Language" (`language`) | built (section 16) |
+| General / Language and region | "Language" (`language`) | built (section 16) |
 | | "Login Region" | not shown: there is no cloud account |
 | | "Units" (`use_inches`): "Metric (mm, g)", "Imperial (in, oz)" | built: the Move and Scale tools' Position and Size in inches (typed in inches, kept in mm: `GizmoObjectManipulation` `in_to_mm` 25.4), Preview's "Total Filament" and the slice's statistics in in and oz (`GCodeViewer.cpp`, 28.34952 g to the ounce) |
-| | "Default Page" (Home, Prepare) | **added**, in "Startup" (`default_page`) |
-| | "Camera style" (`camera_navigation_style`): Default, Touchpad | built: Touchpad turns the view with Alt and moves it with Shift as the pointer moves, no button held (`is_camera_rotate`, `is_camera_pan`) |
+| General / Startup | "Default Page" (Home, Prepare) | **added**, in "Startup" (`default_page`) |
 | | "Allow only one EdgeSlicer instance" | not shown: one window; on a Mac the system keeps one instance |
+| | "Show splash screen", "Show Tip of the day…", "Check for new versions…", "Update channel", "Sign in to my Snapmaker account…" | not shown: no splash, no tips, no network calls at the start; a sign-in to the Snapmaker account is kept until it is signed out (section "Device") |
+| | "Reopen the open projects at the next start" (`project_strip_restore_session`, off) | built (section 5): `session_keep` as the window closes (how many were `kept`, and the names of those that `failed`, with why), `session_reopen` at the start (the strip, the ids `reopened`, and of each that `failed` its name, the error and where its copy is) |
+| | "Use 12-hour time format" (`use_12h_time_format`, off) | built: every clock time of the page goes through `Prefs.clock`. **differs**: it is written as the language shown writes it ("9:05 PM", "午後9:05"), where the reference has AM and PM in every one. Off, which it is until it is set, is 24-hour in every language, as there |
+| General / Updates and presets | "Auto sync user presets…", "Update built-in Presets automatically." | not shown: no cloud, no profile updates |
+| General / Appearance | "Enable Dark mode" (`dark_color_mode`) | built on every system. **differs**: until it is set the page follows the system (the reference on Windows starts light, elsewhere follows the system); set, it is dark or light whatever the system |
+| | "Text size" (`text_size`, 80, 90, 95, 100, 110 or 120 %) | built, at once where the reference needs a restart: `--text` in `style.css`, which every size of text, and what holds it, is made of. Icons, drawings and the 3D view keep theirs, no text goes under 9 px, and the sidebar, the legend and this dialog get wider with a larger text (`TextSize.hpp`) |
+| | "Color set", "Settings pages" | built |
+| 3D View / Camera and mouse | "Camera style" (`camera_navigation_style`): Default, Touchpad | built: Touchpad turns the view with Alt and moves it with Shift as the pointer moves, no button held (`is_camera_rotate`, `is_camera_pan`) |
 | | "Zoom to mouse position" (`zoom_to_mouse`) | built; also View > the 3D view's menu, which sets the same setting. **differs** from before: off unless set, the reference's default (the page had it on) |
 | | "Use free camera" (`use_free_camera`) | built: the view turns about the camera's own axes, not kept upright (`rotate_local_around_target`) |
 | | "Swap pan and rotate mouse buttons" (`swap_mouse_buttons`) | built: the right button turns the view, the left (away from an object) moves it |
 | | "Reverse mouse zoom" (`reverse_mouse_wheel_zoom`) | built; also in the 3D view's menu |
-| | "Allow high/low temperature filament mixing" | **added**: asked about when it is turned on, as there ("High and Low Temperature Material Mixing Risk"); what is held back and what is said follow at once (section 2) |
-| | Tool panel opacity, selection highlight | not yet: the tool panels and the selection are drawn one way |
 | | "Orbit speed multiplier" (`camera_orbit_mult`, 0.05 to 2) | built |
-| | "Default preview view type" (`preview_default_view_type`): Automatic, Last used, a view type | built: a project's Preview opens in it (Automatic: Filament for a print in several filaments, Line Type otherwise; Last used: the one last picked, kept as `preview_last_view_type`); one picked by hand stays with the project. Only the view types Preview has are offered |
+| 3D View / Selection and tool panels | Tool panel opacity, selection highlight | not yet: the tool panels and the selection are drawn one way |
+| | "Hide other plates while moving" | built |
+| | "Bottom-referenced Z position", "Move arrows follow the view" | not yet |
+| 3D View / G-code preview | "Default preview view type" (`preview_default_view_type`): Automatic, Last used, a view type | built: a project's Preview opens in it (Automatic: Filament for a print in several filaments, Line Type otherwise; Last used: the one last picked, kept as `preview_last_view_type`); one picked by hand stays with the project. Only the view types Preview has are offered |
 | | "Dim lower layers…", "Dimmed layer brightness" | **added** |
-| | "Show splash screen", "Show Tip of the day…", "Check for new versions…", "Update channel", "Sign in to my Snapmaker account…" | not shown: no splash, no tips, no network calls at the start; a sign-in to the Snapmaker account is kept until it is signed out (section "Device") |
-| | "Flushing volumes: Auto-calculate every time when the filament is changed." (`auto_calculate_when_filament_change`, on) | built, under "Presets" with the next (section 2, "Flushing volumes") |
-| | "Multi-device Management…", "Show the step mesh parameter setting dialog." | the second built (section 3, "Import"); the first not shown: no multi-device |
+| 3D View / Rendering | "MSAA Multiplier", "FXAA post-processing", "FPS cap", "Show FPS overlay", "Smooth normals", "Environment map" | not yet |
+| 3D View / Realistic view | "Realistic view", "Phong shading", "SSAO ambient occlusion", "Shadows" | **added**, under their own heading in General (section 3, "Realistic View") |
+| Projects & Files / Opening projects | "Multi-device Management…", "Show the step mesh parameter setting dialog." | the second built (section 3, "Import"); the first not shown: no multi-device |
 | | "Auto-Drop imported models" (`auto_drop_on_import`, on) | built: off, what is imported keeps its height |
-| | "Auto arrange plate after cloning" (`auto_arrange`, on) | built, under "Extras" > "Slicing": what the window "Clone" opens with |
-| | "Auto slice after changes" | not yet |
-| | "Warn when memory is low during slicing" (`warn_low_memory_slicing`, on) | **added**, under "Slicing": with less than 512 MB left twice in a row while slicing, "Memory Usage Warning" asks whether to go on (PrintBase.hpp `check_memory_guard`, Plater.cpp `reslice`), "No, Stop" first; off, or after "Don't ask again", a notice. **differs**: asked once for all the plates of one press of "Slice", and the slice waits, or stops, between its stages, so that a stage under way is finished first. **not yet**: on Windows, where the memory left cannot be read without `unsafe`; the summary shown in place of a Preview that would not fit |
-| General / Graphics | "Realistic view", "Phong shading", "SSAO ambient occlusion", "Shadows" | **added**, under their own heading in General (section 3, "Realistic View") |
-| General / Graphics | "MSAA Multiplier", "FXAA post-processing", "FPS cap", "Show FPS overlay", "Smooth normals", "Environment map" | not yet |
-| General / Presets | "Flushing volumes: Auto-calculate every time the color changed." (`auto_calculate`, on) | built, as above |
-| | "Auto sync user presets…", "Update built-in Presets automatically." | not shown: no cloud, no profile updates |
-| | "Remember printer configuration" (`remember_printer_config`, on) | built: a printer chosen goes back to the process last used with it only while on (Tab.cpp l.9235); its filaments stay the project's, as the fork keeps them |
 | | "Keep my printer when opening project files" (`keep_printer_on_open`, on) | built (Plater.cpp l.16302; section 2) |
-| | "Remember last print action" (`remember_print_action`, off) | built: the print button's action picked is kept for the next run (`print_action_last`) only while on; in a run it is kept either way |
-| | "Clear my choice on the unsaved presets." | not shown: no choice about unsaved presets is remembered |
-| General / Associate files, web links (Windows) | ".3mf", ".stl", ".step/.stp"; OrcaSlicer, PrusaSlicer, Bambu Studio, Cura links | not shown: they register the app with the system, which this app does not change |
-| General / Layerling, Model browser | | not shown |
-| General / Project | "Load Behaviour" | **added**: what a project file dropped, or imported, is taken for |
-| General / Project | "Open project files from Explorer / Finder in" | not yet: files from Finder are not opened |
-| | "Reopen the open projects at the next start" (`project_strip_restore_session`, off) | built (section 5): `session_keep` as the window closes (how many were `kept`, and the names of those that `failed`, with why), `session_reopen` at the start (the strip, the ids `reopened`, and of each that `failed` its name, the error and where its copy is) |
-| | "Maximum open projects" | not yet: at most `MAX_OPEN` (section 5) |
+| | "Load Behaviour" | **added**: what a project file dropped, or imported, is taken for |
+| | "Open project files from Explorer / Finder in" | not yet: files from Finder are not opened |
+| Projects & Files / Warnings when loading | "Clear my choice on the unsaved projects." | not shown: no such choice here |
+| | "No warnings when loading 3MF with modified G-code" (`no_warn_when_modified_gcodes`, off) | built: whether a project's own G-code is told of (section 5) |
+| | "Skip Settings Mapping Warnings" | not shown: there is no such notice here |
+| Projects & Files / Project strip and recent files | "Maximum open projects" (`project_strip_max_open`, 8, 2 to 16) | built: at the limit nothing more opens until one is closed; those open stay when it is lowered, and all that were open come back at the next start |
 | | "Maximum recent files" (`max_recent_count`, 0 to 10000) | built: the recent list holds at most this many, cut at once when it is lowered (`set_max_recent_count`) |
 | | "Add model files (stl/step) to recent file list." (`recent_models`) | built: an STL, OBJ or STEP opened as a project goes in the list too |
-| | "Clear my choice on the unsaved projects." | not shown: no such choice here |
-| | "No warnings when loading 3MF with modified G-code" (`no_warn_when_modified_gcodes`, off) | built: whether a project's own G-code is told of (section 5) |
-| | "Auto-Backup" (`backup_switch`, on), "every" (`backup_interval`, 10 s) | built: each open project with unsaved changes is written, every interval, to `backup/` beside the settings (`backup_write`); saving it or ending the window cleanly takes its backup away. At the next start backups a run left are offered back, "Previous unsaved project detected, do you want to restore it?" ("Restore"): Yes opens each as a project of its own, named as it was, unsaved, saved to the project file it came from; No lets them go. A run never offers its own backups back to itself |
-| General / Downloads, ZIP files, Bambu Studio, Blender, FreeCAD | | not shown: none of these is used |
-| General / Dark Mode (Windows only) | "Enable Dark mode" (`dark_color_mode`) | built on every system. **differs**: until it is set the page follows the system (the reference on Windows starts light, elsewhere follows the system); set, it is dark or light whatever the system |
-| General / Privacy, Develop mode | "Send crash reports", "Develop mode", "Skip AMS blacklist check" | "Develop mode" **added** (setup pass 4, `developer_mode`, off to start with): the developer options and the save dialog's "Detach from parent". The others not shown: nothing is sent; no AMS |
-| Extras / Project | "Auto-Save project" (`autosave_switch`, off), "every" (`autosave_interval`, 300 s) | built: every interval each project already saved once to a project file, with unsaved changes and not slicing, is saved to it as "Save Project" saves it (`autosave_due`); one whose save would ask first is left |
-| | "Keep my printer when opening project files", "Skip Settings Mapping Warnings", "Show print-by-object caution notices", "Drop imported models to the bed", "Bottom-referenced Z position", "Hide other plates while moving" | not yet |
-| Extras / Slicing | "Warn when infill can make the printer vibrate" (`warn_infill_vibration`, on) | built: said among a sliced plate's warnings, off at once when it is turned off |
-| Extras / Cost | "Include costs in exported G-code" (`gcode_include_filament_prices`, off) | built: off, the G-code has no `; filament cost` and `; total filament cost` lines and its settings no `filament_cost` and `time_cost`, nor have the settings of a sliced 3MF. On, your own prices are in the G-code, and changing one asks for a new slice. **differs**: a plate already sliced keeps the file it has until it is sliced again (the reference writes every plate's again) |
+| Projects & Files / Saving and backup | "Auto-Backup" (`backup_switch`, on), "every" (`backup_interval`, 10 s) | built: each open project with unsaved changes is written, every interval, to `backup/` beside the settings (`backup_write`); saving it or ending the window cleanly takes its backup away. At the next start backups a run left are offered back, "Previous unsaved project detected, do you want to restore it?" ("Restore"): Yes opens each as a project of its own, named as it was, unsaved, saved to the project file it came from; No lets them go. A run never offers its own backups back to itself |
+| | "Auto-Save project" (`autosave_switch`, off), "every" (`autosave_interval`, 300 s) | built: every interval each project already saved once to a project file, with unsaved changes and not slicing, is saved to it as "Save Project" saves it (`autosave_due`); one whose save would ask first is left |
+| Projects & Files / Folders and file types | ".3mf", ".stl", ".step/.stp"; OrcaSlicer, PrusaSlicer, Bambu Studio, Cura links | not shown: they register the app with the system, which this app does not change |
+| | "Downloads, ZIP files, Bambu Studio, Blender, FreeCAD" | not shown: none of these is used |
+| Slicing & Presets / Slicing | "Allow high/low temperature filament mixing" | **added**: asked about when it is turned on, as there ("High and Low Temperature Material Mixing Risk"); what is held back and what is said follow at once (section 2) |
+| | "Auto arrange plate after cloning" (`auto_arrange`, on) | built, under "Extras" > "Slicing": what the window "Clone" opens with |
+| | "Auto slice after changes" (`auto_slice_after_change`, off), "Delay" | built (`ui/auto-slice.js`) |
+| | "Warn when memory is low during slicing" (`warn_low_memory_slicing`, on) | **added**, under "Slicing": with less than 512 MB left twice in a row while slicing, "Memory Usage Warning" asks whether to go on (PrintBase.hpp `check_memory_guard`, Plater.cpp `reslice`), "No, Stop" first; off, or after "Don't ask again", a notice. **differs**: asked once for all the plates of one press of "Slice", and the slice waits, or stops, between its stages, so that a stage under way is finished first. **not yet**: on Windows, where the memory left cannot be read without `unsafe`; the summary shown in place of a Preview that would not fit |
+| | "Warn when infill can make the printer vibrate" (`warn_infill_vibration`, on) | built: said among a sliced plate's warnings, off at once when it is turned off |
+| | "Show options when adding a primitive" | built |
+| | "Show print-by-object caution notices" | not shown: neither notice is here yet |
+| Slicing & Presets / Flushing volumes | "Flushing volumes: Auto-calculate every time when the filament is changed." (`auto_calculate_when_filament_change`, on) | built, under "Presets" with the next (section 2, "Flushing volumes") |
+| | "Flushing volumes: Auto-calculate every time the color changed." (`auto_calculate`, on) | built, as above |
+| Slicing & Presets / Presets | "Remember printer configuration" (`remember_printer_config`, on) | built: a printer chosen goes back to the process last used with it only while on (Tab.cpp l.9235); its filaments stay the project's, as the fork keeps them |
+| | "Remember last print action" (`remember_print_action`, off) | built: the print button's action picked is kept for the next run (`print_action_last`) only while on; in a run it is kept either way |
+| | "Clear my choice on the unsaved presets." | not shown: no choice about unsaved presets is remembered |
+| | "Hide generic filaments when the printer has its own" (`hide_generic_filament_dupes`, on) | built: in the filament lists of the sidebar and in "Apply All", a library filament that goes with any printer is left out where the printer has its own of it (PresetBundle.cpp `generic_filament_matches`), the one a slot is on staying. One of the very same name was never listed here beside the printer's own |
+| | "Prefer Last Used Print Profile" (`prefer_last_print_profile`, on) | built: the process last picked or sliced with at each layer height is kept (`last_print_profiles`), and a project that goes to a printer its process does not fit, nor one of the same name, is put on it (`printers/last_process.rs`) |
+| | "Apply clean G-code updates…", "Import Bambu Studio user presets", "Sync now", "Re-pull all" | not shown |
+| Slicing & Presets / Cost | "Include costs in exported G-code" (`gcode_include_filament_prices`, off) | built: off, the G-code has no `; filament cost` and `; total filament cost` lines and its settings no `filament_cost` and `time_cost`, nor have the settings of a sliced 3MF. On, your own prices are in the G-code, and changing one asks for a new slice. **differs**: a plate already sliced keeps the file it has until it is sliced again (the reference writes every plate's again) |
 | | "Currency symbol" (`cost_currency_symbol`) | built: before every cost in Preview and in "Statistics of All Plates"; empty for plain numbers. **differs**: until one is set it is "$", not the system's own |
 | | "Your own costs" | built: opens "Costs" |
-| Extras / Presets | "Prefer Last Used Print Profile", "Seamless System Filament Edits" | not yet; "Import Bambu Studio user presets", "Sync now", "Re-pull all": not shown |
-| Extras / Spool Manager | "Enable Spoolman integration" (`spoolman_enabled`, off), "Server URL" (`spoolman_url`), "Deduct filament usage when sending a print" (`spoolman_deduct`, on) | built (section 2, "Spool Manager"). **differs**: the two others are off while the integration is; a user and password typed in the address are kept with the other secrets and shown as `•••`, which typed again keeps them |
-| Extras / G-Code Archive | "Store G-Code Files" (`ultra_gcode_archive`, off), "Storage folder" (`ultra_gcode_archive_dir`, `gcode_archive` in the data folder), "Maximum Retention" (`ultra_gcode_archive_max`, 100, 1 to 10000) | built (section 2, "Print History"). **differs**: in Extras, as there is no Devices page; "Maximum Retention" deletes copies only, and its tooltip says so |
-| Extras / Bambu Network, Phone access | | not shown: no network plug-in; the hub has its own window |
-| Extras / Troubleshooting | "Log level" | not shown: the app keeps no logs |
+| Printers & Network | "Enable Spoolman integration" (`spoolman_enabled`, off), "Server URL" (`spoolman_url`), "Deduct filament usage when sending a print" (`spoolman_deduct`, on) | built (section 2, "Spool Manager"). **differs**: the two others are off while the integration is; a user and password typed in the address are kept with the other secrets and shown as `•••`, which typed again keeps them |
+| | "Store G-Code Files" (`ultra_gcode_archive`, off), "Storage folder" (`ultra_gcode_archive_dir`, `gcode_archive` in the data folder), "Maximum Retention" (`ultra_gcode_archive_max`, 100, 1 to 10000) | built (section 2, "Print History"). **differs**: in Extras, as there is no Devices page; "Maximum Retention" deletes copies only, and its tooltip says so |
+| | "Bambu Network, Phone access" | not shown: no network plug-in; the hub has its own window |
+| | "Prints to keep" | this app's own |
+| Apps & Advanced | "Layerling, Model browser" | not shown |
+| | "Send crash reports", "Develop mode", "Skip AMS blacklist check" | "Develop mode" **added** (setup pass 4, `developer_mode`, off to start with): the developer options and the save dialog's "Detach from parent". The others not shown: nothing is sent; no AMS |
+| | "Log level" | not shown: the app keeps no logs |
 
 The task named "auto-orient on import": the reference's Preferences have
 no such setting (Orca's `auto_orient` is not in this dialog), so there is
@@ -5682,7 +5694,7 @@ nothing to build for it.
 
 ### How it was checked
 
-`src/api/prefs/tests.rs` (5 tests): the description and the reference
+`src/api/prefs/tests.rs`: the description and the reference
 defaults, and that every label and tooltip is a message id or listed;
 a value checked, put within range, kept in `settings.json` and read back
 by the next session; the recent list with "Add model files…" and a
@@ -5691,7 +5703,7 @@ restored named and unsaved, and this run's own not offered back; only a
 project saved once is due to be auto-saved.
 
 In a browser (`--serve`, 1280 × 820 dark English, 900 × 560 light German):
-the dialog's two pages; "Enable Dark mode" off turned the page light while
+the dialog's pages; "Enable Dark mode" off turned the page light while
 the system was dark, and kept it at the next load; Units Imperial showed a
 copy's X as 5.33 in, 5 typed moved it to 127 mm, and Preview's total read
 "23.88 in 0.06 oz" for 606.5 mm and 1.81 g; "Swap…" made a left drag move
@@ -5701,6 +5713,9 @@ change left unsaved was backed up within ten seconds, the server stopped
 and started again, the page asked "Previously unsaved items have been
 detected…" (the English catalog's words) and Yes brought the project back
 with its bed type, unsaved. Screenshots in `~/Dev/EdgeSlicerRS-shots/export/`.
+"Text size" at 80 and 120 % in 1280 × 800: every tab, each dialog of the
+static page as it is before it is filled, the filament window and this one were gone through by a script for words cut
+by what they stand in, against 100 %.
 Not checked in the window (WebKit), nor Touchpad style with a real pad.
 
 ## 19. Image Fill

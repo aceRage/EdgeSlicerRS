@@ -158,8 +158,8 @@ const Setup = (() => {
   function fmDate(seconds) {
     if (seconds === null || seconds === undefined) return '—';
     const date = new Date(seconds * 1000);
-    try { return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch { /* below */ }
-    return date.toISOString().replace('T', ' ').slice(0, 16);
+    if (Number.isNaN(date.getTime())) return '—';
+    return `${date.toLocaleDateString(undefined, { dateStyle: 'medium' })}, ${Prefs.clock(date)}`;
   }
   function fmPrinters(row) {
     if (row.all) return 'Any printer';
