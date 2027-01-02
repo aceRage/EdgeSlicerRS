@@ -243,6 +243,7 @@ impl Session {
             "elegoolink" => "elegoo",
             "prusalink" | "prusaconnect" => "prusalink",
             "flashforge" => "flashforge",
+            "crealityprint" => "creality",
             _ => {
                 return Ok(
                     json!({ "native": false, "family": connection.host_type, "printer": chosen.name }),

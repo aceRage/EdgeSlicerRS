@@ -748,6 +748,13 @@ Filaments %s all print from slot %s.	hosts/flashforge.rs
 The network could not be searched (%s).	hosts/flashforge.rs
 Check Code	a Flashforge printer's, as its screen names it
 Searching…	hosts.js
+Spool holders	device/creality.rs, a K3's without a CFS
+The printer was told to home %s, but does not say that it does. Look at its screen.	device/creality.rs
+The printer is still homing %s. Look at its screen.	device/creality.rs
+The printer began something else while it homed, so Z was not homed.	device/creality.rs
+This printer does not send its camera as a plain stream (newer ones use WebRTC, which this app does not play). Look at it on the printer's own page.	device/creality.rs
+The printer is not told which CFS slots to use. To choose them, send the plate again, or start the file on the printer's screen.	hosts/creality.rs
+The printer's list of files does not say where this file is. Start it from the printer's screen.	hosts/creality.rs
 Ask the local network once which Flashforge printers are on it	index.html
 The printer is not waiting for its plate to be cleared.	device/mod.rs
 Plate cleared	device/mod.rs, a Flashforge printer's

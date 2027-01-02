@@ -234,3 +234,55 @@ fn a_project_takes_the_filaments_of_a_cfs() {
             .contains("no CFS attached")
     );
 }
+
+#[test]
+fn a_k3_has_its_page_among_the_others() {
+    let shop = Shop::new(k3());
+    let host = shop.ask("print_host", json!({}));
+    for (key, is) in [
+        ("native", true),
+        ("storage", true),
+        ("page", true),
+        ("storage_delete", false),
+    ] {
+        assert_eq!(host[key], is, "{key}");
+    }
+    assert!(host["storage_reason"].is_null());
+    assert_eq!(shop.ask("device_info", json!({}))["family"], "creality");
+    assert_eq!(shop.ask("device_online", json!({}))["online"], true);
+    let now = shop.ask("device_read", json!({}));
+    assert_eq!(
+        (&now["caps"]["slots"], &now["caps"]["home_only"]),
+        (&json!("cfs"), &json!(true))
+    );
+    assert_eq!(now["reading"]["state"], "idle");
+    // Heat is asked first, then sent, then looked at; the lamp is not asked.
+    let mut heat = json!({ "action": "temperature", "heater": "bed", "target": 60 });
+    let asked = shop.ask("device_command", heat.clone());
+    assert!(
+        asked["confirm"]["lines"][0]
+            .as_str()
+            .unwrap()
+            .contains("Bed")
+    );
+    assert!(shop.told().is_empty());
+    heat["confirmed"] = json!(true);
+    assert_eq!(shop.ask("device_command", heat)["sent"], "temperature");
+    shop.ask("device_command", json!({ "action": "light", "on": false }));
+    assert_eq!(shop.told().len(), 2);
+    let now = shop.ask("device_read", json!({}));
+    assert_eq!(now["reading"]["light"], false);
+    // Its files, and one printed again once that was asked.
+    let files = shop.ask("printer_files", json!({}));
+    assert_eq!(files["files"][0]["name"], "Old bracket.gcode");
+    let file = json!({ "name": "Old bracket.gcode", "options": {} });
+    assert!(shop.session.call("printer_file_print", &file).is_err());
+    let check = shop.ask("printer_file_check", file.clone());
+    assert!(check["advice"].as_str().unwrap().contains("CFS slots"));
+    assert_eq!(shop.ask("printer_file_print", file)["started"], true);
+    let now = shop.ask("device_read", json!({}));
+    assert_eq!(now["reading"]["state"], "printing");
+    // And no axis is moved.
+    let jog = json!({ "action": "jog", "axis": "x", "mm": 10, "confirmed": true });
+    assert!(shop.session.call("device_command", &jog).is_err());
+}

@@ -153,6 +153,34 @@ fn a_flashforge_printer_is_shown_to_the_phones() {
     assert!(!told.contains(CODE) && !told.contains(SERIAL), "{told}");
 }
 
+/// A Creality K3 needs no key; its readings come by its WebSocket.
+#[test]
+fn a_creality_printer_is_shown_to_the_phones() {
+    use edge_devices::hosts::{creality, creality_mock};
+    use std::sync::atomic::Ordering;
+    let _only = creality::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (mock, _state) = creality_mock::creality(creality_mock::printing(creality_mock::k3()));
+    creality::TEST_PORT.store(mock.socket_port, Ordering::SeqCst);
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let hub = open(folder, Ports::Any, Reach::Here, false).unwrap();
+    let address = mock.http.address();
+    put(folder, "Loft", &address, "crealityprint", "", None, "").unwrap();
+    let mut rows = Value::Null;
+    for _ in 0..200 {
+        rows = json!(hub.printers(std::time::Duration::from_millis(100)));
+        if rows[0]["online"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    creality::TEST_PORT.store(0, Ordering::SeqCst);
+    assert_eq!(rows[0]["online"], true, "{rows}");
+    assert!(rows.to_string().contains("Gear.gcode"), "{rows}");
+}
+
 /// It stays small enough for a Raspberry Pi: no slicing engine, no window
 /// and no async runtime comes in with one of its dependencies.
 #[test]
