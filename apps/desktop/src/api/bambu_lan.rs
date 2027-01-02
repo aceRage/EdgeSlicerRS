@@ -1734,11 +1734,16 @@ impl Session {
         if unknown {
             lines.push(tr("There are some unknown filaments in the AMS mappings. Please check whether they are the required filaments. If they are okay, press \"Confirm\" to start printing."));
         }
-        if let Some(kind) = machine.nozzle_type.as_deref().filter(|k| {
+        // The one nozzle: as the list of them has it, else the report's own
+        // (DeviceManager.cpp `current_nozzle_type`, `current_nozzle_diameter`).
+        let (kind, memorized) = match machine.nozzle_on(0).filter(|one| !one.steel.is_empty()) {
+            Some(one) => (Some(one.steel), Some(one.diameter)),
+            None => (machine.nozzle_type.as_deref(), machine.nozzle_diameter),
+        };
+        if let Some(kind) = kind.filter(|k| {
             !k.is_empty() && *k != "undefine" && !machine.is_rack() && !machine.is_two()
         }) {
-            if let (Some(sliced), Some(memorized)) =
-                (plate.nozzle_diameter, machine.nozzle_diameter)
+            if let (Some(sliced), Some(memorized)) = (plate.nozzle_diameter, memorized)
                 && memorized > 0.0
                 && (sliced - memorized).abs() > 1e-6
             {
