@@ -408,8 +408,11 @@ fn real_folders_are_read_and_left_as_they_are() {
         let mut all: Vec<_> = (std::fs::read_dir(dir.path()).unwrap())
             .chain(std::fs::read_dir(dir.path().join("sub")).unwrap())
             .map(|found| {
-                let found = found.unwrap();
-                (found.path(), found.metadata().unwrap().modified().unwrap())
+                // Asked of the file itself: what a folder's listing says of
+                // a folder in it, Windows brings up to date only later.
+                let path = found.unwrap().path();
+                let facts = std::fs::symlink_metadata(&path).unwrap();
+                (path, facts.modified().unwrap())
             })
             .collect();
         all.sort();
