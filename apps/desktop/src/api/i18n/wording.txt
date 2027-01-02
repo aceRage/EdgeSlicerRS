@@ -14,7 +14,6 @@
 # language until a pin bump brings catalogs that have them.
 All non-solid parts (modifiers) were deleted	GUI/Plater.cpp:18677
 Only for a preset inside the project: list it for every printer, and keep it selected when you switch printers. Otherwise it is offered only for the printers its parent preset is made for.	GUI/SavePresetDialog.cpp:120
-Extras	GUI/Preferences.cpp:1832
 Painted supports, seams and colours are cleared by a remesh.	GUI/RemeshDialog.cpp:187
 Printer:	GUI/PrinterWebView.cpp:158
 
@@ -586,7 +585,7 @@ The printer is printing: it cannot be calibrated now.
 The printer has not said its firmware version yet.
 # "Spool Manager": what the reference only logs, freezes on or cannot do
 # (spoolman.rs, hosts/spoolman.rs, spoolman.js).
-Spoolman is not configured (Preferences > Extras)
+Spoolman is not configured (Preferences > Printers & Network)
 The answer is no list of spools. Is this the address of a Spoolman server?
 Spoolman could not be reached at its address.
 Spoolman's HTTPS certificate is not trusted.

@@ -85,8 +85,8 @@ fn bound(kept: &BTreeMap<String, String>) -> BTreeMap<usize, u64> {
 
 /// Not switched on, or without an address.
 fn unset() -> String {
-    // The reference has "Preferences > Ultra", its name for that page.
-    tr("Spoolman is not configured (Preferences > Extras)")
+    // The reference says "Preferences > Ultra", which it has no more.
+    tr("Spoolman is not configured (Preferences > Printers & Network)")
 }
 
 impl Session {

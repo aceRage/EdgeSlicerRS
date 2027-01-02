@@ -119,7 +119,7 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   line for each, with a small cover in `sent/covers`. Lines are only added,
   so several windows write at once; one this build cannot read stays as it
   is. The latest 100 prints are kept, or as many as "Prints to keep" says
-  (Preferences > Extras, "Unlimited" among them). With "Store G-Code Files" on (Preferences > Extras, off at first) a
+  (Preferences > Printers & Network, "Unlimited" among them). With "Store G-Code Files" on (there too, off at first) a
   copy of the G-code is kept too, in `gcode_archive` in the data folder or a
   folder of the person's: the oldest copies go once there are more than
   "Maximum Retention". A print whose copy is there stays on the list. A send never waits for any of it and

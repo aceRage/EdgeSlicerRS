@@ -1,7 +1,8 @@
 'use strict';
 
 // Preferences (Preferences.cpp `PreferencesDialog`): the dialog, drawn
-// from the session's description of it (`preferences`, src/api/prefs.rs),
+// from the session's description of it (`preferences`, src/api/prefs.rs):
+// six pages of sections that fold, and a search through all of them;
 // and what the page does for each setting: the theme, the camera's
 // buttons and wheel (gl/stage.js reads `Prefs.get`), the units, the view
 // type Preview opens with, the print button's last action, and the
@@ -188,67 +189,144 @@ const Prefs = (() => {
 
   const value = (item, shown) => shown[item.key] || described.folders[item.key] || '';
 
+  // ---- its sections, which fold (Preferences.cpp `load_section_states`) ----
+
+  // `preferences_sections`, "general.startup=0;view.camera=1": one that was
+  // never folded is open.
+  function folded() {
+    const kept = (values.preferences_sections || '').split(';').map((one) => one.split('='));
+    return new Set(kept.filter(([id, open]) => id && open === '0').map(([id]) => id));
+  }
+  // Kept at once, whatever becomes of the dialog.
+  function fold(ids, shut) {
+    const now = folded();
+    for (const id of ids) { if (shut) now.add(id); else now.delete(id); }
+    values.preferences_sections = [...now].map((id) => `${id}=0`).join(';');
+    call('preference_set', { key: 'preferences_sections', value: values.preferences_sections }).catch(() => {});
+  }
+
+  // ---- what is looked for, in every page (`apply_search`) ----
+
+  const LANGUAGE = 'general.language';
+  const searched = () => $('prefs-search').value.trim().toLocaleLowerCase();
+  const has = (query, ...words) => words.some((text) => t(text || '').toLocaleLowerCase().includes(query));
+  // The settings of a section with the words in their name, in what their
+  // tooltip says or among their choices, each with the one it goes under,
+  // without which it may be off. All of a section whose title has them.
+  function found(group, query) {
+    if (!query || has(query, group.title)) return group.items;
+    const hit = (item) => has(query, item.label, item.tip, ...(item.options || []).map((option) => option.label));
+    const hits = new Set(group.items.filter(hit).flatMap((item) => [item.key, item.under]));
+    return group.items.filter((item) => hits.has(item.key));
+  }
+
+  // ---- drawn ----
+
+  function languageRow(shown) {
+    const select = el('select', { id: 'prefs-language' });
+    select.append(...I18n.languages.map((language) => new Option(language.name, language.code)));
+    select.value = shown.language;
+    select.dataset.value = shown.language;
+    select.addEventListener('change', () => { shown.language = select.value; });
+    const row = el('div', { className: 'card-row' }, el('label', { htmlFor: 'prefs-language', textContent: t('Language') }), select);
+    listbox(select, { bare: true });
+    return row;
+  }
+  // The prices and rates themselves are in a window of their own.
+  function costsRow() {
+    const open = el('button', { type: 'button', id: 'prefs-costs', textContent: `${t('Costs')}…`, title: t('Open the Costs window') });
+    open.addEventListener('click', () => attempt(() => CostsWindow.show()));
+    return el('div', { className: 'card-row' }, el('label', { htmlFor: 'prefs-costs', textContent: t('Your own costs'), title: t('Filament prices per kilogram and machine rates per hour that apply over the presets\' values') }), open);
+  }
+  function settingRow(item, shown) {
+    const row = el('div', { className: `card-row${item.under ? ' prefs-under' : ''}` });
+    const id = `pref-${item.key}`;
+    const input = control(item, shown);
+    input.id = id;
+    const label = el('label', { htmlFor: id, textContent: t(item.label), title: t(item.tip) });
+    input.title = t(item.tip);
+    // A setting under another ("every") is off while that one is.
+    if (item.under) input.disabled = !(shown[item.under] === 'true' || shown[item.under] === '1');
+    if (item.kind === 'folder') {
+      const path = value(item, shown);
+      row.append(label, el('span', { className: 'prefs-path', textContent: path, title: path }), input);
+      return row;
+    }
+    row.append(label, item.kind === 'number' && item.unit ? el('span', { className: 'unit' }, input, ` ${t(item.unit)}`) : input);
+    // The page's own list, not the system's (STYLE.md).
+    if (item.kind === 'choice') listbox(input, { bare: true });
+    return row;
+  }
+
+  // A section of a page, or none when nothing in it is looked for.
+  function section(group, shown, query, shut) {
+    const rows = found(group, query).map((item) => settingRow(item, shown));
+    const whole = !query || has(query, group.title);
+    if (group.id === LANGUAGE && (whole || has(query, 'Language'))) rows.unshift(languageRow(shown));
+    if (group.id === 'slicing.cost' && (whole || has(query, 'Costs', 'Your own costs'))) rows.push(costsRow());
+    if (!rows.length) return null;
+    const title = el('summary', { textContent: t(group.title), title: t('Click to collapse or expand this section') });
+    const made = el('details', { className: 'prefs-section', open: Boolean(query) || !shut.has(group.id) }, title, el('div', { className: 'card' }, ...rows));
+    // Looked for, what was found stays open, and how it is kept is not touched.
+    title.addEventListener('click', () => { if (!query) fold([group.id], made.open); });
+    return made;
+  }
+
   // The settings shown, as they stand in the dialog (not yet kept).
   function draw(shown) {
-    const pages = described.pages;
-    const tabs = $('prefs-tabs');
-    tabs.replaceChildren(...pages.map((one, at) => {
-      const tab = el('button', { type: 'button', textContent: t(one.title) });
+    const { pages } = described;
+    const query = searched();
+    const body = $('prefs-body');
+    const { scrollTop } = body;
+    const { id } = document.activeElement || {};
+    $('prefs-tabs').replaceChildren(...pages.map((one, at) => {
+      const tab = el('button', { type: 'button', id: `prefs-tab-${at}`, textContent: t(one.title) });
       tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-selected', String(at === page));
-      tab.addEventListener('click', () => { page = at; draw(shown); });
+      tab.setAttribute('aria-selected', String(!query && at === page));
+      tab.addEventListener('click', () => {
+        page = at;
+        $('prefs-search').value = '';
+        draw(shown);
+        body.scrollTop = 0;
+      });
       return tab;
     }));
-    const body = $('prefs-body');
-    body.replaceChildren();
-    for (const group of pages[page].groups) {
-      body.append(el('h3', { className: 'caps', textContent: t(group.title) }));
-      const card = el('div', { className: 'card' });
-      if (page === 0 && group === pages[0].groups[0]) {
-        // "Language", first of the reference's General Settings.
-        const select = el('select', { id: 'prefs-language' });
-        select.append(...I18n.languages.map((language) => new Option(language.name, language.code)));
-        select.value = shown.language;
-        select.dataset.value = shown.language;
-        select.addEventListener('change', () => { shown.language = select.value; });
-        card.append(el('div', { className: 'card-row' }, el('label', { htmlFor: 'prefs-language', textContent: t('Language') }), select));
-        listbox(select, { bare: true });
-      }
-      for (const item of group.items) {
-        const row = el('div', { className: `card-row${item.under ? ' prefs-under' : ''}` });
-        const id = `pref-${item.key}`;
-        const input = control(item, shown);
-        input.id = id;
-        const label = el('label', { htmlFor: id, textContent: t(item.label), title: t(item.tip) });
-        input.title = t(item.tip);
-        // A setting under another ("every") is off while that one is.
-        if (item.under) input.disabled = !(shown[item.under] === 'true' || shown[item.under] === '1');
-        if (item.kind === 'folder') {
-          const path = value(item, shown);
-          row.append(label, el('span', { className: 'prefs-path', textContent: path, title: path }), input);
-          card.append(row);
-          continue;
-        }
-        row.append(label, item.kind === 'number' && item.unit ? el('span', { className: 'unit' }, input, ` ${t(item.unit)}`) : input);
-        card.append(row);
-        // The page's own list, not the system's (STYLE.md).
-        if (item.kind === 'choice') listbox(input, { bare: true });
-      }
-      if (group.title === 'Cost') {
-        // The prices and rates themselves are in a window of their own.
-        const open = el('button', { type: 'button', id: 'prefs-costs', textContent: `${t('Costs')}…`, title: t('Open the Costs window') });
-        open.addEventListener('click', () => attempt(() => CostsWindow.show()));
-        card.append(el('div', { className: 'card-row' }, el('label', { htmlFor: 'prefs-costs', textContent: t('Your own costs'), title: t('Filament prices per kilogram and machine rates per hour that apply over the presets\' values') }), open));
-      }
-      body.append(card);
-    }
+    for (const name of ['prefs-expand', 'prefs-collapse']) $(name).disabled = Boolean(query);
+    const shut = folded();
+    const made = pages.flatMap((one, at) => {
+      if (!query && at !== page) return [];
+      const sections = one.groups.map((group) => section(group, shown, query, shut)).filter(Boolean);
+      // Found in several pages: each under its page's name.
+      return query && sections.length ? [el('h3', { className: 'caps', textContent: t(one.title) }), ...sections] : sections;
+    });
+    body.replaceChildren(...(made.length ? made : [el('p', { className: 'quiet', textContent: t('No settings match that search.') })]));
+    body.scrollTop = scrollTop;
+    // The keys stay where they were.
+    const again = id && document.activeElement !== $(id) && $('prefs').contains($(id)) && $(id);
+    if (again) again.focus({ preventScroll: true });
   }
 
   // `key`: the setting to begin at.
   async function show(key = null) {
     if (!described) await load();
     const shown = { ...values, language: I18n.language };
-    page = Math.max(0, described.pages.findIndex((one) => one.groups.some((group) => group.items.some((item) => item.key === key))));
+    // Kept as it is folded, not with the rest.
+    delete shown.preferences_sections;
+    const holds = (group) => group.items.some((item) => item.key === key);
+    page = Math.max(0, described.pages.findIndex((one) => one.groups.some(holds)));
+    const group = key && described.pages[page].groups.find(holds);
+    if (group && folded().has(group.id)) fold([group.id], false);
+    const search = $('prefs-search');
+    search.value = '';
+    search.oninput = () => { draw(shown); $('prefs-body').scrollTop = 0; };
+    search.onkeydown = (event) => {
+      // Not the dialog's OK; and Escape takes the words away first.
+      if (event.key === 'Enter') event.preventDefault();
+      if (event.key === 'Escape' && search.value) { event.preventDefault(); event.stopPropagation(); search.value = ''; draw(shown); }
+    };
+    const all = (shut) => () => { fold(described.pages[page].groups.map((one) => one.id), shut); draw(shown); };
+    $('prefs-expand').onclick = all(false);
+    $('prefs-collapse').onclick = all(true);
     draw(shown);
     const dialog = $('prefs');
     dialog.returnValue = 'cancel';
@@ -265,6 +343,7 @@ const Prefs = (() => {
       });
     }, { once: true });
     dialog.showModal();
+    $('prefs-body').scrollTop = 0;
     const at = key && $(`pref-${key}`);
     if (at) { at.scrollIntoView({ block: 'center' }); at.focus(); }
   }

@@ -1670,6 +1670,11 @@
 <dialog id="prefs" aria-labelledby="prefs-title">
   <form method="dialog">
     <h2 id="prefs-title">Preferences</h2>
+    <div class="prefs-tools">
+      <input type="search" id="prefs-search" placeholder="Search all settings" aria-label="Search all settings" autocomplete="off" spellcheck="false">
+      <button type="button" id="prefs-expand">Expand all</button>
+      <button type="button" id="prefs-collapse">Collapse all</button>
+    </div>
     <div id="prefs-tabs" class="tabs" role="tablist"></div>
     <div id="prefs-body"></div>
     <div class="row end">
