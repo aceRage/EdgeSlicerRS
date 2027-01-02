@@ -3367,6 +3367,8 @@ async function reopenProjects() {
     await applyListing(await call('projects'));
     if (model) await openProject(model);
     await reopenProjects();
+    // What was taken out of ZIP files long ago, once it is known what is open.
+    call('zip_clear').catch(() => {});
     // With no printer added yet, the printer selection opens by itself.
     await firstRun();
     await Prefs.offerBackups();

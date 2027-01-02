@@ -1,11 +1,12 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
-use super::Session;
+use super::{CLEANS, DAYS, Session};
 
 fn ask(session: &Arc<Session>, name: &str, args: Value) -> Value {
     session
@@ -135,4 +136,49 @@ fn a_project_out_of_an_archive_is_saved_elsewhere() {
     );
     let save = ask(&session, "project_save", json!({ "project": id }));
     assert_eq!(save["ask"], "path", "{save}");
+}
+
+#[test]
+fn old_folders_go_but_for_what_an_open_project_uses() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::with_settings(None, Some(data.path().to_owned())));
+    let path = dir.path().join("things.zip");
+    archive(&path, &[("block.stl", &block())]);
+    let take = || {
+        let taken = ask(
+            &session,
+            "zip_take",
+            json!({ "path": path, "entries": [0] }),
+        );
+        std::path::PathBuf::from(taken["models"][0].as_str().unwrap())
+    };
+    let age = |file: &Path, days: u64| {
+        let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60 + 60);
+        let folder = std::fs::File::open(file.parent().unwrap()).unwrap();
+        folder.set_modified(then).unwrap();
+    };
+    let set = |key: &str, value: &str| {
+        ask(
+            &session,
+            "preference_set",
+            json!({ "key": key, "value": value }),
+        );
+    };
+    let (used, old, young) = (take(), take(), take());
+    ask(&session, "project_open", json!({ "path": used }));
+    age(&used, 40);
+    age(&old, 31);
+    age(&young, 29);
+
+    set(CLEANS, "false");
+    ask(&session, "zip_clear", json!({}));
+    assert!(old.exists());
+    set(CLEANS, "true");
+    ask(&session, "zip_clear", json!({}));
+    assert!(used.exists() && !old.exists() && young.exists());
+    // And after a ZIP is opened, by the days that are set.
+    set(DAYS, "28");
+    let fresh = take();
+    assert!(used.exists() && !young.exists() && fresh.exists());
 }

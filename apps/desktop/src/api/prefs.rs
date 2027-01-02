@@ -45,6 +45,8 @@ pub enum Kind {
         whole: bool,
         unit: &'static str,
     },
+    /// A part of one, shown in percent: from `least` to 1.
+    Percent { least: f64 },
     /// Words of the person's own, at most so many letters.
     Text(usize),
     /// A folder, by its whole path; empty for the usual one.
@@ -302,12 +304,29 @@ pub static PAGES: [(&str, &[Section]); 6] = [
             Section {
                 id: "view.selection",
                 title: "Selection and tool panels",
-                prefs: &[flag(
-                    "hide_other_plates_on_move",
-                    "Hide other plates while moving",
-                    "While the Move tool is open, show only the plate you are working on. The other plates and their objects come back when the Move tool closes, and a plate you drag onto reappears when you release.",
-                    false,
-                )],
+                prefs: &[
+                    // Preferences.cpp `create_item_gizmo_panel_opacity`.
+                    Pref {
+                        key: "gizmo_panel_opacity",
+                        label: "Gizmo panel opacity",
+                        tip: "Background opacity of the tool panels on the 3D view. Lower values let you see the model behind a docked panel. Applies immediately.",
+                        kind: Kind::Percent { least: 0.3 },
+                        default: "1.00",
+                        under: None,
+                    },
+                    flag(
+                        "bottom_referenced_z",
+                        "Bottom-referenced Z position",
+                        "Show and edit the Move panel's Z as the height of the object's bottom above the bed (world coordinates), instead of the object center.",
+                        false,
+                    ),
+                    flag(
+                        "hide_other_plates_on_move",
+                        "Hide other plates while moving",
+                        "While the Move tool is open, show only the plate you are working on. The other plates and their objects come back when the Move tool closes, and a plate you drag onto reappears when you release.",
+                        false,
+                    ),
+                ],
             },
             Section {
                 id: "view.preview",
@@ -340,6 +359,32 @@ pub static PAGES: [(&str, &[Section]); 6] = [
                         default: "40",
                         under: Some("preview_dim_previous_layers"),
                     },
+                ],
+            },
+            // Anti-aliasing is part of the page's canvas and always on.
+            Section {
+                id: "view.rendering",
+                title: "Rendering quality",
+                prefs: &[
+                    Pref {
+                        key: "opengl_fps_cap",
+                        label: "FPS cap",
+                        tip: "Limits viewport frame rate to reduce GPU load and power usage.\nSet to 0 for unlimited frame rate.",
+                        kind: Kind::Number {
+                            least: 0.0,
+                            most: 240.0,
+                            whole: true,
+                            unit: "FPS (0 = unlimited)",
+                        },
+                        default: "0",
+                        under: None,
+                    },
+                    flag(
+                        "opengl_show_fps_overlay",
+                        "Show FPS overlay",
+                        "Displays current viewport FPS in the top-right corner.",
+                        false,
+                    ),
                 ],
             },
             Section {
@@ -512,6 +557,31 @@ pub static PAGES: [(&str, &[Section]); 6] = [
                         },
                         default: "10",
                         under: Some("backup_switch"),
+                    },
+                ],
+            },
+            Section {
+                id: "projects.folders",
+                title: "Folders",
+                prefs: &[
+                    flag(
+                        super::zipped::CLEANS,
+                        "Delete extracted ZIP files automatically",
+                        "Files you open from a ZIP are extracted to a local folder. When this is on, extraction folders older than the number of days below are deleted in the background at startup and after a ZIP is opened. Folders used by the open project are never deleted.",
+                        true,
+                    ),
+                    Pref {
+                        key: super::zipped::DAYS,
+                        label: "Delete after",
+                        tip: "How old an extraction folder must be before it is deleted automatically (1 to 3650 days).",
+                        kind: Kind::Number {
+                            least: 1.0,
+                            most: 3650.0,
+                            whole: true,
+                            unit: "days",
+                        },
+                        default: "30",
+                        under: Some(super::zipped::CLEANS),
                     },
                 ],
             },
@@ -866,6 +936,12 @@ pub fn checked(pref: &Pref, value: &Value) -> Result<String, String> {
                 format!("{number}")
             })
         }
+        Kind::Percent { least } => {
+            let part: f64 = (text.parse().ok())
+                .filter(|part: &f64| part.is_finite())
+                .ok_or_else(|| tr("Invalid numeric."))?;
+            Ok(format!("{:.2}", part.clamp(least, 1.0)))
+        }
         Kind::Text(most) => Ok(text.chars().take(most).collect()),
         Kind::Folder if text.is_empty() || Path::new(&text).is_absolute() => Ok(text),
         Kind::Folder => Err(tr("Choose a folder by its whole path.")),
@@ -952,6 +1028,10 @@ fn described(sections: &[Section]) -> Value {
                                 item["most"] = json!(most);
                                 item["whole"] = json!(whole);
                                 item["unit"] = json!(unit);
+                            }
+                            Kind::Percent { least } => {
+                                item["kind"] = json!("percent");
+                                item["least"] = json!((least * 100.0).round());
                             }
                             Kind::Text(most) => {
                                 item["kind"] = json!("text");

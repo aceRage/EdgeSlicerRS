@@ -26,6 +26,13 @@
   padding: var(--space-2) var(--space-3) var(--space-3);
   font-size: var(--size-label);
 }
+/* "Gizmo panel opacity": what is behind is seen as it is, not blurred; the
+   head, which stays while the rest scrolls under it, on its own. */
+:root.panels-clear .edit-panel {
+  background: color-mix(in srgb, var(--surface-float) var(--panel-opacity), transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 .edit-panel h3 { margin: 0; }
 /* The header a panel is moved by (panels.js): dots to take hold of, the
    title, and once it has been moved the button that puts it back. */

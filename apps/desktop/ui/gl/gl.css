@@ -74,6 +74,7 @@
   font-size: var(--size-small);
   white-space: nowrap;
 }
+.gl-fps { position: absolute; top: 0; right: 0; z-index: var(--z-overlay); padding: 0 6px; border-bottom-left-radius: var(--radius-m); background: rgba(0, 0, 0, 0.35); color: var(--ink-on-dark); font: max(9px, 10px * var(--text))/12px var(--font-mono); pointer-events: none; }
 .gl-rectangle { position: absolute; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent-soft); pointer-events: none; }
 .gl-labels span.selected { border: 3px solid rgb(193, 103, 55); }
 

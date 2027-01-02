@@ -77,6 +77,12 @@ fn the_dialog_is_described_with_the_references_defaults() {
     assert_eq!(values["gcode_include_filament_prices"], "false");
     assert_eq!(values["preview_default_view_type"], "auto");
     assert_eq!(values["text_size"], "100");
+    assert_eq!(values["gizmo_panel_opacity"], "1.00");
+    assert_eq!(values["bottom_referenced_z"], "false");
+    assert_eq!(values["opengl_fps_cap"], "0");
+    assert_eq!(values["opengl_show_fps_overlay"], "false");
+    assert_eq!(values["zip_work_cleanup"], "true");
+    assert_eq!(values["zip_work_cleanup_days"], "30");
     assert_eq!(values["use_12h_time_format"], "false");
     assert_eq!(values["project_strip_max_open"], "8");
     assert_eq!(values["hide_generic_filament_dupes"], "true");
@@ -155,6 +161,11 @@ fn a_setting_is_checked_kept_and_read_again() {
         "true"
     );
     // Put within its range, as the reference's fields put it.
+    for (put, kept) in [("0.1", "0.30"), ("0.555", "0.56"), ("7", "1.00")] {
+        let answer = set("gizmo_panel_opacity", json!(put)).unwrap();
+        assert_eq!(answer["values"]["gizmo_panel_opacity"], kept);
+    }
+    assert!(set("gizmo_panel_opacity", json!("NaN")).is_err());
     assert_eq!(
         set("camera_orbit_mult", json!("5")).unwrap()["values"]["camera_orbit_mult"],
         "2"

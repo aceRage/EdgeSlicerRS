@@ -1410,10 +1410,53 @@
 
     frame() {
       if (this.pending || !this.active) return;
-      this.pending = requestAnimationFrame(() => {
-        this.pending = 0;
-        this.draw();
-      });
+      this.pending = requestAnimationFrame((at) => this.step(at));
+    },
+
+    // The screen's next picture; too early for it with "FPS cap"
+    // (GLCanvas3D.cpp `_get_effective_fps_cap`), the one after.
+    step(at) {
+      this.pending = 0;
+      const cap = typeof Prefs !== 'undefined' ? Number(Prefs.get('opengl_fps_cap')) || 0 : 0;
+      if (cap > 0) {
+        const apart = 1000 / cap;
+        // A thousandth of a second early is in time: the screen's own
+        // pictures are not quite evenly apart.
+        if (at - this.paced < apart - 1) {
+          this.pending = requestAnimationFrame((next) => this.step(next));
+          return;
+        }
+        // Kept to the pace, not to the last picture, so that 50 a second on
+        // a screen of 60 are 50 and not 30.
+        this.paced = Math.max(this.paced + apart, at - apart) || at;
+      }
+      this.draw();
+    },
+
+    // "Show FPS overlay" (GLCanvas3D.cpp `_render_fps_overlay`): how many
+    // pictures were drawn in the last second the view was moving.
+    countFrame() {
+      if (!pref('opengl_show_fps_overlay')) {
+        if (this.fps) { this.fps.node.remove(); this.fps = null; }
+        return;
+      }
+      const now = performance.now();
+      if (!this.fps) {
+        const node = document.createElement('output');
+        node.className = 'gl-fps';
+        this.renderer.canvas.parentElement.append(node);
+        this.fps = { node, from: now, last: now, count: 0 };
+      }
+      const { fps } = this;
+      // Still for a while: counted anew from here.
+      if (now - fps.last > 500) { fps.from = now; fps.count = 0; } else fps.count += 1;
+      fps.last = now;
+      if (!fps.node.textContent) fps.node.textContent = 'FPS: –';
+      if (now - fps.from >= 1000) {
+        fps.node.textContent = `FPS: ${Math.round((fps.count * 1000) / (now - fps.from))}`;
+        fps.from = now;
+        fps.count = 0;
+      }
     },
 
     // The camera is told how large the view is.
@@ -1466,6 +1509,7 @@
       this.masses.show(frame);
       this.mine().camera = this.camera.save();
       this.drawn = (this.drawn || 0) + 1;
+      this.countFrame();
       if (this.fine()) this.still.later(frame);
     },
 
