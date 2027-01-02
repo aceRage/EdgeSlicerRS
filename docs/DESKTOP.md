@@ -129,7 +129,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   object and piece balances, of the model and of the print as far as it
   has got, and "Show Surface Collision" where the surfaces of two parts
   touch or cross; "Realistic View" lights the objects as glossy plastic,
-  with shadows and darker creases if asked for. "Slice plate" or "Slice all", or by itself a while after each
+  with shadows and darker creases unless Preferences say no (the
+  reference has both off until asked for), and darkens the creases of a
+  print in Preview. "Slice plate" or "Slice all", or by itself a while after each
   change ("Auto slice after changes"); and the print button: "Export
   G-code file", which writes the file the command line writes, or
   "Print", which sends those same bytes to the printer ("Upload" or

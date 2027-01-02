@@ -16,6 +16,7 @@ A 3D-printing slicer written in Rust: the next [EdgeSlicer](https://github.com/a
 **January 2027**
 
 - **A Home page.** The app starts with your recent projects, each with its picture, and a saved project carries a picture of every plate. Preferences can start it on Prepare instead.
+- **Realistic View shows.** It casts shadows and darkens creases as soon as it is on, and is in Preview's View menu too.
 - **Settings in a window of their own.** Filament and printer settings float over the plate, where you can move and size them, and the sidebar stays in use.
 - **A tidier sidebar.** Sections are more compact, and can be dragged beside the 3D view. Settings pages can show as icons.
 - **Fewer interruptions.** A project with presets of its own opens without a popup; what was changed is said in a small notice in the corner.

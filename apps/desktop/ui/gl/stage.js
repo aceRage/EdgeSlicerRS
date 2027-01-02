@@ -148,6 +148,9 @@
     // takes (MainFrame.cpp, Preferences.cpp).
     viewMenu() {
       const p = this.prefs;
+      // What Prepare alone has; the others are Preview's too
+      // (GLCanvas3D.cpp `_view_options`).
+      const prepare = (row) => (this.model && this.model.tab === 'prepare' ? [row] : []);
       return [
         [t('Default View'), () => this.view('default')],
         [t('Top'), () => this.view('top')],
@@ -166,14 +169,11 @@
         null,
         [t('Show 3D Navigator'), () => this.setPref('navigator', 'navigator', !p.navigator), { checked: p.navigator }],
         [t('Show Labels'), () => this.setPref('labels', 'labels', !p.labels), { checked: p.labels }],
-        // Of Prepare alone.
-        ...(this.model && this.model.tab === 'prepare' ? [
-          [t('Show &Overhang').replace('&', ''), () => this.toggleOverhang(), { checked: this.overhang }],
-          [t('X-Ray'), () => this.toggleXray(), { checked: this.xray }],
-          [t('Realistic View'), () => this.setPref('realistic', 'realistic', !pref('opengl_realistic_mode')), { checked: pref('opengl_realistic_mode') }],
-          [t('Surface Collision'), () => this.setPref('touching', 'touching', !p.touching), { checked: p.touching }],
-          [t('Show Center of Mass'), () => this.setPref('masses', 'masses', !p.masses), { checked: p.masses }],
-        ] : []),
+        ...prepare([t('Show &Overhang').replace('&', ''), () => this.toggleOverhang(), { checked: this.overhang }]),
+        ...prepare([t('X-Ray'), () => this.toggleXray(), { checked: this.xray }]),
+        [t('Realistic View'), () => this.setPref('realistic', 'realistic', !pref('opengl_realistic_mode')), { checked: pref('opengl_realistic_mode') }],
+        ...prepare([t('Surface Collision'), () => this.setPref('touching', 'touching', !p.touching), { checked: p.touching }]),
+        [t('Show Center of Mass'), () => this.setPref('masses', 'masses', !p.masses), { checked: p.masses }],
       ];
     },
 
