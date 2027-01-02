@@ -25,13 +25,17 @@ fn alone(body: &Body) -> edge_slice::Body<'_> {
 
 /// The groups of `parts`, the parts of one object, that touch on any of the
 /// layers cut at `planes`, or on two that follow each other, each with what of `footprint`, the object's first
-/// layer, is its own. Empty where all of them stand together.
+/// layer, is its own. Empty where all of them stand together and all of
+/// `footprint` is theirs: an island no part has anything of, such as one that
+/// making overhangs printable put on the bed (`added`), is in no group, and so
+/// has no brim and no say in how wide the others' is.
 /// `material` gives what a part is made of, of those that stand on the bed.
 pub(crate) fn groups(
     parts: &[&Body],
     footprint: &[ExPolygon],
     planes: &[f64],
     making: edge_slice::Making,
+    added: bool,
     material: impl Fn(&Body) -> Option<String>,
 ) -> Result<Vec<Group>, ClipError> {
     let boxes: Vec<([f32; 3], [f32; 3])> = (parts.iter())
@@ -101,7 +105,7 @@ pub(crate) fn groups(
     let mut heads = group.clone();
     heads.sort_unstable();
     heads.dedup();
-    if heads.len() < 2 {
+    if heads.len() < 2 && !added {
         return Ok(Vec::new());
     }
     let mut found: Vec<Group> = (heads.iter())
@@ -116,10 +120,11 @@ pub(crate) fn groups(
             }
         })
         .collect();
-    // An island is the group's that has most of it.
+    // An island is the group's that has most of it, if any has.
+    let mut nobodys = false;
     for island in footprint {
         let one = std::slice::from_ref(island);
-        let mut most = (0.0, 0);
+        let mut most = (0.0, None);
         for (place, head) in heads.iter().enumerate() {
             let mut area = 0.0;
             for at in (0..parts.len()).filter(|at| group[*at] == *head) {
@@ -130,12 +135,25 @@ pub(crate) fn groups(
                 }
             }
             if area > most.0 {
-                most = (area, place);
+                most = (area, Some(place));
             }
         }
-        found[most.1].footprint.push(island.clone());
+        match most.1 {
+            Some(place) => found[place].footprint.push(island.clone()),
+            None => nobodys = true,
+        }
     }
-    found.retain(|group| !group.footprint.is_empty());
+    if found.len() < 2 && !nobodys {
+        return Ok(Vec::new());
+    }
+    // One is kept with nothing on the bed where none has anything: none at
+    // all would be the whole object.
+    let stand = found.iter().any(|group| !group.footprint.is_empty());
+    let mut kept = 0;
+    found.retain(|group| {
+        kept += 1;
+        !group.footprint.is_empty() || (!stand && kept == 1)
+    });
     Ok(found)
 }
 
@@ -176,7 +194,7 @@ mod tests {
         let on_bed = |part: &Body| {
             (part.solid.bounds().unwrap().0[2] < 0.2).then(|| part.filament.to_string())
         };
-        let made = groups(&all, &first[0].regions, &planes, making, on_bed).unwrap();
+        let made = groups(&all, &first[0].regions, &planes, making, false, on_bed).unwrap();
         let told: Vec<(usize, f64, Vec<String>)> = (made.iter())
             .map(|group| (group.footprint.len(), group.height, group.materials.clone()))
             .collect();
@@ -192,8 +210,44 @@ mod tests {
             &first[0].regions,
             &planes,
             making,
+            false,
             on_bed,
         );
         assert!(one.unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_island_of_no_part_has_no_brim() {
+        let post = part([0.0, 0.0, 0.0], [5.0, 5.0, 8.0], 1);
+        let sheet = part([20.0, 0.0, 0.0], [40.0, 20.0, 0.2], 1);
+        let making = edge_slice::Making::from(scaled(0.049));
+        let bodies = [alone(&post), alone(&sheet)];
+        let first = edge_slice::slice_regions(&bodies, &[0.1], making).unwrap();
+        let made = |footprint: &[ExPolygon], added: bool| {
+            let material = |_: &Body| Some("PLA".to_owned());
+            groups(&[&post], footprint, &[0.1], making, added, material).unwrap()
+        };
+        let areas = |groups: &[Group]| -> Vec<Vec<f64>> {
+            (groups.iter())
+                .map(|group| (group.footprint.iter().map(|one| one.area_mm2().round())).collect())
+                .collect()
+        };
+        // What overhangs made printable added is left out of it.
+        let of = made(&first[0].regions, true);
+        assert_eq!(areas(&of), [[25.0]]);
+        assert!((of[0].height - 8.0).abs() < 1e-6);
+        // Where nothing was, or nothing beside the part, it is the object.
+        assert!(made(&first[0].regions, false).is_empty());
+        let own: Vec<ExPolygon> = (first[0].regions.iter())
+            .filter(|one| one.area_mm2() < 100.0)
+            .cloned()
+            .collect();
+        assert!(made(&own, true).is_empty());
+        // And with nothing of its own down there, there is no brim.
+        let sheet: Vec<ExPolygon> = (first[0].regions.iter())
+            .filter(|one| one.area_mm2() > 100.0)
+            .cloned()
+            .collect();
+        assert_eq!(areas(&made(&sheet, true)), [[0.0; 0]]);
     }
 }

@@ -98,6 +98,11 @@ impl Printable {
         })
     }
 
+    /// Whether the first layer was added to.
+    pub(crate) fn adds_to_the_bed(&self) -> bool {
+        self.on_bed.is_some()
+    }
+
     /// What one object by itself has on the bed, for its brim: its first
     /// layer as cut, unless the first layer was added to. Then it is the
     /// plate's first layer as grown where the object is `alone` on the
@@ -213,7 +218,7 @@ mod tests {
         assert!(notes.is_empty());
         assert!(area(&layers[49].regions) > 800.0);
         assert!((area(&layers[0].regions) - 100.0).abs() < 1e-6);
-        assert!(on.on_bed.is_none());
+        assert!(!on.adds_to_the_bed());
         let body = [Body {
             solid: &mesh,
             negative: None,

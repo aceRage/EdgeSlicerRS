@@ -22,7 +22,9 @@
 //! since aceRage/EdgeSlicer#1665 (BrimSkirtReach.cpp): the filaments are
 //! grouped again for a brim no filament that may lay it reaches
 //! ([`Demand`]), a skirt is laid by a filament that reaches it
-//! (`crate::reach_skirts`), and what still sticks out is cut.
+//! (`crate::reach_skirts`), and what still sticks out is cut. So are those of
+//! a printer with a head for each filament ([`Reach::of_heads`]), and where
+//! its second head lays a copy, at the part of the bed kept free for it.
 
 use std::collections::BTreeSet;
 
@@ -57,7 +59,7 @@ pub(crate) struct Reach {
 /// what its nozzle reaches, in mm (BrimSkirtReach.hpp
 /// `BRIM_SKIRT_REACH_TOLERANCE`, SupportFilament.cpp
 /// `SUPPORT_REACH_TOLERANCE_XY`).
-const AROUND_SLACK: f64 = 0.1;
+pub(crate) const AROUND_SLACK: f64 = 0.1;
 
 /// What an automatic grouping goes by of where nozzles reach.
 #[derive(Clone, Debug, Default)]
@@ -284,11 +286,47 @@ impl Reach {
 
     /// [`Reach::of`] a printer with a head for each filament, three of them
     /// or more, each at its own (the Sovol M1D's right head goes from 60 mm
-    /// on). The reference's checks go by `filament_map`, which such a printer
-    /// has none of, and it prints there without a word.
+    /// on; Print.cpp `fixed_tool_areas`). Where a second head lays a copy,
+    /// what the first reaches of the part of the bed the mode leaves free
+    /// (`print_mode_copy_exclude_area`, `_mirror_`), whatever the printer
+    /// says of its heads.
     pub(crate) fn of_heads(settings: &Settings) -> Result<Option<Self>, Failure> {
         let one = settings.flag("single_extruder_multi_material")? == Some(true);
-        Ok(Self::of(settings)?.filter(|reach| !one && reach.areas.len() > 2))
+        let heads = Self::of(settings)?.filter(|reach| !one && reach.areas.len() > 2);
+        let Some(mode) = edge_config::PrintMode::of(settings)?.filter(|mode| mode.copies()) else {
+            return Ok(heads);
+        };
+        let print = edge_gcode::PrintSettings::from_settings(settings)?;
+        let Some(free) = (print.bed).and_then(|bed| mode.free_bed(settings, bed)) else {
+            return Ok(heads);
+        };
+        let free = whole(free);
+        let (own, height) = match &heads {
+            Some(heads) => (
+                edge_clip::intersection(&heads.area(mode.head())?, &free)?,
+                heads.heights.get(mode.head()).copied().unwrap_or(0.0),
+            ),
+            None => (
+                free.to_vec(),
+                settings.float("printable_height")?.unwrap_or(0.0),
+            ),
+        };
+        let Some(area) = (own.iter()).max_by(|a, b| a.area_mm2().total_cmp(&b.area_mm2())) else {
+            return Err(format!(
+                "{} mode leaves no part of the bed free that the first head reaches",
+                mode.name()
+            )
+            .into());
+        };
+        Ok(Some(Self {
+            areas: vec![
+                (area.contour.points.iter())
+                    .map(|p| [unscaled(p.x), unscaled(p.y)])
+                    .collect(),
+            ],
+            heights: vec![height],
+            tied: BTreeSet::new(),
+        }))
     }
 
     /// What each nozzle reaches.
@@ -664,7 +702,7 @@ impl Reach {
     fn out_of_reach(&self, filament: usize, extruder: usize, what: &str) -> Failure {
         let name = self.name(extruder);
         let [x0, y0, x1, y1] = self.bounds(extruder);
-        if self.areas.len() > 2 {
+        if self.areas.len() != 2 {
             return OutOfReach(format!(
                 "Filament {} is printed with {name}, but {what} is outside what that nozzle can \
                  reach (X:{x0:.0}-{x1:.0}, Y:{y0:.0}-{y1:.0}, Z:0-{:.0}). Move the object into \
@@ -880,6 +918,22 @@ mod tests {
         let bed = [0.0, 0.0, 360.0, 300.0];
         assert_eq!(reach.bed_of(0, bed), [0.0, 0.0, 300.0, 300.0]);
         assert_eq!(reach.bed_of(2, bed), [60.0, 0.0, 360.0, 300.0]);
+        // Where the second head lays a copy, the first has what that leaves
+        // it, whatever the heads reach.
+        let copy = |mode: &str| {
+            of(&format!(
+                r#", "print_mode_support": "1", "print_mode": "{mode}", "print_mode_tool": "1",
+                    "print_mode_copy_exclude_area": ["178x0", "360x0", "360x300", "178x300"],
+                    "print_mode_mirror_exclude_area": ["0x0"]"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(copy("copy").nozzles(), 1);
+        assert_eq!(copy("copy").bed_of(0, bed), [0.0, 0.0, 178.0, 300.0]);
+        // As before in Single, or where the printer names no part.
+        for mode in ["single", "mirror"] {
+            assert_eq!(copy(mode).bed_of(0, bed), [0.0, 0.0, 300.0, 300.0]);
+        }
         // One nozzle for all filaments goes by none of them; nor do Bambu's
         // two, which have their own checks.
         assert!(of(r#", "single_extruder_multi_material": "1""#).is_none());

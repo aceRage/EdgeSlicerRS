@@ -1423,6 +1423,44 @@ fn the_reference_warning_accepted_is_the_only_question() {
     probe.never_said_a_code();
 }
 
+/// A printer that names its one nozzle only in `device.nozzle`, as the newer
+/// ones do: its size is looked at too.
+#[test]
+fn a_lone_nozzle_is_known_from_the_list_of_them() {
+    let mock = Mock::new(Setup {
+        nozzle_diameter: 0.0,
+        nozzle_type: "",
+        ..Setup::default()
+    });
+    let probe = Probe::new(Some(&mock));
+    probe.add_printer(CODE);
+    probe.connected();
+    let project = probe.sliced_project();
+    let asked = || probe.ask("bambu_send", json!({ "project": project }));
+    // Nothing told of it: nothing to say.
+    assert_eq!(asked()["confirm"]["answer"], "printer");
+    let named = |diameter: f64| {
+        mock.report(json!({ "device": {
+            "nozzle": { "info": [{ "id": 0, "type": "HS01", "diameter": diameter }] },
+            "extruder": { "state": 1, "info": [{ "id": 0, "hnow": 0 }] },
+        } }));
+    };
+    named(0.6);
+    let warned = probe.until("the nozzle's size", || {
+        Some(asked()).filter(|asked| asked["confirm"]["answer"] == "warning")
+    });
+    assert_eq!(warned["confirm"]["blocking"], false, "{warned}");
+    let lines = warned["confirm"]["lines"].to_string();
+    assert!(lines.contains("nozzle in preset: 0.4"), "{lines}");
+    assert!(lines.contains("nozzle memorized: 0.6"), "{lines}");
+    // The size it was sliced for.
+    named(0.4);
+    probe.until("the other nozzle", || {
+        Some(()).filter(|()| asked()["confirm"]["answer"] == "printer")
+    });
+    assert!(mock.requests("start_local_print").is_empty());
+}
+
 /// What goes to the bridge for a P1S, whole: racks and two nozzles must
 /// change nothing of it.
 #[test]

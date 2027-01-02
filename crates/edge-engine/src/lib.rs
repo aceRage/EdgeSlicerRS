@@ -259,6 +259,7 @@ pub use planned_towers::{PlannedTower, planned_towers};
 pub use plate_tower::{PlateTower, Slab, plate_tower};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
+pub use print_mode::kept_for_a_copy;
 pub use rack::{
     HeightLimits, RackPlace, has_thick_places, height_limits, rack_kinds, rack_place, rack_places,
     rack_text,

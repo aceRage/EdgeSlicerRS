@@ -189,6 +189,48 @@ fn one_tool_prints_everything() {
     assert!(setting(&text, "filament used [mm]").starts_with("0.00, 0.00, "));
 }
 
+/// How far to the right the skirt and the walls go.
+fn right_ends(text: &str) -> [f64; 2] {
+    let (mut skirt, mut walls) = (f64::MIN, f64::MIN);
+    let mut role = "";
+    for line in text.lines() {
+        if let Some(own) = line.strip_prefix(";TYPE:") {
+            role = own;
+        } else if line.starts_with("G1 ") && line.contains(" E") && !line.contains(" E-") {
+            let x = (line.split(' ')).find_map(|word| word.strip_prefix('X')?.parse().ok());
+            let end = match role {
+                "Skirt" => &mut skirt,
+                "Outer wall" => &mut walls,
+                _ => continue,
+            };
+            *end = x.map_or(*end, |x: f64| end.max(x));
+        }
+    }
+    [skirt, walls]
+}
+
+/// A skirt that runs into the part of the bed kept free for the copy, or
+/// past what its head reaches, ends there (BrimSkirtReach.cpp,
+/// `Print::fixed_tool_areas`): the reference lays it to X 177.8 in Copy mode,
+/// 137.8 in Mirror and 299.8 with the left head in Multi.
+#[test]
+fn a_skirt_ends_where_its_head_may_go() {
+    let skirt = r#""skirt_loops": "2", "skirt_height": "1", "skirt_distance": "4""#;
+    for (mode, limit) in [("copy", 178.0), ("mirror", 138.0), ("multi", 300.0)] {
+        let set = format!(r#"{{"print_mode": "{mode}", "enable_prime_tower": "0", {skirt}}}"#);
+        let ends = |to: f32| {
+            let text = sliced([to - 60.0, to], [1, 1], 2, &set).unwrap();
+            right_ends(&text)
+        };
+        let [cut, wall] = ends(limit as f32 - 2.0);
+        assert!((limit - 2.3..limit - 2.0).contains(&wall), "{mode}: {wall}");
+        assert!((limit - 0.3..limit - 0.15).contains(&cut), "{mode}: {cut}");
+        // One with room goes round whole.
+        let [whole, wall] = ends(limit as f32 - 8.0);
+        assert!((4.0..6.0).contains(&(whole - wall)), "{mode}: {whole}");
+    }
+}
+
 #[test]
 fn what_a_mode_cannot_print_is_refused() {
     let refused = |ends, own, filaments, set| sliced(ends, own, filaments, set).unwrap_err();

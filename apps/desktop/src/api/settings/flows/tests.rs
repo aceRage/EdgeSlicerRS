@@ -401,6 +401,77 @@ fn an_excluded_area_typed_in_is_drawn() {
     }
 }
 
+/// Where a project is printed in Copy or Mirror mode (the Sovol M1D), the
+/// copy's part of the bed is drawn as kept clear and nothing is arranged on
+/// it (Plater.cpp `set_bed_shape`).
+#[test]
+fn the_part_of_the_bed_a_copy_is_laid_on_is_kept_clear() {
+    const M1D: (&str, &str) = ("Sovol", "Sovol M1D");
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let models = json!([{ "vendor": M1D.0, "model": M1D.1 }, { "vendor": U1.0, "model": U1.1 }]);
+    ask(&session, "printers_save", json!({ "models": models }));
+    let path = dir.path().join("plain.3mf");
+    let plain = dir.path().join("plain.stl");
+    // In the middle of the bed, half of it on the copy's part.
+    let stl = crate::api::edit::tests::boxes(&plain, &[([160.0, 140.0, 0.0], [40.0, 20.0, 4.0])]);
+    let id = (ask(&session, "project_open", json!({ "path": stl }))["id"].as_u64()).unwrap();
+    select(&session, id, M1D);
+    let save = json!({ "project": id, "path": path, "accept": true });
+    ask(&session, "project_save", save);
+
+    let in_mode = |mode: &str| {
+        let out = dir.path().join(format!("{mode}.3mf"));
+        let mut from = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut to = zip::ZipWriter::new(std::fs::File::create(&out).unwrap());
+        for at in 0..from.len() {
+            let mut entry = from.by_index(at).unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            if name.ends_with("project_settings.config") {
+                let mut own: Value = serde_json::from_slice(&bytes).unwrap();
+                own["print_mode"] = json!(mode);
+                bytes = serde_json::to_vec(&own).unwrap();
+            }
+            to.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut to, &bytes).unwrap();
+        }
+        to.finish().unwrap();
+        (ask(&session, "project_open", json!({ "path": out }))["id"].as_u64()).unwrap()
+    };
+    let kept_from = |id: u64| {
+        let bed = ask(&session, "scene", json!({ "project": id }))["bed"]["excluded"].clone();
+        (bed.as_array().unwrap().iter())
+            .flat_map(|piece| piece.as_array().unwrap())
+            .map(|at| at[0].as_f64().unwrap())
+            .reduce(f64::min)
+    };
+    let right_end = |id: u64| {
+        let args = json!({ "project": id, "op": "arrange", "all": true });
+        let scene = ask(&session, "scene_edit", args)["scene"].clone();
+        let reach = &scene["placings"][0]["box"][1];
+        reach[0].as_f64().unwrap()
+    };
+    for (mode, from) in [("copy", 178.0), ("mirror", 138.0)] {
+        let id = in_mode(mode);
+        assert_eq!(kept_from(id), Some(from), "{mode}");
+        let told = ask(&session, "settled", json!({ "project": id }))["printer"].clone();
+        let corner = format!("{from}x0");
+        assert!(told["excluded"].as_str().unwrap().starts_with(&corner));
+        assert!(right_end(id) <= from, "{mode}: {}", right_end(id));
+        // Another printer has no such mode.
+        select(&session, id, U1);
+        assert_eq!(kept_from(id), None, "{mode}");
+    }
+    for mode in ["multi", "single"] {
+        let id = in_mode(mode);
+        assert_eq!(kept_from(id), None, "{mode}");
+        assert!(right_end(id) > 178.0, "{mode}");
+    }
+}
+
 /// The saved project says the flows itself, so it is sliced the same when
 /// it is opened again, by its own settings.
 #[test]

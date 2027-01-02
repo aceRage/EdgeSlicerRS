@@ -2743,8 +2743,11 @@ Known gap: typed settings (values are text until a stage needs them).
   on ground the printer keeps clear or off the bed. An
   automatic brim is reckoned for each group of an object's parts that
   touch, on any layer, by itself (a thin post beside a broad block has the
-  brim it needs), and with the plate's speeds, where the reference takes
-  speeds set on the object. A shield is laid in the gap over a raft
+  brim it needs), by the height of each copy, where the reference takes the
+  first one's for copies of every scale, and with the plate's speeds, where
+  the reference takes speeds set on the object. What only making overhangs
+  printable put on the bed has no automatic brim and no part in how wide it
+  is, as in the reference; a brim of a set width goes round that too. A shield is laid in the gap over a raft
   too, where the reference's next line is as thick as gap and layer together.
   One round everything is refused when several copies are printed one by
   one, as the head would have to pass over it. The skirts of a layer are
@@ -4025,13 +4028,15 @@ no prime tower; both heads are heated, each for what its slot holds, and the
 right one's part fan is told each speed the left one's is. On ten plates
 (supports, brims, paint, two filaments, 0.4 + 0.6 mm nozzles) the plastic is
 the reference's, 845.51 mm for 845.70 on two blocks, but for how tree supports
-differ anyway; so are the lines that take up the tool, heat and cool. Unlike the reference
-the copy's part of the bed (`print_mode_copy_exclude_area`, `_mirror_`) is
-kept clear of the skirt and of every move as well as of the objects, and a
-printer that names none is refused in these modes, as is a calibration. On
-this printer what a head lays where it does not go is refused in every mode
-(the right one starts at 60 mm; the reference says nothing). The desktop app
-has no choice of the mode yet and follows the project's.
+differ anyway; so are the lines that take up the tool, heat and cool. The
+copy's part of the bed (`print_mode_copy_exclude_area`, `_mirror_`) is kept
+clear: an object too near it is refused, a skirt or brim is cut off at its
+edge, and at the edge of what its head reaches in every mode (the right one
+starts at 60 mm), with a notice. Unlike the reference every other move is
+held to it as well, and a printer that names no such part is refused in
+these modes, as is a calibration. The desktop app marks that part on the bed
+and arranges beside it; it has no choice of the mode yet and follows the
+project's.
 A Bambu Lab printer of two nozzles is sliced on the H2D (the filament
 grouping, `crates/edge-group`, and Bambu's tower on two nozzles), and on
 the H2C, whose right extruder has a rack of six hotends: changes between
