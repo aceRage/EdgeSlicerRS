@@ -16,6 +16,7 @@ const Home = (() => {
   const SORTS = { opened: 'Last opened', oldest: 'Oldest first', name: 'Name' };
   const MOST_COVERS = 4;
   const LARGEST = 280;
+  const CLOSEST = 150;
   const ICON = {
     cube: 'M3.5,12.5l13.3,6.6a1.6,1.6,0,0,0,1.4,0l13.3-6.6L18.2,5.9a1.6,1.6,0,0,0-1.4,0ZM3.5,12.5v12l13.3,6.6a1.6,1.6,0,0,0,1.4,0l13.3-6.6v-12M17.5,19.3v12',
   };
@@ -71,10 +72,20 @@ const Home = (() => {
       }
     }
     if (right < 0) return null;
-    // As large as the largest place it stands in shows it: made smaller
-    // once and well, here, rather than roughly with every frame.
+    // A small part is shown small: cut closer than this, its few dots would
+    // be blown up to blocks.
+    const least = Math.min(width, height, CLOSEST);
+    const widen = (from, to, size) => {
+      const more = Math.max(0, least - (to - from + 1));
+      const start = Math.max(0, Math.min(size - least, from - Math.floor(more / 2)));
+      return more ? [start, start + least - 1] : [from, to];
+    };
+    [left, right] = widen(left, right, width);
+    [top, bottom] = widen(top, bottom, height);
+    // As large as the largest place it stands in shows it: sized once and
+    // smoothly, here, rather than roughly with every frame.
     const [wide, high] = [right - left + 1, bottom - top + 1];
-    const scale = Math.min(1, LARGEST * (window.devicePixelRatio || 1) / Math.max(wide, high));
+    const scale = LARGEST * (window.devicePixelRatio || 1) / Math.max(wide, high);
     const out = el('canvas', { width: Math.max(1, Math.round(wide * scale)), height: Math.max(1, Math.round(high * scale)) });
     const small = out.getContext('2d');
     small.imageSmoothingQuality = 'high';
