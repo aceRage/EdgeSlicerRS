@@ -16,8 +16,10 @@
 
 .home-cover { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-well); }
 .home-cover > svg, #home-empty > svg { width: 34px; height: 34px; fill: none; stroke: var(--text-off); stroke-width: 1; }
-.home-cover > canvas { position: absolute; inset: 9%; width: 82%; height: 82%; object-fit: contain; }
-.home-cover > canvas.whole { inset: 0; width: 100%; height: 100%; }
+/* As large as fits, in its own shape: WebKit stretches a canvas whatever its
+   object-fit says. Each is drawn larger than any place it stands in. */
+.home-cover > canvas { position: absolute; inset: 0; margin: auto; max-width: 82%; max-height: 82%; }
+.home-cover > canvas.whole { max-width: 100%; max-height: 100%; }
 .home-name, .home-sub, #home-last h3, #home-last dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-sub { color: var(--text-3); font-size: var(--size-small); }
 .home-sub.warn { color: var(--warn); }
