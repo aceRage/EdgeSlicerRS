@@ -36,8 +36,9 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
 use super::{
-    Connection, Failure, Form, Host, Http, Progress, Status, TIMED_OUT, Timeouts, Toolhead,
-    UNPARSABLE, Upload, flashforge, io_said, snapmaker::FileFilament,
+    Address, Connection, Failure, Form, Host, Http, Options, Progress, StartCheck, Status, Stored,
+    TIMED_OUT, Timeouts, Toolhead, UNPARSABLE, Upload, flashforge, io_said,
+    snapmaker::FileFilament,
 };
 use crate::words::{fill, tr};
 
@@ -62,6 +63,9 @@ const NOT_LISTED: &str = "The file was uploaded, but the printer's list of files
 const NO_FOLDER: &str = "The file was uploaded, but the printer did not say where it is stored, so the print was not started. Start it from the printer's screen.";
 const NOT_SENT: &str = "The file was uploaded, but the print could not be started (%1%). Start it from the printer's screen.";
 const NOT_STARTED: &str = "The file is on the printer, but the printer does not say that it started it. Look at its screen before you send it again.";
+/// Before a file on the printer is started.
+const SLOTLESS: &str = "The printer is not told which CFS slots to use. To choose them, send the plate again, or start the file on the printer's screen.";
+const NO_PATH: &str = "The printer's list of files does not say where this file is. Start it from the printer's screen.";
 const STOPPED: &str = "The file is on the printer, but the printer stopped with an error (%s).";
 
 // ---- the models ----
@@ -107,6 +111,12 @@ fn resolved(info: &str, preset: &str) -> String {
 
 fn is_k3(model: &str) -> bool {
     model == "K3"
+}
+
+/// Whether the one command for a nozzle's heat can only mean its one nozzle:
+/// a model that is known and is no K3.
+pub fn one_nozzle(model: &str) -> bool {
+    !is_k3(model) && (is_k1(model) || !model_name(model).is_empty())
 }
 
 /// K1, K1C, K1 SE, and K1 Max, which is not in the table
@@ -491,6 +501,11 @@ pub fn state_of(message: &Value) -> &'static str {
     }
 }
 
+/// Whether its axes are finding their ends (`deviceState` 7).
+pub fn homing(message: &Value) -> bool {
+    whole(message, "deviceState", 1000) == Some(7)
+}
+
 /// The number of the error it shows, or none.
 pub fn error_of(message: &Value) -> Option<i64> {
     let error = message.get("err")?;
@@ -778,6 +793,53 @@ fn usable(path: &str) -> Option<String> {
     .then_some(path)
 }
 
+fn is_newer(message: &Value) -> bool {
+    part(message, "retGcodeFileInfo2").is_some_and(Value::is_array)
+}
+
+/// The files a list names, each name once, in either form; without a path
+/// that can be used one is shown and not started.
+pub fn files_in(message: &Value) -> Vec<Stored> {
+    let mut all: Vec<Stored> = Vec::new();
+    let mut add = |name: &str, folder: Option<&str>, size: Option<f64>| {
+        let odd = name.is_empty() || name.len() > 400 || name.chars().any(char::is_control);
+        if odd || all.len() >= 2000 {
+            return;
+        }
+        let gcode = (name.to_ascii_lowercase().rsplit_once('.'))
+            .is_some_and(|(_, ending)| matches!(ending, "gcode" | "g" | "gco"));
+        all.push(Stored {
+            name: name.to_owned(),
+            size: size.filter(|size| *size > 0.0).map(|size| size as u64),
+            printable: gcode && folder.and_then(usable).is_some(),
+            ..Stored::default()
+        });
+    };
+    if let Some(newer) = part(message, "retGcodeFileInfo2").and_then(Value::as_array) {
+        for one in newer {
+            let size = one.get("file_size").and_then(flashforge::number);
+            add(
+                one["name"].as_str().unwrap_or_default(),
+                one["path"].as_str(),
+                size,
+            );
+        }
+    } else if let Some(older) =
+        part(message, "retGcodeFileInfo").and_then(|older| older.get("fileInfo")?.as_str())
+    {
+        for one in older.split(';') {
+            let mut parts = one.split(':');
+            if let (Some(folder), Some(name)) = (parts.next(), parts.next()) {
+                let size = parts.next().and_then(|size| size.trim().parse().ok());
+                add(name, Some(folder), size);
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|one| seen.insert(one.name.clone()));
+    all
+}
+
 /// Where the list names `name`: `Some(None)` where it does without a path
 /// that can be used. Both forms of the list, of any message.
 pub fn listed(message: &Value, name: &str) -> Option<Option<String>> {
@@ -959,6 +1021,19 @@ impl Creality {
     /// what else the printer says meanwhile, together. Done once `wanted`
     /// are there and a moment passed for the rest (`query_ws_gets`).
     fn gathered(&self, keys: &[&str], wanted: &[&str]) -> Result<Value, String> {
+        let moment = (self.http.timeouts.ask / 20).min(Duration::from_millis(500));
+        self.gathered_for(keys, wanted, keys, moment)
+    }
+
+    /// The same, at once done when `all_of` are there too, else `moment`
+    /// after `wanted` were.
+    fn gathered_for(
+        &self,
+        keys: &[&str],
+        wanted: &[&str],
+        all_of: &[&str],
+        moment: Duration,
+    ) -> Result<Value, String> {
         let mut line = self.line(MESSAGE_LIMIT)?;
         for key in keys {
             line.get(json!({ *key: 1 }))?;
@@ -985,12 +1060,12 @@ impl Creality {
                 Err(_) => break,
             }
             let has = |keys: &[&str]| keys.iter().all(|key| all.get(key).is_some());
-            if has(keys) && has(wanted) {
+            if has(all_of) && has(wanted) {
                 break;
             }
             if !settling && has(wanted) {
                 settling = true;
-                until = until.min(Instant::now() + (ask / 20).min(Duration::from_millis(500)));
+                until = until.min(Instant::now() + moment);
             }
         }
         line.close();
@@ -1004,6 +1079,55 @@ impl Creality {
             Some(_) => Ok(said),
             None => Err(tr(TIMED_OUT)),
         }
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.http.address
+    }
+
+    pub fn timeouts(&self) -> Timeouts {
+        self.http.timeouts
+    }
+
+    /// Its model, and everything it says of itself, its print and what
+    /// feeds it, from one connection. `cfs`: whether what its boxes hold is
+    /// waited for; none: whatever it says within a longer moment, to find
+    /// out what it has.
+    pub fn everything(&self, cfs: Option<bool>) -> Result<(String, Value), String> {
+        let model = self.model()?;
+        let mut keys = vec!["ReqPrinterPara", "boxsInfo"];
+        if is_k3(&model) {
+            keys.extend(["nozzleState", "nozzleList", "nozzleFilament"]);
+        }
+        let wanted = ["state", "printFileName", "boxsInfo"];
+        let ask = self.http.timeouts.ask;
+        let said = match cfs {
+            Some(cfs) => {
+                let moment = (ask / 20).min(Duration::from_millis(500));
+                let wanted = if cfs { &wanted[..] } else { &wanted[..2] };
+                self.gathered_for(&keys, wanted, &keys[1..], moment)?
+            }
+            None => {
+                let moment = (ask / 10).min(Duration::from_millis(1500));
+                self.gathered_for(&keys, &wanted[..2], &keys, moment)?
+            }
+        };
+        match said.get("state") {
+            Some(_) => Ok((model, said)),
+            None => Err(tr(TIMED_OUT)),
+        }
+    }
+
+    /// Tells it something, on a connection that stays until it has said
+    /// something back (OrcaSlicer #16794). It answers no command: whether it
+    /// did it is seen by looking (`device::creality`).
+    pub fn set(&self, params: Value) -> Result<(), String> {
+        let mut line = self.line(MESSAGE_LIMIT)?;
+        line.send(&json!({ "method": "set", "params": params }))?;
+        let moment = (self.http.timeouts.ask / 20).min(Duration::from_millis(500));
+        let _ = line.next(Instant::now() + moment, &Progress::default());
+        line.close();
+        Ok(())
     }
 
     /// Asks for the list of files until it names `name`
@@ -1048,28 +1172,45 @@ impl Creality {
         within: Duration,
         progress: &Progress,
     ) -> Result<(bool, Option<Option<String>>), Failure> {
+        let sure = |list: &Value| is_newer(list) && matches!(listed(list, name), Some(Some(_)));
+        let lists = self.lists(within, progress, &sure)?;
+        let best = lists.iter().find(|list| sure(list));
+        let found = match best {
+            Some(list) => listed(list, name),
+            None => lists.iter().find_map(|list| listed(list, name)),
+        };
+        Ok((!lists.is_empty(), found))
+    }
+
+    /// The lists of files it answers one question with, until one is
+    /// `enough` or a moment after the first.
+    fn lists(
+        &self,
+        within: Duration,
+        progress: &Progress,
+        enough: &dyn Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>, Failure> {
         let mut line = self.line(LIST_LIMIT)?;
         line.get(json!({ "reqGcodeFile": 1, "reqGcodeList": 1 }))?;
         let mut until = Instant::now() + within;
-        let (mut answered, mut found) = (false, None);
+        let mut lists = Vec::new();
         while let Some(message) = line.next(until, progress)? {
-            let newer = part(&message, "retGcodeFileInfo2").is_some_and(Value::is_array);
-            if !newer && !part(&message, "retGcodeFileInfo").is_some_and(Value::is_object) {
+            if !is_newer(&message)
+                && !part(&message, "retGcodeFileInfo").is_some_and(Value::is_object)
+            {
                 continue;
             }
-            if !answered {
-                answered = true;
+            if lists.is_empty() {
                 until = until.min(Instant::now() + self.http.timeouts.start / 60);
             }
-            let here = listed(&message, name);
-            if newer && matches!(here, Some(Some(_))) {
-                found = here;
+            let done = enough(&message);
+            lists.push(message);
+            if done || lists.len() >= 4 {
                 break;
             }
-            found = found.or(here);
         }
         line.close();
-        Ok((answered, found))
+        Ok(lists)
     }
 
     /// Starts `name`, which was just sent, and asks until the printer says
@@ -1096,10 +1237,22 @@ impl Creality {
             return Err(Failure::Cancelled);
         }
         let not_sent = |error: String| Failure::Error(fill(&tr(NOT_SENT), &[&error]));
-        let mut line = self.line(MESSAGE_LIMIT).map_err(not_sent)?;
-        for command in start_commands(&path, start) {
-            line.send(&command).map_err(not_sent)?;
+        let line = self.told_to_start(&path, start).map_err(not_sent)?;
+        self.at_work(line, name, error)
+    }
+
+    fn told_to_start(&self, path: &str, start: &Start) -> Result<Line, String> {
+        let mut line = self.line(MESSAGE_LIMIT)?;
+        for command in start_commands(path, start) {
+            line.send(&command)?;
         }
+        Ok(line)
+    }
+
+    /// Asks until the printer says that it is at work on `name`, which it
+    /// was told to start on `line`.
+    fn at_work(&self, mut line: Line, name: &str, error: Option<i64>) -> Result<(), Failure> {
+        let time = self.http.timeouts.start;
         // From here on it may print: a cancel would say what is not so. The
         // connection stays until it has said something (OrcaSlicer #16794).
         let quiet = Progress::default();
@@ -1194,6 +1347,56 @@ impl Host for Creality {
             self.start(&model, &name, &upload.options.creality, error, progress)?;
         }
         Ok(())
+    }
+
+    fn files(&self) -> Option<Result<Vec<Stored>, String>> {
+        let within = self.http.timeouts.start / 7;
+        let lists = match self.lists(within, &Progress::default(), &is_newer) {
+            Ok(lists) => lists,
+            Err(Failure::Error(error)) => return Some(Err(error)),
+            Err(Failure::Cancelled) => return Some(Err(tr(TIMED_OUT))),
+        };
+        let best = (lists.iter().find(|list| is_newer(list))).or(lists.first());
+        Some(best.map(files_in).ok_or_else(|| tr(TIMED_OUT)))
+    }
+
+    fn start_check(&self, _name: &str, _options: &Options) -> Result<StartCheck, String> {
+        let (model, now) = self.everything(Some(false))?;
+        let state = state_of(&now);
+        // "preparing" is not sure enough to refuse for, as in `upload`.
+        let busy = matches!(state, "printing" | "paused") || homing(&now);
+        Ok(StartCheck {
+            busy,
+            state: if busy && state != "paused" && state != "printing" {
+                "busy".into()
+            } else {
+                state.into()
+            },
+            current: if busy { file_of(&now) } else { String::new() },
+            advice: match feed_in(&now, &model).loaded() {
+                true => tr(SLOTLESS),
+                false => String::new(),
+            },
+        })
+    }
+
+    /// As it was sliced: a start from the list names no slots.
+    fn print_confirmed(&self, name: &str, options: &Options, _shown: &str) -> Result<(), String> {
+        if self.start_check(name, options)?.busy {
+            return Err(tr(BUSY));
+        }
+        let quiet = Progress::default();
+        let started = || {
+            let error = self.reading().ok().and_then(|now| error_of(&now));
+            let found = self.files_once(name, self.http.timeouts.start / 7, &quiet)?;
+            let path = (found.1.flatten()).ok_or_else(|| tr(NO_PATH))?;
+            let line = self.told_to_start(&path, &Start::default())?;
+            self.at_work(line, name, error)
+        };
+        started().map_err(|failure| match failure {
+            Failure::Error(why) => why,
+            Failure::Cancelled => tr(NOT_STARTED),
+        })
     }
 
     /// What the CFS holds, without the spool holder.

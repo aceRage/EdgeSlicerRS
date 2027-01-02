@@ -25,7 +25,7 @@ pub struct Desk {
     pub monitors: Arc<device::u1_camera::Monitors>,
     /// The pictures of the files Klipper and Flashforge printers are on.
     pub pictures: Arc<device::klipper_picture::Pictures>,
-    /// The cameras of Centauri Carbons and Flashforge printers being read
+    /// The cameras of Centauri Carbons, Flashforge and Creality printers being read
     /// (`elegoo_camera`).
     pub relays: Arc<device::elegoo_camera::Relays>,
     /// What the CANVASes of Centauri Carbons last said (`elegoo_canvas`).
@@ -135,6 +135,11 @@ impl Desk {
                 local: hosts::flashforge::Local::new(&connection, timeouts)?,
                 relays: self.relays.clone(),
                 pictures: self.pictures.clone(),
+            }),
+            "crealityprint" => Box::new(device::creality::CrealityPage {
+                host: hosts::creality::Creality::new(&connection, timeouts)?,
+                relays: self.relays.clone(),
+                camera_port: device::creality::camera_port(),
             }),
             "prusalink" | "prusaconnect" => Box::new(device::prusalink::PrusaLink {
                 http: Http::new(&connection, timeouts)?,
