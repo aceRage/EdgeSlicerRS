@@ -41,7 +41,7 @@
     auto: t('On: the object always rests on the bed. Off: it keeps the height you give it, for example to sit on top of another object.'),
     // The reference says here that a typed Z is not kept, which is not so
     // of one under 0.
-    typed: 'Auto-Drop is on: an object raised off the bed goes back to it, and one under 0 is sunk into it. Turn Auto-Drop off (Move tool, or the right-click menu) to keep a height.',
+    typed: 'Auto-Drop is on: an object raised off the bed goes back to it, and one below it is sunk into it. Turn Auto-Drop off (Move tool, or the right-click menu) to keep a height.',
   };
   // GLGizmoBase.cpp FLATTEN_COLOR, FLATTEN_HOVER_COLOR: the faces to lay
   // an object on, and the one under the pointer.
@@ -260,6 +260,7 @@
       this.warning = el('p', { className: 'edit-warning overlay', id: 'edit-warning', hidden: true });
       this.warning.setAttribute('role', 'status');
       this.host.stageNode.append(this.bar, this.panel, this.arrangeNode, this.warning);
+      Prefs.onChange(() => { if (this.tool === 'move') this.showFields(); });
       GL.panels.init(this.host);
     },
 
@@ -2302,7 +2303,11 @@
       const one = chosen.copies.length === 1 ? chosen.copies[0] : null;
       const local = one ? this.localBox(one) : null;
       const world = [0, 1, 2].map((axis) => chosen.box[1][axis] - chosen.box[0][axis]);
-      const out = { one, local, position: [chosen.centre[0], chosen.centre[1], chosen.box[0][2]], world, scale: [100, 100, 100], size: world, angles: null, turned: false };
+      // "Bottom-referenced Z position": the lowest point; else the middle
+      // (GizmoObjectManipulation.cpp `bottom_ref_z`).
+      const low = chosen.box[0][2];
+      const height = typeof Prefs !== 'undefined' && Prefs.flag('bottom_referenced_z') ? low : (low + chosen.box[1][2]) / 2;
+      const out = { one, local, position: [chosen.centre[0], chosen.centre[1], height], world, scale: [100, 100, 100], size: world, angles: null, turned: false };
       if (one) {
         // A part's scale and turn are its own, within its object, as the
         // reference gives a volume's (GizmoObjectManipulation.cpp
@@ -2399,8 +2404,7 @@
         auto.addEventListener('change', () => this.setAutoDrop(chosen, auto.checked));
         grid.append(frame(), ...head.slice(1), el('span'),
           // In the object's own coordinates the fields are how far to go
-          // along its own axes. Z is the lowest point: under 0 it is sunk
-          // into the bed.
+          // along its own axes.
           ...row(t('Position'), object ? [0, 0, 0] : m.position, { unit: 'mm', key: object ? 'along' : 'position', tips: [null, null, drops ? DROP_WORDS.typed : null] }), el('span'));
         const drop = el('button', { type: 'button', className: 'small', textContent: t('Drop'), title: DROP_WORDS.drop, disabled: this.busy || !this.canDrop(chosen) });
         drop.addEventListener('click', () => this.dropDown(chosen));

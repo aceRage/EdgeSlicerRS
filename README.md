@@ -18,7 +18,7 @@ A 3D-printing slicer written in Rust: the next [EdgeSlicer](https://github.com/a
 - **A Home page.** The app starts with your recent projects, each with its picture, and a saved project carries a picture of every plate. Preferences can start it on Prepare instead.
 - **A Library of your models.** Home has a second page: pick the folders you keep your models in, and every 3MF, STL, STEP, OBJ and AMF in them shows with a picture, to filter, search and open. Nothing in the folders is changed.
 - **A print history.** Home has a third page with everything you sent to a printer, whichever project it came from: by day, by printer, with time and filament, to search and sort. The latest 100 are kept; Preferences > Printers & Network > "Prints to keep" changes that. With "Store G-Code Files" on there, a copy of the G-code is kept too, to open in the preview again.
-- **More in Preferences.** The size of the text, 12-hour clock times, how many projects stay open, and which filaments and process are offered.
+- **More in Preferences.** The size of the text, 12-hour clock times, how many projects stay open, which filaments and process are offered, a frame rate limit, and how the tool panels look.
 - **Settings in a window of their own.** Filament and printer settings float over the plate, where you can move and size them, and the sidebar stays in use.
 - **A tidier sidebar.** Sections are more compact, and can be dragged beside the 3D view. Settings pages can show as icons.
 - **Fewer interruptions.** A project with presets of its own opens without a popup; what was changed is said in a small notice in the corner.

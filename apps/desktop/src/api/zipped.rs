@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 use zip::ZipArchive;
 
-use super::{Session, i18n::tr, lock, needed, shown};
+use super::{Session, i18n::tr, lock, needed, prefs, shown};
 
 /// What is offered of an archive: what the app opens.
 const MODELS: [&str; 9] = [
@@ -25,8 +25,10 @@ const BESIDE_AN_OBJ: [&str; 9] = [
 ];
 /// The folder of the app's data the files are written to.
 const FOLDER: &str = "zip";
-/// How long they are kept there.
-const KEPT: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// Whether what is there is cleared by itself, and after how many days
+/// (ZipWorkCleanup.hpp).
+pub(super) const CLEANS: &str = "zip_work_cleanup";
+pub(super) const DAYS: &str = "zip_work_cleanup_days";
 
 /// `ZipCapValues`: how much is taken of an archive from elsewhere.
 const MOST_ENTRIES: usize = 10_000;
@@ -187,7 +189,7 @@ fn write(archive: &mut ZipArchive<File>, entry: &Entry, to: &Path) -> Result<Pat
 
 /// Takes away what was written `KEPT` ago and longer: folders named as
 /// [`Session::zip_take`] names them, and nothing else.
-fn clean(root: &Path) {
+fn clean(root: &Path, kept: Duration, used: &[PathBuf]) {
     let now = SystemTime::now();
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let name = entry.file_name();
@@ -197,8 +199,9 @@ fn clean(root: &Path) {
             .filter(|about| about.is_dir())
             .and_then(|about| about.modified().ok())
             .and_then(|at| now.duration_since(at).ok())
-            .is_some_and(|age| age > KEPT);
-        if ours && old {
+            .is_some_and(|age| age > kept);
+        let used = used.iter().any(|path| path.starts_with(entry.path()));
+        if ours && old && !used {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -213,6 +216,33 @@ impl Session {
             Some(dir) => dir.join(FOLDER),
             None => std::env::temp_dir().join("EdgeSlicerRS-zip"),
         }
+    }
+
+    /// "Delete extracted ZIP files automatically": the folders of files taken
+    /// out of archives longer ago than is set go, but for those a file of an
+    /// open project is in, or one its parts were read from.
+    pub(super) fn clear_unzipped(&self) {
+        let root = self.zip_dir();
+        let (kept, files) = {
+            let state = lock(&self.state);
+            let kept = &state.store.data.prefs;
+            if !prefs::on(kept, CLEANS) {
+                return;
+            }
+            let days = prefs::number(kept, DAYS).unwrap_or(30).max(1);
+            let files: Vec<_> = (state.projects.iter())
+                .filter_map(|project| project.file.clone())
+                .collect();
+            (Duration::from_secs(days * 24 * 60 * 60), files)
+        };
+        let mut used = Vec::new();
+        for file in files {
+            used.extend(file.path.clone());
+            let objects: Vec<u64> = file.model.objects().iter().map(|one| one.id()).collect();
+            let sources = file.model.sources(&objects, None).unwrap_or_default();
+            used.extend(sources.into_iter().map(|(_, _, source)| source.file));
+        }
+        clean(&root, kept, &used);
     }
 
     /// Whether a file was taken out of an archive: it is saved elsewhere, as
@@ -282,7 +312,7 @@ impl Session {
         }
 
         let root = self.zip_dir();
-        clean(&root);
+        self.clear_unzipped();
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());

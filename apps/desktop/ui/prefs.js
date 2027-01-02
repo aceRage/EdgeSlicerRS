@@ -30,6 +30,10 @@ const Prefs = (() => {
     const dark = values.dark_color_mode;
     EdgeTheme.set(dark === 'true' ? 'dark' : dark === 'false' ? 'light' : null);
     document.documentElement.style.setProperty('--text', String(textFactor()));
+    // "Gizmo panel opacity" (edit.css).
+    const opacity = Number(values.gizmo_panel_opacity) || 1;
+    document.documentElement.style.setProperty('--panel-opacity', `${Math.round(opacity * 100)}%`);
+    document.documentElement.classList.toggle('panels-clear', opacity < 1);
     schedule();
     for (const listener of listeners) listener(values);
   }
@@ -210,6 +214,11 @@ const Prefs = (() => {
       }));
       return browse;
     }
+    if (item.kind === 'percent') {
+      const part = el('input', { type: 'number', value: String(Math.round(Number(value) * 100)), step: '1', min: String(item.least), max: '100' });
+      part.addEventListener('change', () => { if (part.value.trim()) shown[item.key] = (Number(part.value) / 100).toFixed(2); });
+      return part;
+    }
     const field = el('input', { type: 'number', value, step: item.whole ? '1' : 'any', min: String(item.least), max: String(item.most) });
     field.addEventListener('change', () => { shown[item.key] = field.value.trim(); });
     return field;
@@ -280,7 +289,8 @@ const Prefs = (() => {
       row.append(label, el('span', { className: 'prefs-path', textContent: path, title: path }), input);
       return row;
     }
-    row.append(label, item.kind === 'number' && item.unit ? el('span', { className: 'unit' }, input, ` ${t(item.unit)}`) : input);
+    const unit = item.kind === 'percent' ? '%' : item.kind === 'number' && item.unit ? t(item.unit) : null;
+    row.append(label, unit ? el('span', { className: 'unit' }, input, ` ${unit}`) : input);
     // The page's own list, not the system's (STYLE.md).
     if (item.kind === 'choice') listbox(input, { bare: true });
     return row;

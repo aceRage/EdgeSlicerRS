@@ -1771,6 +1771,10 @@ impl Session {
             "object_facts" => self.object_facts(args),
             "zip_list" => self.zip_list(args),
             "zip_take" => self.zip_take(args),
+            "zip_clear" => {
+                self.clear_unzipped();
+                Ok(Value::Null)
+            }
             "config_from_gcode" => self.config_from_gcode(args),
             "project_removed_pause_seen" => self.removed_pause_seen(args),
             "project_own_code_seen" => self.own_code_seen(args),
