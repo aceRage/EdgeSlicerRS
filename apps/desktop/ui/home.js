@@ -284,7 +284,7 @@ const Home = (() => {
     if (!one) { box.replaceChildren(); return; }
     const file = home.files.get(one.path) || {};
     const facts = [];
-    const fact = (label, ...value) => facts.push(el('div', {}, el('dt', { textContent: label }), el('dd', {}, ...value)));
+    const fact = (label, ...value) => facts.push(el('div', { className: label === t('Process') ? 'home-process' : '' }, el('dt', { textContent: label }), el('dd', {}, ...value)));
     if (file.printer) fact(t('Printer'), [file.printer, ...(file.nozzles.length ? [`${file.nozzles.join(' / ')} mm`] : [])].join(' · '));
     if (file.process) fact(t('Process'), file.process);
     if (file.plates && file.plates.length) fact(t('Plates'), [file.plates.length, ...(file.objects > 1 ? [fmt(t('%1% objects'), file.objects)] : [])].join(' · '));
