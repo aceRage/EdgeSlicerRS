@@ -126,7 +126,7 @@ impl Sending {
     }
 
     /// The one entry of this send among those of every project.
-    fn gone(&mut self, shelf: Shelf) -> Option<Gone> {
+    fn gone(&mut self, shelf: Shelf, most: usize) -> Option<Gone> {
         let (_, first) = self.plates.first()?;
         if !first.action.is_send() {
             return None;
@@ -160,6 +160,7 @@ impl Sending {
             entry,
             cover: self.cover.take(),
             carried: self.carried.take(),
+            most,
         })
     }
 }
@@ -308,7 +309,8 @@ impl Session {
             entry.utc_offset_min = offset;
             entry.action = became.unwrap_or(entry.action);
         }
-        if let Some(mut gone) = self.sent_shelf().and_then(|shelf| sending.gone(shelf)) {
+        let most = self.sent_most();
+        if let Some(mut gone) = (self.sent_shelf()).and_then(|shelf| sending.gone(shelf, most)) {
             gone.entry.time = at;
             self.sent_list.note(gone);
         }

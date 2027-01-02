@@ -718,6 +718,8 @@ Search %1% files
 %1% folders too deep
 %1% links not followed
 Choose a folder by its whole path.
+Prints to keep
+How many prints the Print History keeps. When a new one takes the count past this, the oldest are taken off. A print whose copy of the G-code is still kept stays until that is deleted.
 How many stored files to keep. When a new file takes the count past this, the oldest ones are deleted. The prints stay on the list.
 This print is no longer on the list.
 %1% is taken off the list, and its copy of the G-code is deleted. This cannot be undone.

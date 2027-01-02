@@ -448,7 +448,7 @@ pub static GENERAL: [(&str, &[Pref]); 8] = [
 
 /// "Extras": the reference's Project, Slicing, Cost and Spool Manager groups, as far
 /// as they are built.
-pub static EXTRAS: [(&str, &[Pref]); 5] = [
+pub static EXTRAS: [(&str, &[Pref]); 6] = [
     (
         "Project",
         &[
@@ -585,6 +585,24 @@ pub static EXTRAS: [(&str, &[Pref]); 5] = [
                 under: Some(super::spoolman::ENABLED),
             },
         ],
+    ),
+    // This app's own: in the reference the list ends with its files.
+    (
+        "Print History",
+        &[Pref {
+            key: super::sent::LENGTH,
+            label: "Prints to keep",
+            tip: "How many prints the Print History keeps. When a new one takes the count past this, the oldest are taken off. A print whose copy of the G-code is still kept stays until that is deleted.",
+            kind: Kind::Choice(&[
+                ("50", "50", ""),
+                ("100", "100", ""),
+                ("250", "250", ""),
+                ("1000", "1000", ""),
+                ("0", "Unlimited", ""),
+            ]),
+            default: "100",
+            under: None,
+        }],
     ),
     // Preferences.cpp l.3170. What is sent is on Print History either way;
     // these are about the copies.

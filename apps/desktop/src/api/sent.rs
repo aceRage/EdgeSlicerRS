@@ -3,9 +3,10 @@
 //! project (`print_history.rs`); this one is the computer's.
 //!
 //! Two things, which the reference has as one:
-//! - the list, always kept: what, when, to which printer, how long, how
-//!   much, with a small cover. In the data folder, `sent/list.jsonl`, one
-//!   line for each send, and `sent/covers`;
+//! - the list: what, when, to which printer, how long, how much, with a
+//!   small cover. In the data folder, `sent/list.jsonl`, one line for each
+//!   send, and `sent/covers`. The latest 100, unless "Prints to keep" says
+//!   otherwise;
 //! - copies of the G-code, kept once "Store G-Code Files" is on, in a folder
 //!   the person may choose, and only so many: the oldest copies go, their
 //!   entries stay. (The reference records nothing while that is off, and
@@ -17,7 +18,7 @@
 //!
 //! The list only ever grows by whole lines, so several windows and copies of
 //! the app can write at once. A line this build cannot read, of a newer one
-//! or broken, is left as it is and passed over. Only taking an entry off
+//! or broken, is left as it is and passed over. Only taking entries off
 //! writes the file again, with the others held off meanwhile.
 //!
 //! No address, serial number, access code or key is put down: a printer is
@@ -44,6 +45,8 @@ use super::{Session, i18n::tr, lock, prefs};
 pub(super) const STORES: &str = "ultra_gcode_archive";
 pub(super) const FOLDER: &str = "ultra_gcode_archive_dir";
 pub(super) const MOST: &str = "ultra_gcode_archive_max";
+/// "Prints to keep": how long the list gets, 0 for no end. This app's own.
+pub(super) const LENGTH: &str = "print_history_max";
 
 /// The form of a line that this build writes and reads.
 const FORM: u64 = 1;
@@ -426,20 +429,41 @@ impl Shelf {
         add().map_err(|error| self.failed(&error))
     }
 
-    /// Takes an entry off, with its cover. Every other line stays byte for
+    /// Takes entries off, with their covers. Every other line stays byte for
     /// byte, those of a newer build as well.
-    pub(super) fn remove(&self, id: &str) -> Result<(), String> {
+    fn remove(&self, ids: &HashSet<String>) -> Result<(), String> {
         let _held = (self.hold()).ok_or("The list of prints is in use. Try again.")?;
         let list = self.list();
         let bytes = std::fs::read(&list).map_err(|error| self.failed(&error))?;
         let left: Vec<u8> = (bytes.split_inclusive(|byte| *byte == b'\n'))
-            .filter(|line| Entry::of(line).is_none_or(|entry| entry.id != id))
+            .filter(|line| Entry::of(line).is_none_or(|entry| !ids.contains(&entry.id)))
             .flatten()
             .copied()
             .collect();
         super::menu::write_whole(&list, &left)?;
-        let _ = std::fs::remove_file(self.cover(id));
+        for id in ids {
+            let _ = std::fs::remove_file(self.cover(id));
+        }
         Ok(())
+    }
+
+    /// Takes the entries written first off until `most` are left. One whose
+    /// copy of the G-code is there stays until that goes, or nothing would
+    /// name the file; so does one whose folder cannot be looked into. The
+    /// disk is asked before the others are held off: it may be slow.
+    fn shorten(&self, most: usize) -> Result<(), String> {
+        let entries = self.read()?.entries;
+        let over = entries.len().saturating_sub(most);
+        let ids: HashSet<String> = (entries[..over].iter())
+            .filter(|entry| {
+                (entry.kept.as_ref()).is_none_or(|kept| kept.folder.is_dir() && !kept.is_there())
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.remove(&ids)
     }
 
     /// Deletes the oldest copies in the folder until `most` are left
@@ -485,6 +509,8 @@ pub(super) struct Gone {
     pub(super) entry: Entry,
     pub(super) cover: Option<Vec<u8>>,
     pub(super) carried: Option<(Carried, Store)>,
+    /// How many entries the list keeps.
+    pub(super) most: usize,
 }
 
 type Work = Box<dyn FnOnce() + Send>;
@@ -542,6 +568,7 @@ impl Sent {
             mut entry,
             cover,
             carried,
+            most,
         } = gone;
         let carried = carried.map(|(carried, store)| {
             let kept = Kept {
@@ -562,17 +589,19 @@ impl Sent {
                 let _ = path.parent().map(std::fs::create_dir_all);
                 let _ = super::menu::write_whole(&path, &cover);
             }
-            let Some((carried, kept, store)) = carried else {
-                return;
-            };
             // A copy that nothing names would never be deleted.
             if !listed {
                 return;
             }
             copies.give(Box::new(move || {
-                let done = carried.write(&kept).and_then(|()| shelf.limit(&store));
-                drop(carried);
-                lock(&problems)[1] = done.err();
+                if let Some((carried, kept, store)) = carried {
+                    let done = carried.write(&kept).and_then(|()| shelf.limit(&store));
+                    drop(carried);
+                    lock(&problems)[1] = done.err();
+                }
+                // After the copies, whose entries stay with them. What cannot
+                // be taken off now is by the next send.
+                let _ = shelf.shorten(most);
             }));
         }));
     }
@@ -794,7 +823,7 @@ impl Session {
             std::fs::remove_file(kept.path())
                 .map_err(|error| format!("{}: {error}", kept.path().display()))?;
         }
-        shelf.remove(&entry.id)?;
+        shelf.remove(&HashSet::from([entry.id]))?;
         self.sent_list(&json!({}))
     }
 
@@ -829,6 +858,14 @@ impl Session {
     /// The list's place; none when nothing is kept beyond the run.
     pub(super) fn sent_shelf(&self) -> Option<Shelf> {
         lock(&self.state).store.dir().map(Shelf::in_data)
+    }
+
+    /// How many prints the list keeps.
+    pub(super) fn sent_most(&self) -> usize {
+        match prefs::number(&lock(&self.state).store.data.prefs, LENGTH) {
+            Some(0) => usize::MAX,
+            most => most.map_or(100, |most| most as usize),
+        }
     }
 
     /// Where copies of the G-code go; none while they are not wanted.
