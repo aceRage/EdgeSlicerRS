@@ -1,5 +1,5 @@
 //! How long the Library takes on a folder of made-up files:
-//! `cargo run --release -p edge-library --example measure -- <folder> [files]`.
+//! `cargo run --release -p edge-library --example library_times -- <folder> [files]`.
 //! The folder is made and filled where it is not there yet, and the index is
 //! kept beside it, in `<folder>.data`.
 
