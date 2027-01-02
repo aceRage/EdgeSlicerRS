@@ -67,6 +67,11 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   at or sliced. With "Reopen the open projects at the next start"
   (Preferences, off unless asked for) the app starts with the projects
   that were open when it was closed.
+- **Home**, where the app starts ("Default Page" in Preferences; a file it
+  is opened with, or last time's projects, are shown on Prepare): the
+  recent projects, each with the picture its file carries, and the last one
+  with its printer, plates and filaments. Search, sort, show in folder, take
+  off the list; a file that was moved can be found again.
 - **Prepare**: the printer, picked as in the C++ application from the
   printers added (one row for each model, its nozzles under "Diameter"),
   or the project's own; a filament preset for each filament the file

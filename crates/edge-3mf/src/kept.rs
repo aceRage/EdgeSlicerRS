@@ -1368,7 +1368,7 @@ impl Picture {
     }
 
     /// Which picture of which plate an entry's name is.
-    fn of(name: &str) -> Option<(Picture, u32)> {
+    pub(crate) fn of(name: &str) -> Option<(Picture, u32)> {
         let rest = name.strip_prefix("Metadata/")?.strip_suffix(".png")?;
         let number = |text: &str| text.parse::<u32>().ok();
         if let Some(n) = rest.strip_prefix("plate_no_light_") {

@@ -43,6 +43,7 @@ mod file_colours;
 mod flushing;
 mod gcode_file;
 mod gcode_pictures;
+mod home;
 mod image_fill;
 mod image_objects;
 mod image_trace;
@@ -155,6 +156,8 @@ pub struct Session {
     surfaces: measure::Known,
     /// Which triangles touch which, of the meshes "Lay on face" was over.
     around: edge_engine::Neighbours,
+    /// What is known of the recent projects' files.
+    recent_files: Arc<home::Looks>,
     /// The same for "Edit".
     looks: shaping::Known,
     /// The part that is being sculpted.
@@ -1438,6 +1441,7 @@ impl Session {
             image_objects: image_objects::Last::default(),
             surfaces: measure::Known::default(),
             around: edge_engine::Neighbours::default(),
+            recent_files: Arc::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
             flats: texture::Known::default(),
@@ -1568,6 +1572,7 @@ impl Session {
             name if texture::BYTES.contains(&name) => self.texture_bytes(name, args),
             name if image_objects::BYTES.contains(&name) => self.image_objects_bytes(args),
             name if sculpting::BYTES.contains(&name) => self.sculpt_bytes(name, args),
+            name if home::BYTES.contains(&name) => self.home_bytes(args),
             other => Err(format!(
                 "there is no call named {other} that answers in bytes"
             )),
@@ -1855,6 +1860,7 @@ impl Session {
             name if gcode_pictures::JSON.contains(&name) => self.gcode_pictures(args),
             name if menu::JSON.contains(&name) => self.menu_json(name, args),
             "custom_models" => self.custom_model_list(),
+            name if home::JSON.contains(&name) => self.home_json(name, args),
             "custom_model_save" => self.custom_model_save(args),
             "folder" => Ok(json!({ "path": shown(&self.folder_named(needed(args, "name")?)?) })),
             name if export::JSON.contains(&name) => self.export_json(name, args),

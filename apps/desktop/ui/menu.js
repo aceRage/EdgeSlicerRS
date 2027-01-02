@@ -478,6 +478,7 @@ const Menu = (() => {
     switch (id) {
       case 'file.new': return go(newProject);
       case 'file.open': return go(() => openProject());
+      case 'file.start_page': return go(() => selectTab('home'));
       case 'file.save': return go(() => saveProject(activeId()));
       case 'file.save_as': return go(() => saveProject(activeId(), true));
       case 'file.quit':

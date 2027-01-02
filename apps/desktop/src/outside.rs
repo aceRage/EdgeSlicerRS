@@ -264,6 +264,20 @@ pub fn macos_by_name(file: &str) -> Vec<String> {
         .into()
 }
 
+/// What shows `file` in its folder: marked there by Finder and Explorer;
+/// elsewhere only its folder is opened (Utils `desktop_open_any_folder`).
+fn in_folder(file: &Path) -> Vec<String> {
+    let path = file.to_string_lossy().into_owned();
+    if cfg!(target_os = "macos") {
+        vec!["open".into(), "-R".into(), path]
+    } else if cfg!(windows) {
+        vec!["explorer".into(), format!("/select,{path}")]
+    } else {
+        let folder = file.parent().unwrap_or(file);
+        vec!["xdg-open".into(), folder.to_string_lossy().into_owned()]
+    }
+}
+
 /// `macos_open_by_bundle_id_args`: `open -b com.bambulab.bambu-studio <file>`.
 pub fn macos_by_bundle(file: &str) -> Vec<String> {
     ["open", "-b", "com.bambulab.bambu-studio", file]
@@ -439,6 +453,9 @@ pub enum HandOff {
     /// A folder of the app's own, in the system's file manager
     /// (`desktop_open_folder`).
     Folder(PathBuf),
+    /// A file, shown in its folder in the system's file manager
+    /// (`desktop_open_any_folder`).
+    InFolder(PathBuf),
 }
 
 /// Whether the app's own page may have `url` opened in a browser: Bambu
@@ -589,6 +606,17 @@ pub fn perform(what: &HandOff) -> Outcome {
                 () => "xdg-open",
             };
             if start(&[program.into(), path.clone()]) {
+                Outcome::Launched
+            } else {
+                Outcome::Failed(path)
+            }
+        }
+        HandOff::InFolder(file) => {
+            let path = file.to_string_lossy().into_owned();
+            if !file.is_file() {
+                return Outcome::Failed(path);
+            }
+            if start(&in_folder(file)) {
                 Outcome::Launched
             } else {
                 Outcome::Failed(path)
