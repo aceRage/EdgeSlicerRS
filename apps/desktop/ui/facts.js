@@ -26,7 +26,7 @@
       if (!node) {
         node = el('div', { className: 'object-facts overlay', hidden: true });
         node.setAttribute('role', 'status');
-        $('stage-notices').append(node);
+        $('stage').append(node);
       }
       if (!of) { node.hidden = true; return; }
       const answer = await edit.host.call('object_facts', { project: project.id, copies, parts }).catch(() => null);

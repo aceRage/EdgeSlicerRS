@@ -262,6 +262,7 @@ impl Session {
         project.dropped.clear();
         project.replaced = None;
         project.put_back = None;
+        project.own_code = None;
         super::edit::push_settings(project, "Import Config from G-code", was, choices);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let removed = (left_out > 0).then(|| {

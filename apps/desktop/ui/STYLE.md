@@ -1027,6 +1027,7 @@ Where each stands (`#stage` sets the margins, `--stage-inset` all round):
 | Right, under the legend | The G-code window (below); beside the legend, at its left, where the legend leaves too little room under it |
 | Bottom left | The navigator cube, and Fit / View (a toolbar) under it |
 | Bottom right, over the moves slider | "About this print" (`#notes`): small, at most 300 px wide; its first sentence in at most two lines with how many more there are, all of it once opened. Its chevron is in `--warn` or `--danger`, the text never. Closed, it stays away until the next slice or export |
+| Bottom right, in Prepare in the corner itself | What is said of the project (`#stage-notices`): values replaced, a printer's changes carried over, a mesh to simplify. As small as "About this print", and over it where both are shown; names and values only once opened |
 | Bottom | The moves slider; the position window over its left end; the progress at the right |
 | Middle | What there is to say where there is nothing to show (`#empty`) |
 
