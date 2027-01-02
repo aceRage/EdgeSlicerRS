@@ -120,6 +120,39 @@ fn a_printer_added_while_it_runs_is_shown_to_the_phones() {
     assert!(!rows.to_string().contains("k3y"));
 }
 
+/// A Flashforge printer is asked with its serial number and its check code,
+/// and the phones are told neither.
+#[test]
+fn a_flashforge_printer_is_shown_to_the_phones() {
+    use edge_devices::hosts::flashforge_mock::{CODE, SERIAL, creator_5_pro, flashforge};
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let (printer, _state) = flashforge(creator_5_pro());
+    let hub = open(folder, Ports::Any, Reach::Here, false).unwrap();
+    let address = printer.address();
+    put(
+        folder,
+        "Studio",
+        &address,
+        "flashforge",
+        "",
+        Some(CODE),
+        SERIAL,
+    )
+    .unwrap();
+    let mut rows = Value::Null;
+    for _ in 0..200 {
+        rows = json!(hub.printers(std::time::Duration::from_millis(100)));
+        if rows[0]["online"] == true {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(rows[0]["online"], true, "{rows}");
+    let told = rows.to_string();
+    assert!(!told.contains(CODE) && !told.contains(SERIAL), "{told}");
+}
+
 /// It stays small enough for a Raspberry Pi: no slicing engine, no window
 /// and no async runtime comes in with one of its dependencies.
 #[test]

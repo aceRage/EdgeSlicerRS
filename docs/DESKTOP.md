@@ -202,13 +202,20 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   OctoPrint, the Elegoo Centauri Carbon (SDCP), the Centauri Carbon 2
   (its own MQTT: readings, its camera, the CANVAS and what its slots hold, nozzle and bed heat,
   the axes, the lamp, pause, stop and resume; not tried on a real one; no print is
-  sent to it yet), PrusaLink (readings only). The Elegoo printers of a model stand in a list at the left, as
+  sent to it yet), a Flashforge Creator 5 or 5 Pro over the local interface
+  it is sent to by (readings, the heat of each nozzle, the bed and the
+  Pro's chamber, fans, speed, lamp, pause, stop and resume, "Plate
+  cleared" after a print, its camera, its four slots and what they hold;
+  no moves, since it has no command for them; not tried on a real one),
+  PrusaLink (readings only). The Elegoo and Flashforge printers of a model stand in a list at the left, as
   Bambu's do. A Bambu printer with two extruders or a nozzle rack, or
   both (H2C), shows each nozzle, unit and spool holder. What a Bambu
   printer last reported can be taken for the project: its AMS slots as
   the filaments, its nozzles and rack as the project's (the sync buttons
   of "Filament Management" and "Printer"). Every command but the lamp's is
-  asked first.
+  asked first. Why one did nothing is said under the progress; a
+  Flashforge printer answers "Success" to what it ignores too, so its
+  readings are looked at after each command.
   The printer's own page stays as
   "Printer page" in an isolated frame, without the key, and its files
   as "Storage" (sort, print time, filament, "Print", "Delete"); without

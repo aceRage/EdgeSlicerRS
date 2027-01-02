@@ -543,7 +543,7 @@ above the printer's limit is brought down to it, as the reference does.
 | Elegoo Centauri Carbon (SDCP) | its websocket | `ElegooSdcpMonitor.cpp`'s reading of command 0 | pause 129, resume 131, stop 130, fans and light 403 | list 258, delete 259, print 128 with the CANVAS start check (`ElegooSdcpFiles.cpp`), the CC1 only | command 386's URL | **beyond the reference** (web view and CANVAS card); its Storage is the reference's |
 | PrusaLink | `api/v1/status`, `api/v1/job` | as `PrusaLinkStatus.cpp` reads them | none (the reference's code has none) | no: the reference refuses it, and its reason is shown ("PrusaLink and Prusa Connect printers are not supported by the Storage tab.", PrinterStorage.cpp l.370; the fork's newer main says the same) | no | **beyond the reference** (web view) |
 | Duet / RepRapFirmware | `rr_gcode` / `machine/code` (`Duet.cpp`) | not in the reference's code | not built: the reference's code reads no status (PrintHostDeviceStatus.hpp l.45: Duet "is not probed"), and this app cannot send to a Duet either; a status page would be this app's own, from RepRapFirmware's documentation, which is not in the pinned source (see "Duet" below) | no | no | web view, as the reference |
-| Flashforge | its local HTTP interface, port 8898 (the reference's pages use the closed `FlashNetwork.dll`) | not yet | not yet; sending is built | no | no | Flashforge's own pages, which this app does not have |
+| Flashforge (Creator 5, 5 Pro; the Adventurer 5M, 5M Pro and AD5X by the same interface) | its local HTTP interface, port 8898 (the reference's pages use the closed `FlashNetwork.dll`) | `POST /detail`: state, file, percent, time left, layer, each nozzle, bed, the Pro's chamber, part and chamber fans, speed, lamp, error code, the slots | `POST /control`: pause, resume, stop, the heat of one nozzle (the others left alone), bed and chamber within the printer profiles' limits, fans, speed 50-150 %, lamp, "Plate cleared", a slot's material and colour from the printer's own lists; `/detail` is read after each, and one that changed nothing is said, since the printer answers "Success" all the same | `/gcodeList`, `/gcodeThumb`, `/printGcode`; no delete, which it has no command for | its MJPEG stream, from its own address only | **beyond the reference**: made from the public notes of the interface, against a mock; no home, jog, extrude, load or unload, which it has no command for |
 
 What was built of this, and how it was checked, is in "The Device page:
 what is built", below.
@@ -903,11 +903,12 @@ printers on 127.0.0.1. None was ever sent to a printer.
   DSF's `machine/file`, `machine/code`) and reads no status; a status page
   would need the object model (`rr_model`, `machine/status`), which the
   reference's code does not read. Device keeps the printer's own page.
-- **Flashforge**: a page of its own is **not yet**. The reference's pages
+- **Flashforge**: **added**, a page of its own (device/flashforge.rs). The reference's pages
   go through the closed `FlashNetwork.dll`, but the printer's own local
   interface (HTTP, port 8898), which its upload host
   (`Utils/Flashforge.cpp`) uses, gives readings and commands as well.
-  Sending over it is built, below.
+  It has no web page, so "Printer page" is not offered. Not tried on a
+  real printer.
 - Every family keeps "Printer page" (the printer's own page, without the
   key) where it has an address, and "Storage" as before.
 
