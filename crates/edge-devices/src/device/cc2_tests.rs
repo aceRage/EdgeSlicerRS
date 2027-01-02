@@ -574,7 +574,13 @@ fn the_camera_is_read_at_its_own_address_or_where_the_printer_says() {
         }
     };
     let mock = Mock::start("right", printing());
-    let links = links();
+    // Longer than Windows takes to refuse a connection (2 s).
+    let mut links = Links::default();
+    links.timing = Timing {
+        keep: Duration::from_secs(10),
+        ..quick()
+    };
+    let links = Arc::new(links);
     let stream = Stream::start(Video::Plays);
     let mut one = device(&mock, &links, Some("right"));
     one.video_port = stream.port;
