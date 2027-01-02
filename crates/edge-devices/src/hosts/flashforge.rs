@@ -736,6 +736,9 @@ pub fn place() -> Place {
     }
 }
 
+/// How often a search asks, three times at most.
+pub const SEARCH_EVERY: Duration = Duration::from_secs(3);
+
 /// The question as the reference sends it; the printer does not read it.
 const QUESTION: [u8; 20] = [
     0x77, 0x77, 0x77, 0x2e, 0x75, 0x73, 0x72, 0x22, 0x65, 0x36, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

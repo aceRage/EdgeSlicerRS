@@ -137,3 +137,8 @@ label.device-pick[hidden] { display: none; }
 #device-again[hidden] { display: none; }
 #device-status.state-error, #device-status.error { color: var(--danger); }
 .storage-head .colon::after { content: ":"; }
+
+/* What a search for Flashforge printers found, each one to pick. */
+.card-row.host-found { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); }
+.host-found > button { text-align: left; font-size: var(--size-small); overflow-wrap: anywhere; }
+.host-found > .warn, .host-found > .error, .host-found > .quiet { font-size: var(--size-small); }

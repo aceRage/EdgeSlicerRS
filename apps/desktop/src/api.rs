@@ -5157,4 +5157,5 @@ mod tests {
     }
 
     mod devices;
+    mod flashforge;
 }

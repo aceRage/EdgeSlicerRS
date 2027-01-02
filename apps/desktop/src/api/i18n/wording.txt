@@ -736,3 +736,12 @@ Search prints
 Sent
 The last print could not be kept whole: %1%
 What was done
+Flashforge local API error %1%: %2%	hosts/flashforge.rs (the reference has it untranslated)
+Starting the print	hosts/flashforge.rs
+The file is on the printer, but the printer stopped with an error (%s).	hosts/flashforge.rs
+Filament %s prints on tool %s, and the printer has four.	hosts/flashforge.rs
+Filaments %s all print from slot %s.	hosts/flashforge.rs
+The network could not be searched (%s).	hosts/flashforge.rs
+Check Code	a Flashforge printer's, as its screen names it
+Searching…	hosts.js
+Ask the local network once which Flashforge printers are on it	index.html

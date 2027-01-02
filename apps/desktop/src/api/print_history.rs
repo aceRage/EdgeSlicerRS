@@ -463,6 +463,7 @@ pub(super) fn connection_said(key: &str) -> String {
         "prusalink" => "PrusaLink".into(),
         "prusaconnect" => "Prusa Connect".into(),
         "elegoolink" => "Elegoo".into(),
+        "flashforge" => "Flashforge".into(),
         "multiace" => "multiACE".into(),
         other => {
             let words = other.replace('_', " ");
@@ -542,6 +543,7 @@ pub(super) fn way_to(host_type: &str, printer_model: &str) -> &'static str {
         "octoprint" if snapmaker::is_u1(printer_model) => "snapmaker_lan",
         "octoprint" => "octoprint",
         "elegoolink" => "elegoolink",
+        "flashforge" => "flashforge",
         _ => "print_host",
     }
 }
