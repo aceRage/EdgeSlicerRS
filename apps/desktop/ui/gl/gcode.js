@@ -164,7 +164,9 @@
       this.node.style.bottom = `${place.bottom}px`;
       this.node.hidden = false;
       const height = this.lines.clientHeight;
-      if (!this.rowHeight) {
+      // Measured again when "Text size" is another.
+      if (!this.rowHeight || this.text !== Prefs.textFactor()) {
+        this.text = Prefs.textFactor();
         const probe = this.row();
         probe.number.textContent = '0';
         this.lines.append(probe.node);

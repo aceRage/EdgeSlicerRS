@@ -93,6 +93,7 @@
      text follows it, icons and drawings do not; no text goes under 9px
      (TextSize.hpp `font_points`). */
   --text: 1;
+  --room: max(1, var(--text)); /* for what has to stay as wide as at 1 (`room`) */
   --size-caps: max(9px, 10.5px * var(--text));         /* group labels, in capitals */
   --size-small: max(9px, 11.5px * var(--text));        /* hints, units, a table's head */
   --size-label: max(9px, 12px * var(--text));          /* labels */
@@ -101,12 +102,12 @@
   --size-page: max(9px, 18px * var(--text));           /* a page's title */
   --caps-spacing: 0.08em;
 
-  --control-s: calc(22px * max(1, var(--text)));
-  --control-m: calc(28px * max(1, var(--text)));
-  --control-l: calc(32px * max(1, var(--text)));
+  --control-s: calc(22px * var(--room));
+  --control-m: calc(28px * var(--room));
+  --control-l: calc(32px * var(--room));
   --bar-height: 40px;          /* the tab bar, and the strip's head beside it */
   --menubar-height: 28px;      /* the menu bar, in a browser only (menu.css) */
-  --side-min: 300px;           /* the sidebar dragged narrowest (src/api/layout.rs SIDEBAR_MIN) */
+  --side-min: calc(300px * var(--room));           /* the sidebar dragged narrowest (src/api/layout.rs SIDEBAR_MIN) */
   --stage-min: 420px;          /* the stage left beside a sidebar dragged wide (STAGE_MIN) */
   --grip: 8px;                 /* what is dragged at an edge: the sidebar's */
 
@@ -1337,7 +1338,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   --stage-inset: var(--space-3);
   --stage-left: 84px;
   --stage-right: 104px;
-  --legend-width: 280px;
+  --legend-width: calc(280px * var(--room));
   position: relative;
   min-width: 0;
   container-type: size;
@@ -1429,7 +1430,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   font-size: var(--size-label);
 }
 /* With a figure for each line type it takes a third more. */
-#stage:has(#legend:not([hidden]):not(.folded) td.figure) { --legend-width: 412px; }
+#stage:has(#legend:not([hidden]):not(.folded) td.figure) { --legend-width: calc(412px * var(--room)); }
 #legend-head { display: flex; align-items: center; gap: var(--space-1); }
 #legend-head select { height: var(--control-s); font-size: var(--size-label); }
 #legend-fold svg { transition: transform var(--time) var(--ease); }
