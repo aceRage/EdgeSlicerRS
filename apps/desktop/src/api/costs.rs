@@ -43,11 +43,16 @@ pub(super) fn of(settings: &Settings, key: &str, slot: usize) -> Option<f64> {
 
 /// The filament a print uses, in grams, by each filament's own density.
 pub(super) fn grams(summary: &Summary, settings: &Settings) -> f64 {
+    grams_each(summary, settings).iter().sum()
+}
+
+/// The same of each slot.
+pub(super) fn grams_each(summary: &Summary, settings: &Settings) -> Vec<f64> {
     (summary.filaments.iter().enumerate())
         .map(|(slot, used)| {
             used.total * 0.001 * of(settings, "filament_density", slot).unwrap_or(0.0)
         })
-        .sum()
+        .collect()
 }
 
 /// What `summary` comes to. `number` is a slot's filament in the project,

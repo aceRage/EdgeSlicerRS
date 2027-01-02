@@ -26,7 +26,13 @@ use std::{
 use edge_engine::{Bed, Model, PrintAction, PrintEntry, PrintHistory};
 use serde_json::{Value, json};
 
-use super::{Done, File, Project, Session, costs, i18n::tr, lock, preset_files};
+use super::{
+    Done, File, Project, Session, costs,
+    i18n::tr,
+    lock, preset_files,
+    print_host::printed_in,
+    sent::{self, Carried, Entry, Film, Gone, Shelf, Store},
+};
 use crate::hosts::snapmaker;
 
 /// The calls answered here.
@@ -100,6 +106,76 @@ impl Way {
 pub(super) struct Sending {
     project: u32,
     plates: Vec<(u64, PrintEntry)>,
+    /// For the list of every project's sends (`sent.rs`): the project's file,
+    /// what was used, a cover, and what goes, where a copy of it is kept.
+    path: Option<String>,
+    filaments: Vec<Film>,
+    cover: Option<Vec<u8>>,
+    carried: Option<(Carried, Store)>,
+}
+
+impl Sending {
+    /// With the file that goes, where a copy of it is wanted.
+    pub(super) fn carrying(
+        mut self,
+        store: Option<Store>,
+        carried: impl FnOnce() -> Option<Carried>,
+    ) -> Self {
+        self.carried = store.and_then(|store| Some((carried()?, store)));
+        self
+    }
+
+    /// The one entry of this send among those of every project.
+    fn gone(&mut self, shelf: Shelf) -> Option<Gone> {
+        let (_, first) = self.plates.first()?;
+        if !first.action.is_send() {
+            return None;
+        }
+        let one = self.plates.len() == 1;
+        let entry = Entry {
+            id: first.uid.clone(),
+            project: first.title.clone(),
+            path: self.path.take(),
+            plates: (self.plates.iter())
+                .map(|(_, plate)| plate.plate_number)
+                .collect(),
+            plate_name: match one {
+                true => first.plate_name.trim().to_owned(),
+                false => String::new(),
+            },
+            printer: first.printer_name.clone(),
+            model: first.printer_model.clone(),
+            connection: first.connection.clone(),
+            action: first.action.key().to_owned(),
+            file: first.file_name.clone(),
+            seconds: self.plates.iter().map(|(_, it)| it.time_estimate_s).sum(),
+            grams: self.plates.iter().map(|(_, it)| it.filament_g).sum(),
+            offset: first.utc_offset_min,
+            filaments: std::mem::take(&mut self.filaments),
+            time: 0,
+            kept: None,
+        };
+        Some(Gone {
+            shelf,
+            entry,
+            cover: self.cover.take(),
+            carried: self.carried.take(),
+        })
+    }
+}
+
+/// A printer's name, unless it is what the printer is reached or told by:
+/// its host alone, or a serial number or key anywhere in it.
+pub(super) fn plain_name(name: &str, host: &str, secrets: &[&str]) -> String {
+    let (low, host) = (name.trim().to_lowercase(), host.trim().to_lowercase());
+    let host = host.split("://").last().unwrap_or_default();
+    let told = (secrets.iter())
+        .map(|secret| secret.trim().to_lowercase())
+        .any(|secret| secret.len() >= 6 && low.contains(&secret));
+    match told || low == host.trim_end_matches('/') {
+        true => String::new(),
+        false => name.to_owned(),
+    }
 }
 
 /// Whether a word of a printer's name is an address rather than a name
@@ -112,6 +188,8 @@ fn is_address(word: &str) -> bool {
         return true;
     }
     let word = word.to_ascii_lowercase();
+    // "pi@printer.local"
+    let word = word.rsplit('@').next().unwrap_or_default();
     let plain = |text: &str| {
         !text.is_empty()
             && (text.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -194,6 +272,11 @@ impl Session {
                 bed_of(project),
             )
         };
+        let path = (file.as_deref())
+            .and_then(|file| file.path.as_deref())
+            .map(super::shown);
+        let cover = (plates.iter()).find_map(|(plate, _)| sent::cover_of(args, plate.unwrap_or(1)));
+        let filaments = sent::together(plates.iter().flat_map(|(_, done)| films_of(done)));
         let plates = (file.as_deref().into_iter())
             .flat_map(|file| plates.iter().map(move |plate| (file, plate)))
             .filter_map(|(file, (plate, done))| {
@@ -202,24 +285,39 @@ impl Session {
                 Some((key, entry))
             })
             .collect();
-        Ok(Sending { project, plates })
+        Ok(Sending {
+            project,
+            plates,
+            path,
+            filaments,
+            cover,
+            carried: None,
+        })
     }
 
     /// Puts plates that left on their lists: with what became of them
-    /// where it is not what was meant. A project closed since has none.
-    pub(super) fn sent(&self, sending: Sending, became: Option<PrintAction>) {
+    /// where it is not what was meant. A project closed since has none. What
+    /// went to a printer is also on the list of every project's sends, which
+    /// is written apart from this.
+    pub(super) fn sent(&self, mut sending: Sending, became: Option<PrintAction>) {
         let at = preset_files::now();
         let (time, offset) = (utc(at), offset_at(at));
+        for (_, entry) in &mut sending.plates {
+            entry.uid = uid();
+            entry.time_utc.clone_from(&time);
+            entry.utc_offset_min = offset;
+            entry.action = became.unwrap_or(entry.action);
+        }
+        if let Some(mut gone) = self.sent_shelf().and_then(|shelf| sending.gone(shelf)) {
+            gone.entry.time = at;
+            self.sent_list.note(gone);
+        }
         let mut state = lock(&self.state);
         let Some(index) = state.index_of(sending.project) else {
             return;
         };
         let lists = &mut state.projects[index].prints.now;
-        for (key, mut entry) in sending.plates {
-            entry.uid = uid();
-            entry.time_utc = time.clone();
-            entry.utc_offset_min = offset;
-            entry.action = became.unwrap_or(entry.action);
+        for (key, entry) in sending.plates {
             lists.entry(key).or_default().add(entry);
         }
     }
@@ -289,6 +387,26 @@ fn plate_of(project: &Project, args: &Value) -> Option<u32> {
         .and_then(|plate| u32::try_from(plate).ok())
         .filter(|plate| *plate > 0)
         .or(project.plate)
+}
+
+/// The filaments a plate is printed in, with what each comes to.
+fn films_of(done: &Done) -> Vec<Film> {
+    let settings = &done.sliced.settings;
+    let own = |key: &str, slot: usize| {
+        (settings.texts(key).and_then(|all| all.get(slot)))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let grams = (done.gcode.as_ref().ok())
+        .map(|gcode| costs::grams_each(&gcode.summary, settings))
+        .unwrap_or_default();
+    (printed_in(&done.sliced).into_iter())
+        .map(|slot| Film {
+            colour: own("filament_colour", slot),
+            kind: own("filament_type", slot),
+            grams: grams.get(slot).copied().unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// What is put down of a plate that leaves, but when it did.

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use edge_engine::PrintAction;
 
 use super::{Session, lock, pictures, suggested_sliced};
-use crate::api::{i18n::tr, print_history::Way};
+use crate::api::{i18n::tr, print_history::Way, sent::Carried};
 use crate::outside::{self, Installed};
 
 /// The calls answered here.
@@ -185,6 +185,7 @@ impl Session {
                 ..Way::file(&path)
             },
         )?;
+        let sending = sending.carrying(self.sent_store(), || Some(Carried::Theirs(path.clone())));
         ready
             .write(&path, saving, all, pictures, &Default::default())
             .map_err(|_| tr("Failed to export the sliced file for Bambu Connect."))?;

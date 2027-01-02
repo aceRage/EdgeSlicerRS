@@ -1,0 +1,687 @@
+//! What was sent to a printer, from every project (GUI/GcodeArchive.cpp):
+//! "Print History" of the Home tab. Each plate's own list stays in its
+//! project (`print_history.rs`); this one is the computer's.
+//!
+//! Two things, which the reference has as one:
+//! - the list, always kept: what, when, to which printer, how long, how
+//!   much, with a small cover. In the data folder, `sent/list.jsonl`, one
+//!   line for each send, and `sent/covers`;
+//! - copies of the G-code, kept once "Store G-Code Files" is on, in a folder
+//!   the person may choose, and only so many: the oldest copies go, their
+//!   entries stay. (The reference records nothing while that is off, and
+//!   deletes the entry with its file.)
+//!
+//! Nothing here holds up a send or makes one fail: the list is written by
+//! one thread, the copies by another, each after the plate has gone. What
+//! went wrong is kept to be told ([`Sent::problem`]).
+//!
+//! The list only ever grows by whole lines, so several windows and copies of
+//! the app can write at once. A line this build cannot read, of a newer one
+//! or broken, is left as it is and passed over. Only taking an entry off
+//! writes the file again, with the others held off meanwhile.
+//!
+//! No address, serial number, access code or key is put down: a printer is
+//! its name, and where that is one of those, its model.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{File, OpenOptions, TryLockError},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex,
+        mpsc::{Sender, channel},
+    },
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+use super::{Session, lock, prefs};
+
+/// "Store G-Code Files", "Storage folder" and how many files to keep, by
+/// the reference's keys (Preferences.cpp "G-Code Archive").
+pub(super) const STORES: &str = "ultra_gcode_archive";
+pub(super) const FOLDER: &str = "ultra_gcode_archive_dir";
+pub(super) const MOST: &str = "ultra_gcode_archive_max";
+
+/// The form of a line that this build writes and reads.
+const FORM: u64 = 1;
+/// How long the others are waited for before the list is written.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// The largest cover that is kept, in bytes.
+const LARGEST_COVER: usize = 512 << 10;
+
+/// A filament that was used.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Film {
+    /// `#RRGGBB`, as the project has it.
+    pub(super) colour: String,
+    pub(super) kind: String,
+    pub(super) grams: f64,
+}
+
+/// Where a copy of the G-code was put: this app's own file, by a name that
+/// holds the entry's id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Kept {
+    pub(super) folder: PathBuf,
+    pub(super) file: String,
+    pub(super) bytes: u64,
+}
+
+/// One send. What is not known is empty, or 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Entry {
+    pub(super) id: String,
+    /// Seconds since 1970, and how far the clock here was from UTC then, in
+    /// minutes.
+    pub(super) time: i64,
+    pub(super) offset: i32,
+    /// The project's name, and its file when it had one.
+    pub(super) project: String,
+    pub(super) path: Option<String>,
+    /// The plates that went, by number, and the name of a single one.
+    pub(super) plates: Vec<u32>,
+    pub(super) plate_name: String,
+    pub(super) printer: String,
+    pub(super) model: String,
+    /// The reference's word for the way, and what was done
+    /// (`PrintAction::key`).
+    pub(super) connection: String,
+    pub(super) action: String,
+    /// The file's name as the printer has it.
+    pub(super) file: String,
+    pub(super) seconds: u32,
+    pub(super) grams: f64,
+    pub(super) filaments: Vec<Film>,
+    pub(super) kept: Option<Kept>,
+}
+
+/// Whether an entry's id is one of ours: twelve digits. It becomes part of
+/// the names of files.
+fn is_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+impl Entry {
+    fn line(&self) -> String {
+        json!({
+            "v": FORM,
+            "id": self.id, "time": self.time, "offset": self.offset,
+            "project": self.project, "path": self.path,
+            "plates": self.plates, "plate_name": self.plate_name,
+            "printer": self.printer, "model": self.model,
+            "connection": self.connection, "action": self.action, "file": self.file,
+            "seconds": self.seconds, "grams": self.grams,
+            "filaments": (self.filaments.iter())
+                .map(|film| json!({ "colour": film.colour, "type": film.kind, "grams": film.grams }))
+                .collect::<Vec<_>>(),
+            "copy": self.kept.as_ref().map(|kept| json!({
+                "folder": super::shown(&kept.folder), "file": kept.file, "bytes": kept.bytes,
+            })),
+        })
+        .to_string()
+    }
+
+    /// None for a line that is broken or of another form.
+    fn of(line: &[u8]) -> Option<Self> {
+        let value: Value = serde_json::from_slice(line).ok()?;
+        if value["v"].as_u64() != Some(FORM) {
+            return None;
+        }
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let small = |value: &Value| (value.as_u64()).and_then(|it| u32::try_from(it).ok());
+        let id = text(&value["id"]);
+        let time = value["time"].as_i64()?;
+        if !is_id(&id) {
+            return None;
+        }
+        let list = |key: &str| value[key].as_array().cloned().unwrap_or_default();
+        Some(Self {
+            time,
+            offset: (value["offset"].as_i64())
+                .and_then(|it| i32::try_from(it).ok())
+                .unwrap_or_default(),
+            project: text(&value["project"]),
+            path: (value["path"].as_str())
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned),
+            plates: list("plates").iter().filter_map(small).collect(),
+            plate_name: text(&value["plate_name"]),
+            printer: text(&value["printer"]),
+            model: text(&value["model"]),
+            connection: text(&value["connection"]),
+            action: text(&value["action"]),
+            file: text(&value["file"]),
+            seconds: small(&value["seconds"]).unwrap_or_default(),
+            grams: value["grams"].as_f64().unwrap_or_default(),
+            filaments: (list("filaments").iter())
+                .map(|film| Film {
+                    colour: text(&film["colour"]),
+                    kind: text(&film["type"]),
+                    grams: film["grams"].as_f64().unwrap_or_default(),
+                })
+                .collect(),
+            kept: Kept::of(&value["copy"], &id),
+            id,
+        })
+    }
+}
+
+impl Kept {
+    /// Only a file of a name this app gives for the entry `id`: whatever
+    /// else a changed list names is never opened, shown or deleted.
+    fn of(value: &Value, id: &str) -> Option<Self> {
+        let folder = PathBuf::from(value["folder"].as_str()?);
+        let file = value["file"].as_str()?.to_owned();
+        let plain = Path::new(&file).file_name()? == file.as_str() && !file.contains(['/', '\\']);
+        let ours = ENDINGS
+            .iter()
+            .any(|ending| file.ends_with(&format!("-{id}{ending}")));
+        (plain && ours && folder.is_absolute()).then_some(Self {
+            folder,
+            file,
+            bytes: value["bytes"].as_u64()?,
+        })
+    }
+
+    pub(super) fn path(&self) -> PathBuf {
+        self.folder.join(&self.file)
+    }
+
+    /// What the copy is called until it is whole.
+    fn part(&self) -> String {
+        format!("{}.part", self.file)
+    }
+
+    /// Takes away what a copy that was broken off left, a day later.
+    fn sweep(&self) {
+        let part = self.folder.join(self.part());
+        let old = (std::fs::metadata(&part).ok())
+            .and_then(|facts| facts.modified().ok()?.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(86_400));
+        if old {
+            let _ = std::fs::remove_file(part);
+        }
+    }
+
+    /// Whether the file there is the one this app wrote: one that was changed
+    /// since is the person's.
+    pub(super) fn is_there(&self) -> bool {
+        std::fs::symlink_metadata(self.path())
+            .is_ok_and(|facts| facts.is_file() && facts.len() == self.bytes)
+    }
+}
+
+/// What the file that went is: the G-code's text, a sliced file that is
+/// nobody else's once it went, or one that stays where it is.
+pub(super) enum Carried {
+    Text(Arc<Vec<u8>>),
+    Ours(Held),
+    Theirs(PathBuf),
+}
+
+/// A second name of a file that is deleted once it went, in a folder of its
+/// own, which goes with this.
+pub(super) struct Held(PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(folder) = self.0.parent() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+const ENDINGS: [&str; 2] = [".gcode.3mf", ".gcode"];
+
+impl Carried {
+    fn ending(&self) -> &'static str {
+        match self {
+            Self::Text(_) => ".gcode",
+            _ => ".gcode.3mf",
+        }
+    }
+
+    /// A file the send deletes: held by another name beside its folder,
+    /// which takes no time. None when it cannot be.
+    pub(super) fn passing(path: &Path) -> Option<Self> {
+        let mut beside = path.parent()?.as_os_str().to_owned();
+        beside.push("-sent");
+        let beside = PathBuf::from(beside);
+        std::fs::create_dir_all(&beside).ok()?;
+        let held = Held(beside.join(path.file_name()?));
+        std::fs::hard_link(path, &held.0)
+            .or_else(|_| std::fs::copy(path, &held.0).map(|_| ()))
+            .ok()?;
+        Some(Self::Ours(held))
+    }
+
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Text(_) => None,
+            Self::Ours(held) => Some(&held.0),
+            Self::Theirs(path) => Some(path),
+        }
+    }
+
+    fn bytes(&self) -> u64 {
+        match (self, self.path()) {
+            (Self::Text(text), _) => text.len() as u64,
+            (_, Some(path)) => std::fs::metadata(path).map_or(0, |facts| facts.len()),
+            _ => 0,
+        }
+    }
+
+    /// The whole file under its name, or nothing: written beside it first.
+    /// Never over a file that is there.
+    fn write(&self, kept: &Kept) -> Result<(), String> {
+        let path = kept.path();
+        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+        std::fs::create_dir_all(&kept.folder).map_err(failed)?;
+        if path.exists() {
+            return Err(format!("{} is there already", path.display()));
+        }
+        let beside = kept.folder.join(kept.part());
+        let written = match (self, self.path()) {
+            (Self::Text(text), _) => std::fs::write(&beside, text.as_slice()),
+            (_, Some(from)) => std::fs::copy(from, &beside).map(|_| ()),
+            _ => Ok(()),
+        };
+        written
+            .and_then(|()| std::fs::rename(&beside, &path))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&beside);
+                failed(error)
+            })
+    }
+}
+
+/// Letters that every system takes in a file's name (`sanitize`).
+fn safe(text: &str, most: usize) -> String {
+    let text: String = (text.chars())
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' => c,
+            _ => '_',
+        })
+        .take(most)
+        .collect();
+    text.trim_matches(['.', '_']).to_owned()
+}
+
+/// `20261005-160322_Workshop-U1_boat_plate_1-0123456789ab.gcode`: when,
+/// where, what, and the entry's own id, so that no two are ever the same.
+fn copy_name(entry: &Entry, ending: &str) -> String {
+    let stem = (ENDINGS.iter())
+        .find_map(|ending| entry.file.strip_suffix(ending))
+        .unwrap_or(&entry.file);
+    let when = chrono::DateTime::from_timestamp(entry.time + i64::from(entry.offset) * 60, 0)
+        .map(|at| at.format("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_default();
+    let words = [when, safe(&entry.printer, 40), safe(stem, 80)];
+    let words: Vec<String> = words.into_iter().filter(|word| !word.is_empty()).collect();
+    format!("{}-{}{ending}", words.join("_"), entry.id)
+}
+
+/// Where the copies go and how many stay.
+#[derive(Clone, Debug)]
+pub(super) struct Store {
+    pub(super) folder: PathBuf,
+    pub(super) most: usize,
+}
+
+/// The list in a data folder.
+#[derive(Clone, Debug)]
+pub(super) struct Shelf(PathBuf);
+
+/// What a list holds: its entries as they were written, and how many lines
+/// this build could not read.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Found {
+    pub(super) entries: Vec<Entry>,
+    pub(super) unread: usize,
+}
+
+impl Shelf {
+    pub(super) fn in_data(data: &Path) -> Self {
+        Self(data.join("sent"))
+    }
+
+    fn list(&self) -> PathBuf {
+        self.0.join("list.jsonl")
+    }
+
+    pub(super) fn cover(&self, id: &str) -> PathBuf {
+        self.0.join("covers").join(format!("{id}.png"))
+    }
+
+    fn failed(&self, error: &std::io::Error) -> String {
+        format!("{}: {error}", self.list().display())
+    }
+
+    /// Holds the others off the list, in this window or another copy of the
+    /// app; none when they do not let go of it, or the disk has no locks.
+    fn hold(&self) -> Option<File> {
+        let file = (OpenOptions::new().create(true).truncate(false).write(true))
+            .open(self.0.join("list.lock"))
+            .ok()?;
+        let until = Instant::now() + PATIENCE;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Some(file),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    pub(super) fn read(&self) -> Result<Found, String> {
+        let bytes = match std::fs::read(self.list()) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Found::default());
+            }
+            Err(error) => return Err(self.failed(&error)),
+        };
+        let mut read = Found::default();
+        for line in bytes.split(|byte| *byte == b'\n') {
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            match Entry::of(line) {
+                Some(entry) => read.entries.push(entry),
+                None => read.unread += 1,
+            }
+        }
+        Ok(read)
+    }
+
+    /// Puts an entry at the end of the list. Without the hold it is put there
+    /// all the same: a line at the end harms no other.
+    pub(super) fn add(&self, entry: &Entry) -> Result<(), String> {
+        let add = || {
+            std::fs::create_dir_all(&self.0)?;
+            let _held = self.hold();
+            let mut file =
+                (OpenOptions::new().create(true).read(true).append(true)).open(self.list())?;
+            // A line that broke off in the middle does not take this one with
+            // it.
+            let mut line = Vec::new();
+            if file.metadata()?.len() > 0 {
+                let mut last = [0];
+                file.seek(SeekFrom::End(-1))?;
+                file.read_exact(&mut last)?;
+                if last != *b"\n" {
+                    line.push(b'\n');
+                }
+            }
+            line.extend(entry.line().into_bytes());
+            line.push(b'\n');
+            file.write_all(&line)
+        };
+        add().map_err(|error| self.failed(&error))
+    }
+
+    /// Takes an entry off, with its cover. Every other line stays byte for
+    /// byte, those of a newer build as well.
+    pub(super) fn remove(&self, id: &str) -> Result<(), String> {
+        let _held = (self.hold()).ok_or("The list of prints is in use. Try again.")?;
+        let list = self.list();
+        let bytes = std::fs::read(&list).map_err(|error| self.failed(&error))?;
+        let left: Vec<u8> = (bytes.split_inclusive(|byte| *byte == b'\n'))
+            .filter(|line| Entry::of(line).is_none_or(|entry| entry.id != id))
+            .flatten()
+            .copied()
+            .collect();
+        super::menu::write_whole(&list, &left)?;
+        let _ = std::fs::remove_file(self.cover(id));
+        Ok(())
+    }
+
+    /// Deletes the oldest copies in the folder until `most` are left
+    /// (`enforce_retention`): only files an entry names as this app's own,
+    /// and never the entry.
+    fn limit(&self, store: &Store) -> Result<(), String> {
+        let there: HashSet<String> = (std::fs::read_dir(&store.folder).into_iter().flatten())
+            .filter_map(|file| file.ok()?.file_name().into_string().ok())
+            .collect();
+        let named = |entry: &Entry| {
+            (entry.kept.as_ref())
+                .filter(|kept| kept.folder == store.folder)
+                .cloned()
+        };
+        let mut here = Vec::new();
+        for entry in self.read()?.entries {
+            let Some(kept) = named(&entry) else { continue };
+            if there.contains(&kept.file) {
+                if kept.is_there() {
+                    here.push(entry);
+                }
+            } else if there.contains(&kept.part()) {
+                kept.sweep();
+            }
+        }
+        here.sort_by(|a, b| (a.time, &a.id).cmp(&(b.time, &b.id)));
+        let over = here.len().saturating_sub(store.most.max(1));
+        for kept in here[..over].iter().filter_map(|entry| entry.kept.as_ref()) {
+            // Another copy of the app may have been quicker.
+            if let Err(error) = std::fs::remove_file(kept.path())
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("{}: {error}", kept.path().display()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A plate that went, to be put down.
+pub(super) struct Gone {
+    pub(super) shelf: Shelf,
+    pub(super) entry: Entry,
+    pub(super) cover: Option<Vec<u8>>,
+    pub(super) carried: Option<(Carried, Store)>,
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// One thread that does one thing after another, and how much is waiting.
+#[derive(Default)]
+struct Worker {
+    to: Mutex<Option<Sender<Work>>>,
+    waiting: Arc<(Mutex<usize>, Condvar)>,
+}
+
+impl Worker {
+    fn give(&self, work: Work) {
+        let mut to = lock(&self.to);
+        *lock(&self.waiting.0) += 1;
+        let waiting = self.waiting.clone();
+        let work: Work = Box::new(move || {
+            // Whatever becomes of it, the next one is done.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            *lock(&waiting.0) -= 1;
+            waiting.1.notify_all();
+        });
+        let sender = to.get_or_insert_with(|| {
+            let (sender, receiver) = channel::<Work>();
+            std::thread::spawn(move || receiver.into_iter().for_each(|work| work()));
+            sender
+        });
+        let _ = sender.send(work);
+    }
+
+    /// Waits until all that was given is done, `within` at most: whether it
+    /// is.
+    fn settled(&self, within: Duration) -> bool {
+        let waiting = lock(&self.waiting.0);
+        (self.waiting.1)
+            .wait_timeout_while(waiting, within, |waiting| *waiting > 0)
+            .map_or(false, |(waiting, _)| *waiting == 0)
+    }
+}
+
+/// What a session writes of its sends.
+#[derive(Default)]
+pub(super) struct Sent {
+    list: Worker,
+    copies: Arc<Worker>,
+    /// Why the list, and the last copy, could not be written.
+    problems: Arc<Mutex<[Option<String>; 2]>>,
+}
+
+impl Sent {
+    /// Puts a send down, on threads of its own.
+    pub(super) fn note(&self, gone: Gone) {
+        let Gone {
+            shelf,
+            mut entry,
+            cover,
+            carried,
+        } = gone;
+        let carried = carried.map(|(carried, store)| {
+            let kept = Kept {
+                file: copy_name(&entry, carried.ending()),
+                folder: store.folder.clone(),
+                bytes: carried.bytes(),
+            };
+            entry.kept = Some(kept.clone());
+            (carried, kept, store)
+        });
+        let (copies, problems) = (self.copies.clone(), self.problems.clone());
+        self.list.give(Box::new(move || {
+            let done = shelf.add(&entry);
+            let listed = done.is_ok();
+            lock(&problems)[0] = done.err();
+            if let Some(cover) = cover.filter(|_| listed) {
+                let path = shelf.cover(&entry.id);
+                let _ = path.parent().map(std::fs::create_dir_all);
+                let _ = super::menu::write_whole(&path, &cover);
+            }
+            let Some((carried, kept, store)) = carried else {
+                return;
+            };
+            // A copy that nothing names would never be deleted.
+            if !listed {
+                return;
+            }
+            copies.give(Box::new(move || {
+                let done = carried.write(&kept).and_then(|()| shelf.limit(&store));
+                drop(carried);
+                lock(&problems)[1] = done.err();
+            }));
+        }));
+    }
+
+    /// What could not be written, and why: the list, else the last copy.
+    pub(super) fn problem(&self) -> Option<String> {
+        lock(&self.problems).iter().flatten().next().cloned()
+    }
+
+    /// Waits a little for the list to be written, as it is to be read.
+    pub(super) fn listed(&self, within: Duration) -> bool {
+        self.list.settled(within)
+    }
+
+    pub(super) fn settled(&self, within: Duration) -> bool {
+        let until = Instant::now() + within;
+        self.list.settled(within)
+            && (self.copies).settled(until.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// The small covers the page drew, by plate: `covers`, `{ "2": PNG }`, or
+/// the small ones of the `pictures` a sliced file is given. One that is no
+/// picture is none.
+pub(super) fn cover_of(args: &Value, plate: u32) -> Option<Vec<u8>> {
+    let plate = plate.to_string();
+    let drawn = [&args["covers"][&plate], &args["pictures"][&plate]["small"]];
+    let bytes = super::export::from_base64(drawn.into_iter().find_map(Value::as_str)?).ok()?;
+    (bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() <= LARGEST_COVER).then_some(bytes)
+}
+
+/// The same filament of several plates is one.
+pub(super) fn together(films: impl IntoIterator<Item = Film>) -> Vec<Film> {
+    let mut out: Vec<Film> = Vec::new();
+    let mut at: HashMap<(String, String), usize> = HashMap::new();
+    for film in films {
+        let index = *at
+            .entry((film.colour.clone(), film.kind.clone()))
+            .or_insert_with(|| {
+                out.push(Film {
+                    grams: 0.0,
+                    ..film.clone()
+                });
+                out.len() - 1
+            });
+        out[index].grams += film.grams;
+    }
+    out
+}
+
+/// Where the copies go unless another folder is chosen: `gcode_archive` in
+/// the data folder, as the reference's.
+pub(super) fn usual_folder(data: &Path) -> PathBuf {
+    data.join("gcode_archive")
+}
+
+impl Session {
+    /// The list's place; none when nothing is kept beyond the run.
+    pub(super) fn sent_shelf(&self) -> Option<Shelf> {
+        lock(&self.state).store.dir().map(Shelf::in_data)
+    }
+
+    /// Where copies of the G-code go; none while they are not wanted.
+    pub(super) fn sent_store(&self) -> Option<Store> {
+        let state = lock(&self.state);
+        let data = state.store.dir()?;
+        let kept = &state.store.data.prefs;
+        if !prefs::on(kept, STORES) {
+            return None;
+        }
+        let chosen = prefs::text(kept, FOLDER);
+        Some(Store {
+            folder: match chosen.is_empty() {
+                true => usual_folder(data),
+                false => PathBuf::from(chosen),
+            },
+            most: prefs::number(kept, MOST).map_or(100, |most| most as usize),
+        })
+    }
+
+    /// As the app closes: the sends that are still being put down are waited
+    /// for, a few seconds at most.
+    pub fn sends_noted(&self) {
+        let _ = self.sent_list.settled(Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+impl Session {
+    /// The sends put down so far, with what each copy holds.
+    pub(super) fn sends(&self) -> Vec<(Entry, Option<Vec<u8>>)> {
+        assert!(self.sent_list.settled(Duration::from_secs(60)));
+        assert_eq!(self.sent_list.problem(), None);
+        let found = self.sent_shelf().unwrap().read().unwrap();
+        (found.entries.into_iter())
+            .map(|entry| {
+                let copy = (entry.kept.as_ref()).map(|kept| std::fs::read(kept.path()).unwrap());
+                (entry, copy)
+            })
+            .collect()
+    }
+
+    /// "Store G-Code Files" turned on.
+    pub(super) fn keeps_copies(self: &Arc<Self>) {
+        self.call("preference_set", &json!({ "key": STORES, "value": true }))
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+#[path = "sent_tests.rs"]
+mod tests;

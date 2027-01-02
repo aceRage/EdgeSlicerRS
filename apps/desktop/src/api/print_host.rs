@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use edge_engine::PrintAction;
 
-use super::print_history::{Way, way_to};
+use super::print_history::{Way, plain_name, way_to};
+use super::sent::Carried;
 use super::{Session, device::cloud, lock, needed, snapmaker_account::CLOUD};
 use crate::api::i18n::tr;
 use crate::hosts::{
@@ -867,9 +868,10 @@ impl Session {
         } else {
             Vec::new()
         };
+        let text = Arc::new(text.into_owned());
         let upload = Upload {
             name,
-            data: Arc::new(text.into_owned()),
+            data: text.clone(),
             start,
             options: Options {
                 timelapse: flag("timelapse"),
@@ -893,12 +895,17 @@ impl Session {
             printer: match inbox {
                 // Not at which address, as the reference has it.
                 Some(_) => "multiACE".into(),
-                None => chosen.name.clone(),
+                None => plain_name(
+                    &chosen.name,
+                    &connection.print_host,
+                    &[connection.apikey.as_deref().unwrap_or_default()],
+                ),
             },
             file: upload.name.clone(),
         };
         let plates = [(plate, done.clone())];
-        let sending = self.sending(args, &plates, &way)?;
+        let sending = (self.sending(args, &plates, &way)?)
+            .carrying(self.sent_store(), || Some(Carried::Text(text)));
         let used = self.spools_used(&plates);
         let session = Arc::downgrade(self);
         let sent = Box::new(move |started: bool| {

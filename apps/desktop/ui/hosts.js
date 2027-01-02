@@ -636,7 +636,7 @@ $('send-form').addEventListener('submit', (event) => {
       const which = { project: project.id, device: info.device || undefined, plate: project.plate ?? undefined };
       const address = $('send-ace-address').value.trim();
       if (address) rememberMultiace(info, address);
-      await openAcePrint({ ...which, gcode_pictures: await window.gcodePictures(which), name, address, crossing: hostsState.crossing });
+      await openAcePrint({ ...which, gcode_pictures: await window.gcodePictures(which), covers: await window.sentCovers(project.id), name, address, crossing: hostsState.crossing });
       return;
     }
     const start = how === 'print';
@@ -673,6 +673,7 @@ $('send-form').addEventListener('submit', (event) => {
     const sent = await callOut('print_send', {
       ...which,
       gcode_pictures: await window.gcodePictures(which),
+      covers: await window.sentCovers(project.id),
       name,
       start,
       options,

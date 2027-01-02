@@ -1558,7 +1558,9 @@
     // number (`numbers`: { copy id: number }, the pick picture a printer
     // that skips objects reads); and the first at 128 × 128. As base64,
     // by plate number. Only the printable copies on each plate are drawn.
-    platePictures(plates, numbers, scene = this.scene) {
+    // With `cover` only one small picture of each, as wide as that, of the
+    // copies alone rather than of the whole bed: for the list of prints.
+    platePictures(plates, numbers, scene = this.scene, cover = 0) {
       const out = {};
       if (!scene || !scene.data) return out;
       const r = this.renderer;
@@ -1580,8 +1582,9 @@
       canvas.height = SIZE;
       const context = canvas.getContext('2d');
       const small = document.createElement('canvas');
-      small.width = 128;
-      small.height = 128;
+      const side = cover || 128;
+      small.width = side;
+      small.height = side;
       const smallContext = small.getContext('2d');
       const png = (from) => from.toDataURL('image/png').slice('data:image/png;base64,'.length);
       const draw = (plate, view, how) => {
@@ -1593,7 +1596,7 @@
         camera.viewport = [SIZE, SIZE];
         camera.selectView(view);
         // Fitted to the plate's bed, as the reference frames a plate.
-        const fit = scene.plateBox(plate) || box;
+        const fit = cover ? box : scene.plateBox(plate) || box;
         if (!fit) return false;
         const whole = box ? M.union(fit, box) : fit;
         camera.zoomToBox(whole, 1.0);
@@ -1633,10 +1636,11 @@
       try {
         for (const plate of plates) {
           if (!draw(plate, 'iso', 'lit')) continue;
-          const pictures = { plate: png(canvas) };
-          smallContext.clearRect(0, 0, 128, 128);
+          smallContext.clearRect(0, 0, side, side);
           smallContext.imageSmoothingQuality = 'high';
-          smallContext.drawImage(canvas, 0, 0, 128, 128);
+          smallContext.drawImage(canvas, 0, 0, side, side);
+          if (cover) { out[plate] = png(small); continue; }
+          const pictures = { plate: png(canvas) };
           pictures.small = png(small);
           draw(plate, 'iso', 'unlit');
           pictures.no_light = png(canvas);

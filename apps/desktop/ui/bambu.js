@@ -681,6 +681,7 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
   else args.shown = ((bambuState.dialog || {}).filaments || []).map((f) => f.tray);
   if (!args.dev_id || args.dev_id.startsWith('@')) return;
   args.pictures = await window.slicedPictures(project, false).catch(() => ({}));
+  args.covers = await window.sentCovers(project);
   args.crossing = bambuState.crossing;
   // The session sends nothing without one question answered (`send_ask`):
   // the reference's warning when it has lines, otherwise "Print this plate

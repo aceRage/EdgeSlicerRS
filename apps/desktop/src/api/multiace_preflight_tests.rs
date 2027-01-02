@@ -211,6 +211,7 @@ fn proposed() -> Value {
 #[test]
 fn a_print_is_checked_confirmed_and_started_once() {
     let bench = Bench::new();
+    bench.session.keeps_copies();
     let review = bench.review();
     assert_eq!(review["file"], "part.gcode", "{review}");
     assert_eq!(review["notes"], json!([]));
@@ -258,6 +259,14 @@ fn a_print_is_checked_confirmed_and_started_once() {
         (&json!("started"), &json!("The printer is printing."))
     );
     assert_eq!(bench.history()[0]["action"], "sent_started");
+    let sends = bench.session.sends();
+    assert_eq!(sends.len(), 1);
+    let (entry, copy) = &sends[0];
+    assert_eq!(
+        (&*entry.connection, &*entry.printer),
+        ("multiace", "multiACE")
+    );
+    assert_eq!(copy.as_ref(), Some(&form[0].2), "what multiACE was given");
 
     // The review is used up: the same words again start nothing.
     let args = json!({ "review": review["review"], "assignment": proposed(), "confirmed": true });

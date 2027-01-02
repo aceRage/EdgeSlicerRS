@@ -73,6 +73,7 @@ mod reopening;
 mod save;
 mod scene;
 mod sculpting;
+mod sent;
 mod setup;
 mod shaping;
 mod svg;
@@ -141,6 +142,8 @@ pub struct Session {
     /// The plates last written for Bambu Connect, by the URL that hands
     /// them over, until it is opened.
     handing: Mutex<Option<(String, print_history::Sending)>>,
+    /// What writes the list of the sends, and the copies of the G-code.
+    sent_list: sent::Sent,
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
     split_jobs: Mutex<split_to_fit::Jobs>,
@@ -1446,6 +1449,7 @@ impl Session {
             around: edge_engine::Neighbours::default(),
             recent_files: Arc::default(),
             library: Arc::default(),
+            sent_list: sent::Sent::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
             flats: texture::Known::default(),

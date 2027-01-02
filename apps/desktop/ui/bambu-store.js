@@ -79,7 +79,7 @@ const BambuStore = (() => {
     let answer;
     try {
       const pictures = await window.slicedPictures(mine.project, mine.all).catch(() => ({}));
-      answer = await callOut('bambu_store', { project: mine.project, all: mine.all, dev_id: devId, name: at('name').value, pictures, crossing: mine.crossing });
+      answer = await callOut('bambu_store', { project: mine.project, all: mine.all, dev_id: devId, name: at('name').value, pictures, covers: await window.sentCovers(mine.project, mine.all), crossing: mine.crossing });
     } catch (error) {
       await inform(t('Send to Printer SD card'), error.message);
     }

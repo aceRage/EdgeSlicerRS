@@ -101,7 +101,9 @@ fn a_sliced_plate_goes_to_bambu_connect_as_the_reference_hands_it() {
     let dir = tempfile::tempdir().unwrap();
     FOLDER_IN_TEST.with(|folder| *folder.borrow_mut() = Some(dir.path().to_path_buf()));
     CONNECT_IN_TEST.with(|installed| installed.set(Installed::Yes));
-    let session = Arc::new(Session::new(None));
+    let data = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::with_settings(None, Some(data.path().into())));
+    session.keeps_copies();
     let id = on_a1_mini(&session);
     // A Bambu Lab printer: the entries are there, off until it is sliced.
     assert_eq!(
@@ -201,6 +203,13 @@ fn a_sliced_plate_goes_to_bambu_connect_as_the_reference_hands_it() {
     session.handed_over(url);
     assert_eq!(history().as_array().unwrap().len(), 1);
     assert_eq!(history()[0]["said"], "Uploaded only");
+    let sends = session.sends();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].0.connection, "bambu_connect");
+    assert_eq!(sends[0].0.printer, "Bambu Lab A1 mini");
+    assert!(sends[0].1.as_ref().unwrap().starts_with(b"PK"));
+    let given = std::path::Path::new(all_answer["path"].as_str().unwrap());
+    assert!(given.is_file(), "Bambu Connect still has to read it");
     assert!(
         !history()
             .to_string()

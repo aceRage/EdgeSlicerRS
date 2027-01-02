@@ -110,6 +110,15 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   plate's "Print history", when, where and as what it was sent or written
   to a file, is kept in the project, and either application reads the
   other's.
+- **What was sent** (`src/api/sent.rs`): a list of every print sent to a
+  printer, from all projects, in the data folder: `sent/list.jsonl`, a
+  line for each, with a small cover in `sent/covers`. Lines are only added,
+  so several windows write at once; one this build cannot read stays as it
+  is. With "Store G-Code Files" on (Preferences > Extras, off at first) a
+  copy of the G-code is kept too, in `gcode_archive` in the data folder or a
+  folder of the person's: the oldest copies go once there are more than
+  "Maximum Retention", the list stays. A send never waits for any of it and
+  never fails by it. No address, serial number or code is written.
 - **Preview**: going there slices the plate. The print in 3D, read back
   from its G-code as the C++ application's is: every line as wide and
   as high as it is laid, by line type, filament, speed, acceleration,
