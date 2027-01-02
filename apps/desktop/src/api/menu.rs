@@ -255,7 +255,6 @@ pub enum Node {
 use Node::{Item as I, Line};
 
 // What some entries wait for: this app's own words.
-const NO_HUB: &str = "not yet: there is no Home tab";
 const ONE_WINDOW: &str = "not yet: the app has one window";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
@@ -440,8 +439,7 @@ static FILE: &[Node] = &[
         "Start page",
         "Show the start page with recent projects on the Home tab",
         When::Always,
-    )
-    .waits(NO_HUB)),
+    )),
     I(item(
         "file.save",
         "Save Project",
@@ -1769,6 +1767,10 @@ impl Session {
     /// window.
     fn menu_session(self: &std::sync::Arc<Self>) -> SessionState {
         let calls = preset_calls(self);
+        // The files are asked about before anything is held: a drive that
+        // does not answer keeps nothing else waiting.
+        let recent = lock(&self.state).store.data.recent_projects.clone();
+        let gone = self.recent_files.gone(&recent);
         let state = lock(&self.state);
         let project = &state.projects[state.active_index()];
         let bambu = super::export::is_bambu(&project.choices, project.file.as_deref());
@@ -1798,13 +1800,7 @@ impl Session {
             gcode,
             file: project.preview_only(),
             all_gcode,
-            recent: state
-                .store
-                .data
-                .recent_projects
-                .iter()
-                .map(|path| (path.clone(), !Path::new(path).is_file()))
-                .collect(),
+            recent: recent.into_iter().zip(gone).collect(),
             projects: state
                 .projects
                 .iter()
@@ -1844,6 +1840,7 @@ impl Session {
                 state.store.change(|data| {
                     data.recent_projects
                         .retain(|kept| super::normalized(kept, cfg!(windows)) != key);
+                    data.tidy_recent();
                 })?;
                 Ok(json!({ "recent": state.store.data.recent_projects }))
             }
@@ -1882,7 +1879,11 @@ impl Session {
         let path = shown(path);
         let recent = with_recent_most(&state.store.data.recent_projects, &path, most);
         // Not kept, it is not said: opening or saving went well.
-        let _ = state.store.change(|data| data.recent_projects = recent);
+        let _ = state.store.change(|data| {
+            data.recent_projects = recent;
+            data.recent_opened.insert(path, super::home::now());
+            data.tidy_recent();
+        });
     }
 
     fn export_model(&self, args: &Value) -> Result<(edge_engine::Model, String), String> {

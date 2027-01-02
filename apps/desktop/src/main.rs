@@ -343,6 +343,23 @@ fn show_folder(
     }
 }
 
+/// Shows a recent project's file in its folder, in the system's file
+/// manager: the page can name only a file of that list.
+#[tauri::command(async)]
+fn show_recent(
+    webview: tauri::Webview,
+    session: tauri::State<'_, Arc<Session>>,
+    path: String,
+) -> Result<(), String> {
+    main_only(&webview)?;
+    let file = session.recent_file(&path)?;
+    match outside::perform(&outside::HandOff::InFolder(file)) {
+        outside::Outcome::Launched => Ok(()),
+        outside::Outcome::NotFound => Err(path),
+        outside::Outcome::Failed(path) => Err(path),
+    }
+}
+
 /// Keeps the open projects for the next start, if Preferences say so.
 fn keep_projects(session: &Arc<Session>) {
     match session.call("session_keep", &json!({})) {
@@ -719,6 +736,7 @@ fn main() {
             pick_models,
             hand_off,
             show_folder,
+            show_recent,
             close_window
         ])
         .build(context)

@@ -85,6 +85,9 @@ pub struct Data {
     /// reference's `recent_projects` (AppConfig.cpp
     /// `set_recent_projects`), kept the same way, by number from "01".
     pub recent_projects: Vec<String>,
+    /// When each of them was last opened or saved, in seconds since 1970:
+    /// this app's own (`recent_opened`); the reference shows the file's date.
+    pub recent_opened: BTreeMap<String, u64>,
     /// The options beside the Arrange button, under the reference's own
     /// keys in its `arrange` section (GLCanvas3D.cpp
     /// `load_arrange_settings`, `_render_arrange_menu`):
@@ -207,6 +210,12 @@ fn text(value: &Value, key: &str) -> Option<String> {
 }
 
 impl Data {
+    /// The times of the recent projects that are listed, and no others.
+    pub fn tidy_recent(&mut self) {
+        let recent = &self.recent_projects;
+        self.recent_opened.retain(|path, _| recent.contains(path));
+    }
+
     fn from_json(mut root: Map<String, Value>) -> Self {
         let mut data = Data::default();
         if let Some(app) = root.get("app") {
@@ -299,6 +308,12 @@ impl Data {
                 .collect();
             numbered.sort_by_key(|(at, _)| *at);
             data.recent_projects = numbered.into_iter().map(|(_, path)| path).collect();
+        }
+        if let Some(opened) = root.get("recent_opened").and_then(Value::as_object) {
+            data.recent_opened = (opened.iter())
+                .filter_map(|(path, at)| Some((path.clone(), at.as_str()?.parse().ok()?)))
+                .collect();
+            data.tidy_recent();
         }
         let section = |name: &str| -> BTreeMap<String, String> {
             (root
@@ -415,6 +430,7 @@ impl Data {
             "presets",
             "printers",
             "recent_projects",
+            "recent_opened",
             "arrange",
             "fill_bed",
             "scale_to_volume",
@@ -500,6 +516,12 @@ impl Data {
             .map(|(at, path)| (format!("{:02}", at + 1), json!(path)))
             .collect();
         root.insert("recent_projects".into(), Value::Object(recent));
+        if !self.recent_opened.is_empty() {
+            let opened: Map<String, Value> = (self.recent_opened.iter())
+                .map(|(path, at)| (path.clone(), json!(at.to_string())))
+                .collect();
+            root.insert("recent_opened".into(), Value::Object(opened));
+        }
         if !self.arrange.is_empty() {
             root.insert("arrange".into(), json!(self.arrange));
         }

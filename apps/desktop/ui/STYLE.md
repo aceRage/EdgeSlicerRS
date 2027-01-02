@@ -1127,6 +1127,16 @@ completed, `--danger` an error with its message, `--text-3` called off).
 "Cancel selected" and "Show error message" at the left of the foot, "Close"
 the primary.
 
+### Home (`home.js`, `home.css`)
+
+One row with the section's name at the left and its search, order and buttons at the right, then two groups under the
+small capitals: "Last project", a card over the whole width (its cover, its facts as a list, its other plates), and
+"Recent projects", a grid of cards (at least 206 px wide, 178 px in a window under 1100 px). A cover stands on
+`--surface-well`, trimmed to what it shows; without one there is the cube in `--text-off`. A card's text is the name in
+`--text-1` and two lines in `--text-3`. An open project has a chip with a dot in `--ok`; a file that is missing has a
+dashed border, no cover, "File is missing" in `--warn`, and its two buttons where the cover would be. The card's three
+dots show under the pointer or with the keys in the card; the same menu is on the right click.
+
 ### Scrollbars
 
 A thin thumb on nothing, `--scroll-thumb`, the same in Chromium (the

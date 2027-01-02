@@ -127,7 +127,7 @@ const VIEW_CHOICES: [(&str, &str, &str); 17] = [
 
 /// "General": the reference's General, Presets, Project, Appearance
 /// and Develop mode, as far as they are built.
-pub static GENERAL: [(&str, &[Pref]); 7] = [
+pub static GENERAL: [(&str, &[Pref]); 8] = [
     (
         "General",
         &[
@@ -247,6 +247,20 @@ pub static GENERAL: [(&str, &[Pref]); 7] = [
                 false,
             ),
         ],
+    ),
+    // "Default Page" (Preferences.cpp l.2566): where the app
+    // starts; a file it is opened with, or the projects of the last time,
+    // are shown on Prepare all the same (ui/app.js).
+    (
+        "Startup",
+        &[Pref {
+            key: "default_page",
+            label: "Default Page",
+            tip: "Set the page opened on startup.",
+            kind: Kind::Choice(&[("0", "Home", ""), ("1", "Prepare", "")]),
+            default: "0",
+            under: None,
+        }],
     ),
     (
         "Presets",
@@ -863,6 +877,7 @@ impl Session {
                         && let Ok(most) = kept.parse::<usize>()
                     {
                         data.recent_projects.truncate(most);
+                        data.tidy_recent();
                     }
                 })?;
                 Ok(json!({ "values": values(&state.store.data.prefs) }))

@@ -11,6 +11,7 @@ mod airbrush;
 mod amf;
 mod bambu;
 mod custom_gcode;
+mod glance;
 mod height_pattern;
 mod inline;
 mod inside;
@@ -52,6 +53,7 @@ pub use amf::{Amf, AmfError, load as load_amf};
 pub use bambu::write_bambu;
 pub use custom_gcode::{CustomGcode, CustomItem, CustomKind, CustomMode};
 pub use edge_outline::recipe::Recipe as ImageRecipe;
+pub use glance::{Glance, cover_of, glance, glance_of};
 pub use height_pattern::{Band, Gap, GapUse, HeightPattern};
 pub use inline::{
     INLINE_CODES, InlineAnchor, InlineShape, InlineSource, MAX_INLINE_SHAPES, MAX_INLINE_USES,

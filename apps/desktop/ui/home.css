@@ -1,0 +1,75 @@
+/* The Home tab (home.js): one row with the section and what it can do,
+   the last project, and a card for each recent one. */
+
+#home { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#tabs > #tab-home svg { margin: 0; }
+
+#home-bar { flex: none; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-5); }
+#home-bar h2 { margin: 0 0 0 calc(-1 * var(--space-2)); padding: 5px var(--space-3); border-radius: var(--radius-m); background: var(--fill-active); color: var(--text-1); }
+#home-tools { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
+#home-search { flex: 0 1 260px; min-width: 110px; }
+#home-sorting { flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text-2); white-space: nowrap; }
+#home-sorting .lb { width: auto; min-width: 130px; }
+
+#home-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-5) var(--space-5); }
+#home-full > section { margin-bottom: var(--space-5); }
+#home-full h3.caps { margin-bottom: 6px; }
+
+.home-cover { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-well); }
+.home-cover > svg, #home-empty > svg { width: 34px; height: 34px; fill: none; stroke: var(--text-off); stroke-width: 1; }
+.home-cover > canvas { position: absolute; inset: 9%; width: 82%; height: 82%; object-fit: contain; }
+.home-cover > canvas.whole { inset: 0; width: 100%; height: 100%; }
+.home-name, .home-sub, #home-last h3, #home-last dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-sub { color: var(--text-3); font-size: var(--size-small); }
+.home-sub.warn { color: var(--warn); }
+.home-row { display: flex; align-items: center; gap: var(--space-2); }
+
+/* The last project: its cover, its facts, its other plates. */
+#home-last { display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: 300px minmax(0, 1fr) auto; height: 224px; overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-raised); }
+#home-last > .home-cover { border-right: 1px solid var(--line-1); }
+.home-what { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-4); }
+#home-last h3 { display: block; margin: 0; color: var(--text-1); font-size: var(--size-page); font-weight: 600; letter-spacing: 0; text-transform: none; }
+#home-last p { margin: 0; }
+/* Each fact its name over it, side by side over what width there is. */
+#home-last dl { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6, 32px); min-height: 0; margin: var(--space-2) 0 0; overflow: hidden; }
+#home-last dl > div { min-width: 0; max-width: 100%; }
+#home-last dt { color: var(--text-3); font-size: var(--size-small); }
+#home-last dd { margin: 0; }
+.home-what > .home-row { margin-top: auto; }
+.home-films { display: inline-flex; gap: 3px; margin-right: 6px; vertical-align: -1px; }
+.home-plates { display: grid; grid-auto-rows: minmax(0, 1fr); gap: var(--space-2); margin: 0; padding: var(--space-4); list-style: none; }
+.home-plates li { display: grid; grid-template-rows: minmax(0, 1fr) auto; width: 104px; min-height: 0; text-align: center; }
+.home-plates .home-cover { border: 1px solid var(--line-1); border-radius: var(--radius-m); }
+
+#home-recent { display: grid; grid-template-columns: repeat(auto-fill, minmax(206px, 1fr)); gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.home-card { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-raised); }
+.home-card:hover, .home-card:focus-within { border-color: var(--line-3); }
+.home-open { position: relative; display: block; width: 100%; height: auto; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; text-align: left; white-space: normal; }
+.home-open:hover:not(:disabled) { background: none; }
+.home-open:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--radius-l); }
+.home-card .home-cover { aspect-ratio: 4 / 3; border-bottom: 1px solid var(--line-1); }
+.home-words { display: grid; gap: 1px; padding: 9px 10px 10px; }
+.home-name { color: var(--text-1); }
+.home-more { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; padding: 0; background: var(--surface-float); opacity: 0; }
+.home-card:hover .home-more, .home-card:focus-within .home-more { opacity: 1; }
+.home-tag { position: absolute; bottom: 7px; left: 7px; padding: 1px 6px; border: 1px solid var(--line-2); border-radius: var(--radius-s); background: var(--surface-float); color: var(--text-2); font-size: var(--size-small); }
+.home-tag::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--ok); vertical-align: 1px; }
+.home-card.gone { border-style: dashed; background: none; }
+.home-card.gone .home-cover { align-content: center; gap: var(--space-3); background: none; }
+.home-card.gone .home-name { color: var(--text-2); }
+
+#home-nothing { margin: var(--space-5) 0; color: var(--text-2); text-align: center; }
+#home-empty { height: 100%; display: grid; place-content: center; justify-items: center; gap: var(--space-3); padding-bottom: 60px; text-align: center; }
+#home-empty > svg { width: 44px; height: 44px; stroke: var(--text-3); }
+#home-empty h3 { margin: 0; color: var(--text-1); font-size: var(--size-title); letter-spacing: 0; text-transform: none; }
+#home-empty p { max-width: 420px; margin: 0; color: var(--text-2); }
+
+@media (max-width: 1100px) {
+  #home-bar, #home-body { padding-left: var(--space-4); padding-right: var(--space-4); }
+  #home-search { flex-basis: 150px; }
+  #home-sorting > .home-sort-word { display: none; }
+  #home-last { grid-template-columns: 210px minmax(0, 1fr); height: 168px; }
+  #home-last .home-plates, #home-last .home-process { display: none; }
+  .home-what { gap: 6px; padding: var(--space-3); }
+  #home-recent { grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); }
+}

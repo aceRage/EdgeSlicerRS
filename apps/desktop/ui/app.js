@@ -1350,10 +1350,14 @@ function showTabs() {
     tab.setAttribute('aria-selected', String(selected));
     tab.tabIndex = selected ? 0 : -1;
   }
+  $('home').hidden = state.tab !== 'home';
+  $('side-tools').hidden = state.tab === 'home';
   $('plater').hidden = !onPlater();
   $('device').hidden = state.tab !== 'device';
   $('all-printers').hidden = state.tab !== 'printers';
   showButtons();
+  // No project of the strip is the one on Home.
+  renderStrip();
 }
 
 // Prepare and Preview are two views of the project's plate; Device is the
@@ -1381,6 +1385,7 @@ async function selectTab(tab) {
     AllPrinters.show();
     return;
   }
+  if (tab === 'home') return;
   const project = state.project;
   if (project && project.tab !== tab) {
     project.tab = tab;
@@ -1679,13 +1684,16 @@ let stripSeen = '';
 
 function renderStrip(force = false) {
   const listing = state.listing;
-  const seen = JSON.stringify([listing, strip, [...state.kept].map(([id, mine]) => [id, mine.thumbKey])]);
+  const home = state.tab === 'home';
+  const seen = JSON.stringify([home, listing, strip, [...state.kept].map(([id, mine]) => [id, mine.thumbKey])]);
   if (!force && seen === stripSeen) return;
   stripSeen = seen;
+  // What is open, and what was opened or saved last, may have changed.
+  if (home) attempt(Home.load);
   window.OlderProjects.show(listing);
   carried.show(listing);
   $('projects').replaceChildren(...listing.projects.map((tile) => {
-    const active = tile.id === listing.active;
+    const active = tile.id === listing.active && !home;
     const sliced = tile.plates_with_objects > 0 && tile.plates_sliced >= tile.plates_with_objects;
     const item = el('li', { className: `tile${active ? ' active' : ''}${sliced ? ' is-sliced' : ''}`, title: tooltipFor(tile) });
     item.dataset.id = tile.id;
@@ -1884,6 +1892,11 @@ async function openProject(path = null) {
 }
 
 async function selectProject(id) {
+  // From Home to the tab the project was in.
+  if (state.tab === 'home') {
+    if (id === activeId() && state.project) { await selectTab(state.project.tab); return; }
+    state.tab = 'prepare';
+  }
   if (id === activeId()) return;
   await applyListing(await call('project_select', { id }));
 }
@@ -3275,14 +3288,14 @@ document.addEventListener('keydown', (event) => {
   // Cmd+Tab goes round the applications.
   if (event.ctrlKey && !event.altKey && key === 'Tab') {
     event.preventDefault();
-    const pages = ['prepare', 'preview', 'device', 'printers'];
+    const pages = ['home', 'prepare', 'preview', 'device', 'printers'];
     attempt(() => selectTab(pages[(pages.indexOf(state.tab) + (event.shiftKey ? pages.length - 1 : 1)) % pages.length]));
     return;
   }
   // Slice plate.
   if (command && !event.shiftKey && !event.altKey && key === 'r') {
     event.preventDefault();
-    if (!$('slice').disabled) attempt(() => slice(false));
+    if (!$('slice').disabled && state.tab !== 'home') attempt(() => slice(false));
     return;
   }
   if (typing || command || event.altKey || !onPlater()) return;
@@ -3324,6 +3337,7 @@ document.addEventListener('keydown', (event) => {
 async function reopenProjects() {
   const answer = await call('session_reopen');
   if (answer.reopened.length) {
+    if (state.tab === 'home') state.tab = 'prepare';
     await applyListing(answer);
     await showProject();
   }
@@ -3337,13 +3351,16 @@ async function reopenProjects() {
   initPrinters();
   SideColumns.init();
   PageRail.init();
+  Home.init();
   try {
     await loadLibrary(await call('library'));
     // Preferences (prefs.js): the theme, the camera, the timers; and a
     // backup a run that did not end as it should left behind.
     await Prefs.load();
-    await applyListing(await call('projects'));
     const { model } = await call('startup');
+    // "Default Page": Home, but a file the app was opened with is looked at.
+    state.tab = model || Prefs.get('default_page') === '1' ? 'prepare' : 'home';
+    await applyListing(await call('projects'));
     if (model) await openProject(model);
     await reopenProjects();
     // With no printer added yet, the printer selection opens by itself.

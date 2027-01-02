@@ -99,6 +99,7 @@
       if (!tauri || !tauri.event) return;
       tauri.event.listen('tauri://drag-drop', async (event) => {
         const { paths, position } = event.payload;
+        if ((paths || []).length && await Home.dropped(paths)) return;
         if (!ready()) return;
         const scale = window.devicePixelRatio || 1;
         const drawings = (paths || []).filter(isSvg);

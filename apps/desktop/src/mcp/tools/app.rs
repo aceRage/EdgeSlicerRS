@@ -142,14 +142,15 @@ fn objects_in(project: &Value) -> usize {
 }
 
 fn tab(page: Option<&Value>, project: &Value) -> Value {
-    const TABS: [(&str, &str); 4] = [
+    const TABS: [(&str, &str); 5] = [
+        ("home", "Home"),
         ("prepare", "Prepare"),
         ("preview", "Preview"),
         ("device", "Device"),
         ("printers", "Printers"),
     ];
     let shown = page.map_or(&project["tab"], |page| &page["tab"]);
-    let at = TABS.iter().position(|(id, _)| shown == id).unwrap_or(0);
+    let at = TABS.iter().position(|(id, _)| shown == id).unwrap_or(1);
     json!({ "id": TABS[at].0, "index": at, "title": TABS[at].1 })
 }
 

@@ -84,6 +84,7 @@ const Prefs = (() => {
     const yes = await confirmBox(`EdgeSlicerRS - ${t('Restore')}`, `${t('Previous unsaved project detected, do you want to restore it?')}\n\n${names}`, t('Yes'), t('No'));
     if (yes) {
       const listing = await call('backup_restore');
+      if (state.tab === 'home') state.tab = 'prepare';
       await applyListing(listing);
       await showProject();
     } else {

@@ -324,7 +324,6 @@ not yet: the app keeps no logs
 not yet: the firewall is not checked
 not yet: there are no releases to check for
 not yet: there are no tips
-not yet: there is no Home tab
 not yet: a vendor's system profile is not imported
 not yet: filament presets a profile update took away are not brought back
 # The menu bar in a browser (index.html, menu.js), and "About".
@@ -698,3 +697,10 @@ Merges parts of one type, of an object that was not cut
 Its pieces become objects like any other: the cut can no longer be edited
 There was nothing to apply
 A text or a drawing is made anew from what it is of
+Last opened
+Search recent projects
+Last project
+Nothing opened yet
+Projects you open or save will show up here. You can also drop a model or a project anywhere on this window.
+Find...
+Find the project
