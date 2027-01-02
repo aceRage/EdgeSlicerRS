@@ -22,6 +22,7 @@ A 3D-printing slicer written in Rust: the next [EdgeSlicer](https://github.com/a
 - **Fewer interruptions.** A project with presets of its own opens without a popup; what was changed is said in a small notice in the corner.
 - **Export as STEP.** Parts that came from a STEP file keep their exact surfaces.
 - **Caught up with EdgeSlicer 2.4.9.15**, its newest slicing changes included.
+- **Realistic View shows.** It casts shadows and darkens creases as soon as it is on, and is in Preview's View menu too.
 - **Better Copy and Mirror modes** on printers with two independent heads, and automatic brims that go by what really stands on the bed.
 
 **December 2026**

@@ -234,17 +234,20 @@ pub static GENERAL: [(&str, &[Pref]); 8] = [
                 "Uses Phong shading inside realistic view.",
                 true,
             ),
+            // These two are off in the reference (AppConfig.cpp
+            // `set_defaults`), where turning the realistic view on is then
+            // hardly seen: on here, so that it shows what it is for.
             within_realistic(
                 "opengl_phong_ssao",
                 "SSAO ambient occlusion",
                 "Applies SSAO in realistic view.",
-                false,
+                true,
             ),
             within_realistic(
                 "opengl_phong_basic_plate_shadows",
                 "Shadows",
                 "Renders cast shadows on the plate, other objects, and each object onto itself in realistic view.",
-                false,
+                true,
             ),
         ],
     ),
