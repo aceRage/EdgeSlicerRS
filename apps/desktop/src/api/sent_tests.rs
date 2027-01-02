@@ -36,6 +36,7 @@ fn send(sent: &Sent, data: &Path, entry: Entry, text: &[u8], store: Option<&Stor
         entry,
         cover: Some(b"\x89PNG\r\n\x1a\nsmall".to_vec()),
         carried: store.map(|store| (Carried::Text(Arc::new(text.to_vec())), store.clone())),
+        most: usize::MAX,
     });
     assert!(sent.settled(WAIT));
 }
@@ -109,7 +110,9 @@ fn lines_that_cannot_be_read_are_passed_over_and_stay() {
     assert_eq!(found.entries, [entry(1, 10), entry(2, 20)]);
     assert_eq!(found.unread, 3);
 
-    shelf.remove("000000000001").unwrap();
+    shelf
+        .remove(&HashSet::from(["000000000001".into()]))
+        .unwrap();
     let left = std::fs::read(shelf.list()).unwrap();
     let has = |line: &[u8]| left.windows(line.len()).any(|part| part == line);
     assert!(has(newer) && has(b"\xff\xfe nothing"));
@@ -165,7 +168,9 @@ fn writers_at_once_lose_nothing() {
         }
         scope.spawn(|| {
             for id in 0..20 {
-                shelf.remove(&format!("{id:012x}")).unwrap();
+                shelf
+                    .remove(&HashSet::from([format!("{id:012x}")]))
+                    .unwrap();
             }
         });
     });
@@ -230,6 +235,68 @@ fn the_limit_takes_the_oldest_copies_and_nothing_else() {
     assert_eq!(sent.problem(), None);
 }
 
+/// The list ends: the entries written first go, with their covers. One whose
+/// copy is there, or may be, stays; so does a line that cannot be read.
+#[test]
+fn the_list_keeps_so_many_prints() {
+    let data = tempfile::tempdir().unwrap();
+    let shelf = Shelf::in_data(data.path());
+    let store = Store {
+        folder: data.path().join("copies"),
+        most: 1,
+    };
+    let sent = Sent::default();
+    let put = |id: u32, copied: bool, most: usize| {
+        sent.note(Gone {
+            shelf: shelf.clone(),
+            // The clock went back for one: the order written counts.
+            entry: entry(id, if id == 6 { 10 } else { 50 }),
+            cover: Some(b"\x89PNG\r\n\x1a\nsmall".to_vec()),
+            carried: copied.then(|| (Carried::Text(Arc::new(b"G1".to_vec())), store.clone())),
+            most,
+        });
+        assert!(sent.settled(WAIT));
+        assert_eq!(sent.problem(), None);
+    };
+    let ids = || -> Vec<u64> {
+        (shelf.read().unwrap().entries.iter())
+            .map(|entry| u64::from_str_radix(&entry.id, 16).unwrap())
+            .collect()
+    };
+    let mut away = entry(1, 1);
+    away.kept = Some(Kept {
+        folder: data.path().join("a disk that is not there"),
+        file: copy_name(&away, ".gcode"),
+        bytes: 2,
+    });
+    shelf.add(&away).unwrap();
+    std::fs::write(
+        shelf.list(),
+        [
+            std::fs::read(shelf.list()).unwrap(),
+            b"not one of ours\n".to_vec(),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    put(2, true, 3);
+    put(3, false, 3);
+    assert_eq!(ids(), [1, 2, 3]);
+    put(4, false, 3);
+    put(5, false, 3);
+    put(6, false, 3);
+    assert_eq!(ids(), [1, 2, 4, 5, 6]);
+    assert!(!shelf.cover(&entry(3, 0).id).exists());
+    assert!(shelf.cover(&entry(4, 0).id).is_file());
+    assert_eq!(shelf.read().unwrap().unread, 1);
+    // The copy of 2 makes way for that of 7, and its entry may go.
+    put(7, true, 3);
+    assert_eq!(ids(), [1, 5, 6, 7]);
+    // With no end, nothing goes.
+    put(8, false, usize::MAX);
+    assert_eq!(ids(), [1, 5, 6, 7, 8]);
+}
+
 /// The sliced file is deleted as soon as the printer has it.
 #[test]
 fn a_file_that_is_deleted_after_the_send_is_copied_all_the_same() {
@@ -253,6 +320,7 @@ fn a_file_that_is_deleted_after_the_send_is_copied_all_the_same() {
         entry: entry(1, 1),
         cover: None,
         carried: Some((carried, store)),
+        most: usize::MAX,
     });
     assert!(sent.settled(WAIT));
     let kept = Shelf::in_data(data.path()).read().unwrap().entries[0]
@@ -283,6 +351,7 @@ fn a_slow_disk_holds_up_neither_the_send_nor_the_list() {
             entry: entry(id, 1),
             cover: None,
             carried: Some((Carried::Text(Arc::new(vec![b'G'; 9])), store.clone())),
+            most: usize::MAX,
         });
     }
     assert!(sent.listed(WAIT));
@@ -304,7 +373,7 @@ fn a_cover_is_a_small_picture() {
 }
 
 #[test]
-fn the_three_preferences_are_as_the_references() {
+fn the_preferences_are_read_as_they_are_set() {
     let data = tempfile::tempdir().unwrap();
     let session = Session::with_settings(None, Some(data.path().to_owned()));
     let session = Arc::new(session);
@@ -312,6 +381,12 @@ fn the_three_preferences_are_as_the_references() {
         session.call("preference_set", &json!({ "key": key, "value": value }))
     };
     assert!(session.sent_store().is_none(), "off until it is turned on");
+    assert_eq!(session.sent_most(), 100);
+    set(LENGTH, "250").unwrap();
+    assert_eq!(session.sent_most(), 250);
+    set(LENGTH, "0").unwrap();
+    assert_eq!(session.sent_most(), usize::MAX);
+    assert!(set(LENGTH, "3").is_err());
     set(STORES, "true").unwrap();
     let store = session.sent_store().unwrap();
     assert_eq!(store.most, 100);
@@ -444,7 +519,8 @@ fn a_folder_that_does_not_answer_keeps_the_list_from_nobody() {
     assert!(there.contains(&kept.path()) && !asking);
 }
 
-/// How long a list of 5,000 takes to be read and told:
+/// How long a list of 100 and one of 5,000 take to be read and told, whole
+/// and as Recent asks for it when the app starts:
 /// `cargo test --release -- --ignored --nocapture a_long_list`.
 #[test]
 #[ignore = "a measurement"]
@@ -453,9 +529,12 @@ fn a_long_list_is_read_quickly() {
     let session = Arc::new(Session::with_settings(None, Some(data.path().to_owned())));
     let shelf = Shelf::in_data(data.path());
     std::fs::create_dir_all(&shelf.0).unwrap();
-    let lines: String = (0..5000).map(|id| entry(id, 1).line() + "\n").collect();
-    std::fs::write(shelf.list(), &lines).unwrap();
-    for _ in 0..3 {
+    for count in [100, 100, 5000, 5000] {
+        let lines: String = (0..count).map(|id| entry(id, 1).line() + "\n").collect();
+        std::fs::write(shelf.list(), &lines).unwrap();
+        let began = Instant::now();
+        session.call("sent_list", &json!({ "last": 4 })).unwrap();
+        println!("the last four in {:?}", began.elapsed());
         let began = Instant::now();
         let list = session.call("sent_list", &json!({})).unwrap();
         let listed = began.elapsed();

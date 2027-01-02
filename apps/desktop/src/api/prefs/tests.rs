@@ -65,7 +65,10 @@ fn the_dialog_is_described_with_the_references_defaults() {
     let ids = crate::api::i18n::tests::message_ids();
     let (newer, own) = crate::api::i18n::tests::listed();
     let known = |text: &str| {
-        text.is_empty() || ids.contains(text) || newer.iter().chain(&own).any(|one| one == text)
+        // A number reads the same in every language.
+        text.bytes().all(|c| c.is_ascii_digit())
+            || ids.contains(text)
+            || newer.iter().chain(&own).any(|one| one == text)
     };
     let mut unknown = Vec::new();
     for page in prefs["pages"].as_array().unwrap() {
