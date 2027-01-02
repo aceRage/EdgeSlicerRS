@@ -8356,11 +8356,13 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
         .map(|(object, footprint, ..)| {
             let own = own_brims.get(*object).and_then(Option::as_ref);
             let parts = parts_of(*object);
-            if own.unwrap_or(&adhesion).brim != BrimKind::Auto || parts.len() < 2 {
+            let made = made_of(*object);
+            let added = made.printable.adds_to_the_bed();
+            if own.unwrap_or(&adhesion).brim != BrimKind::Auto || (parts.len() < 2 && !added) {
                 return Ok(Vec::new());
             }
-            let made = made_of(*object);
-            crate::brim_groups::groups(&parts, footprint, &made.planes, made.making, |part| {
+            let (planes, making) = (&made.planes, made.making);
+            crate::brim_groups::groups(&parts, footprint, planes, making, added, |part| {
                 stands(part, first_layer_height)
                     .then(|| types.get(part.filament.saturating_sub(1)).cloned())
                     .flatten()
